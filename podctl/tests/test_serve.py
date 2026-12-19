@@ -3,6 +3,7 @@ with fake `hf` and `vllm` binaries."""
 
 import json
 import os
+import shutil
 import subprocess
 import textwrap
 from decimal import Decimal
@@ -73,7 +74,20 @@ def test_custom_model_needs_vram():
 
 
 def test_script_syntax():
+    from podctl.workload import ssh_bootstrap_cmd
     subprocess.run(["bash", "-n", "-c", serve.serve_script()], check=True)
+    cmd = ssh_bootstrap_cmd()
+    subprocess.run(["bash", "-n", "-c", cmd[2]], check=True)
+    assert cmd[2].rstrip().endswith("exec sleep infinity")
+    assert "exec sleep infinity" not in serve.serve_script().split("\n", 1)[0]  # bootstrap must return
+
+
+@pytest.mark.skipif(not shutil.which("shellcheck"), reason="shellcheck not installed")
+def test_scripts_shellcheck():
+    from importlib import resources
+    d = resources.files("podctl").joinpath("scripts")
+    subprocess.run(["shellcheck", "-s", "bash", *(str(f) for f in d.iterdir() if f.name.endswith(".sh"))],
+                   check=True)
 
 
 FAKE_HF = """#!/bin/bash

@@ -15,6 +15,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from importlib import resources
 from pathlib import Path
 
 from .models import Instance, InstanceSpec
@@ -25,32 +26,19 @@ log = logging.getLogger(__name__)
 STATE_DIR = Path("~/.cache/podctl").expanduser()
 REMOTE_WORKDIR = "/workspace/job"
 
-# Start command for images that don't ship an SSH server. Debian/Ubuntu or
-# Alpine. Key-only root login; keeps the container alive afterwards.
-SSH_BOOTSTRAP = r"""
-set -e
-if ! command -v sshd >/dev/null 2>&1 && [ ! -x /usr/sbin/sshd ]; then
-  if command -v apt-get >/dev/null 2>&1; then
-    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server >/dev/null
-  elif command -v apk >/dev/null 2>&1; then
-    apk add --no-cache openssh >/dev/null
-  else
-    echo "podctl: no package manager to install sshd" >&2; exit 1
-  fi
-fi
-mkdir -p /root/.ssh /run/sshd "$PODCTL_WORKDIR"
-chmod 700 /root/.ssh
-printf '%s\n' "$PUBLIC_KEY" >> /root/.ssh/authorized_keys
-chmod 600 /root/.ssh/authorized_keys
-ssh-keygen -A >/dev/null
-/usr/sbin/sshd -o PermitRootLogin=prohibit-password -o PasswordAuthentication=no
-echo "podctl: sshd up"
-exec sleep infinity
-""".strip()
+
+def script(name: str) -> str:
+    """A shell script shipped in ``podctl/scripts/``."""
+    return resources.files("podctl").joinpath("scripts", name).read_text()
+
+def ssh_bootstrap() -> str:
+    """Shell that installs/starts sshd with $PUBLIC_KEY, then returns."""
+    return script("ssh-bootstrap.sh")
 
 
 def ssh_bootstrap_cmd() -> list[str]:
-    return ["bash", "-c", SSH_BOOTSTRAP]
+    """Start command for images without an SSH server: sshd, then keep the container alive."""
+    return ["bash", "-c", ssh_bootstrap() + "\nexec sleep infinity\n"]
 
 
 @dataclass

@@ -162,3 +162,8 @@ lambda = "podctl_lambda:LambdaProvider"
 ```bash
 pip install -e '.[dev]' && pytest
 ```
+
+The shell that runs on pods lives in `src/podctl/scripts/` (`serve.sh`, `ssh-bootstrap.sh`).
+The tests run it locally against fake `hf`/`vllm`/`llama-server` binaries and also run
+`shellcheck` when it's installed (`pip install shellcheck-py`). The ssh workload tests need
+root and `sshd`, and are skipped otherwise.

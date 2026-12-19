@@ -10,7 +10,7 @@ Tools for renting and driving cloud compute.
 - Create and destroy instances, with price confirmation, a $/hr cap and provider-side auto-stop.
 - Run one-shot workloads over SSH: create, upload, run, download, destroy.
 - Serve LLMs with vLLM on GPU pods, with weights cached on a persistent volume.
-- Keep read and write API keys separate, loaded from env vars, the OS keyring or a password-manager command. Keys never go in the config file.
+- Keep read and write API keys separate, loaded from env vars, the OS keyring or a password-manager command.
 
 ```bash
 cd podctl

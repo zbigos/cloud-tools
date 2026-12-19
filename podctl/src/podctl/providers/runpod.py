@@ -116,13 +116,16 @@ class RunPodProvider(Provider):
             price = g.get("price") or {}
             secure, community = _dec(price.get("secure")), _dec(price.get("community"))
             p = secure if self.cloud == "SECURE" else community
+            mc = g.get("maxCount")
+            if isinstance(mc, dict):  # v2 quotes it per cloud: {"secure": 8, "community": 4}
+                mc = mc.get("secure" if self.cloud == "SECURE" else "community")
             out.append(Shape(
                 provider=self.name, id=f"gpu:{g['id']}", kind=Kind.GPU, name=g.get("name") or g["id"],
                 vcpus=g.get("minVcpuCount"), memory_gb=g.get("minRam"),
                 gpu_type=g["id"], gpu_count=1, gpu_memory_gb=g.get("memory"),
                 price_per_hr=p if p is not None else (secure or community),
                 available=_AVAIL.get(str(g.get("availability", "")).upper()),
-                extra={"secure_price": secure, "community_price": community, "max_count": g.get("maxCount"),
+                extra={"secure_price": secure, "community_price": community, "max_count": mc,
                        "cuda": g.get("cudaVersions")},
             ))
         return out
@@ -157,7 +160,8 @@ class RunPodProvider(Provider):
         return Instance(
             provider=self.name, id=p["id"], name=p.get("name", ""), status=_STATUS.get(str(raw).upper(), Status.UNKNOWN),
             raw_status=raw, shape=shape, image=p.get("image"), vcpus=vcpus, memory_gb=mem, gpu_count=gcount,
-            cost_per_hr=_dec(p.get("cost")), created_at=_parse_ts(p.get("createdAt")), ssh=ssh,
+            cost_per_hr=_dec(p.get("cost")), created_at=_parse_ts(p.get("createdAt")),
+            stop_at=_parse_ts(p.get("stopAt")), ssh=ssh,
             extra={k: p.get(k) for k in ("dataCenterId", "cloud", "stopAt", "startedAt", "disk", "ports", "actions", "ssh")
                    if p.get(k) is not None},
         )
@@ -322,6 +326,11 @@ class RunPodProvider(Provider):
     def http_url(self, inst: Instance, port: int) -> str:
         """RunPod's HTTPS proxy for an exposed ``<port>/http`` (public; ~100s idle timeout per request)."""
         return f"https://{inst.id}-{port}.proxy.runpod.net"
+
+    def set_auto_stop(self, instance_id: str, at: datetime | None) -> Instance:
+        """PATCH stopAt (None clears it). RunPod rejects this on a stopped pod."""
+        val = at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if at else None
+        return self._to_instance(self._write("PATCH", f"/pods/{instance_id}", {"stopAt": val}))
 
     def stop_instance(self, instance_id: str) -> None:
         self._write("POST", f"/pods/{instance_id}/action", {"action": "stop"})

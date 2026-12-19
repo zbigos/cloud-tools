@@ -117,8 +117,9 @@ def ls(o: Ctx, show_all):
     def table():
         _table(
             [[i.id, i.name, i.status.value, i.shape, i.vcpus, i.memory_gb, i.gpu_count or "",
-              _fmt_money(i.cost_per_hr), f"{i.ssh.host}:{i.ssh.port}" if i.ssh else "", i.image] for i in res],
-            ["ID", "NAME", "STATUS", "SHAPE", "VCPU", "RAM_GB", "GPU", "$/HR", "SSH", "IMAGE"],
+              _fmt_money(i.cost_per_hr), _fmt_stop(i.stop_at, short=True),
+              f"{i.ssh.host}:{i.ssh.port}" if i.ssh else "", i.image] for i in res],
+            ["ID", "NAME", "STATUS", "SHAPE", "VCPU", "RAM_GB", "GPU", "$/HR", "AUTO-STOP", "SSH", "IMAGE"],
         )
         click.echo(f"\n{len(res)} instance(s), burning {_fmt_money(total)}/hr")
 
@@ -166,7 +167,9 @@ def _spec_options(f):
         click.option("--bootstrap-ssh/--no-bootstrap-ssh", default=None,
                      help="Install+start sshd via start command. Default: provider decides by image."),
         click.option("--max-runtime", "max_runtime", default=None, metavar="DURATION",
-                     help="Provider-side auto-stop, e.g. 30m, 2h, 0 = none. Default: 2h for `run`, none for `create`."),
+                     help="Auto-STOP the pod after DURATION (e.g. 30m, 2h; 0 = never). Stopping wipes everything "
+                          "outside your volume. Default: default_max_runtime from config, else never "
+                          "(2h for `run`). Push it back later with `podctl extend ID 2h`."),
         click.option("--volume", "volume", multiple=True, metavar="ID[:PATH]",
                      help="Attach a network volume by id or name (default path /workspace). Repeatable. "
                           "Default: default_volumes from config; --volume none to skip."),
@@ -185,8 +188,24 @@ def _key_paths(o: Ctx, ssh_key: Path | None) -> tuple[Path, Path]:
     return priv, pub
 
 
+def _fmt_stop(at, short: bool = False) -> str:
+    """Auto-stop time in local time plus how far away it is."""
+    if at is None:
+        return "-" if short else "never"
+    from datetime import datetime, timezone
+    left = (at - datetime.now(timezone.utc)).total_seconds()
+    rel = "overdue" if left < 0 else (f"{left / 3600:.1f}h" if left >= 3600 else f"{left / 60:.0f}m")
+    local = at.astimezone()
+    return f"{local:%H:%M} ({rel})" if short else f"{local:%Y-%m-%d %H:%M %Z} (in {rel})"
+
+
+def _runtime(o: Ctx, flag: str | None) -> int | None:
+    """--max-runtime if given, else config default_max_runtime, else no auto-stop."""
+    return _duration(flag if flag is not None else str(o.setting("default_max_runtime", "0")))
+
+
 def _duration(s: str | None) -> int | None:
-    if s is None or s in ("0", ""):
+    if s is None or s.lower() in ("0", "", "none", "never", "off"):
         return None
     mult = {"s": 1, "m": 60, "h": 3600, "d": 86400}
     try:
@@ -214,7 +233,7 @@ def _build_spec(o: Ctx, *, shape, image, name, disk_gb, env, spot, region, ssh_k
         raise click.UsageError("--image required (no default_image configured)")
     return InstanceSpec(
         shape=shape, image=image, name=name, disk_gb=disk_gb, env=envd, spot=spot, region=region,
-        ssh_public_key=pub.read_text().strip(), start_cmd=start_cmd, max_runtime_s=_duration(max_runtime), volumes=vols,
+        ssh_public_key=pub.read_text().strip(), start_cmd=start_cmd, max_runtime_s=_runtime(o, max_runtime), volumes=vols,
         provider_options={"bootstrap_ssh": bootstrap_ssh},
     )
 
@@ -231,6 +250,12 @@ def _guard_cost(o: Ctx, spec: InstanceSpec, yes: bool, what: str):
     msg = f"{what} {spec.shape} [{spec.image}] on {o.provider_name} at {_fmt_money(price)}/hr"
     if shape is None:
         msg += "  (shape not in catalogue; price unknown)"
+    if spec.max_runtime_s:
+        from datetime import datetime, timedelta, timezone
+        at = datetime.now(timezone.utc) + timedelta(seconds=spec.max_runtime_s)
+        msg += f"\n  auto-stop: {_fmt_stop(at)}; stopping wipes everything outside your volume"
+    else:
+        msg += "\n  auto-stop: never; billed until you `podctl destroy` it"
     if not yes:
         click.confirm(msg + "?", abort=True, err=True)
     else:
@@ -248,8 +273,14 @@ def create(o: Ctx, wait, yes, **kw):
     inst = o.provider.create_instance(spec)
     click.echo(f"created {inst.id}", err=True)
     if wait:
-        inst = o.provider.wait_until_usable(inst.id, require_ssh=False,
-                                            on_poll=lambda i: click.echo(f"  {i.raw_status}", err=True))
+        last: list = [None]
+
+        def poll(i):
+            if i.raw_status != last[0]:
+                click.echo(f"  {i.raw_status}", err=True)
+                last[0] = i.raw_status
+
+        inst = o.provider.wait_until_usable(inst.id, require_ssh=False, on_poll=poll)
     o.emit(inst, lambda: click.echo(f"{inst.id}  {inst.status.value}  "
                                     f"ssh: {inst.ssh.user}@{inst.ssh.host} -p {inst.ssh.port}" if inst.ssh else inst.id))
 
@@ -267,6 +298,72 @@ def destroy(o: Ctx, instance_ids, yes):
                           f"{_fmt_money(inst.cost_per_hr)}/hr)? This deletes its disk", abort=True, err=True)
         o.provider.destroy_instance(iid)
         click.echo(f"destroyed {iid}")
+
+
+@main.command()
+@click.argument("instance_id")
+@click.argument("duration", required=False)
+@click.option("--never", is_flag=True, help="Remove the auto-stop entirely.")
+@click.option("-y", "--yes", is_flag=True)
+@click.pass_obj
+def extend(o: Ctx, instance_id, duration, never, yes):
+    """Push a running instance's auto-stop (--max-runtime) back by DURATION.
+
+        podctl extend ID          # show current auto-stop and cost so far
+        podctl extend ID 2h       # +2h on top of the current stop time
+        podctl extend ID --never  # remove the auto-stop
+    """
+    from datetime import datetime, timedelta, timezone
+    i = o.provider.get_instance(instance_id)
+    now = datetime.now(timezone.utc)
+    rate = i.cost_per_hr or Decimal(0)
+    started = _parse_iso(i.extra.get("startedAt")) or i.created_at or now
+
+    def hours(a, b):
+        return Decimal(str(max((b - a).total_seconds(), 0) / 3600))
+
+    def report(inst, label):
+        click.echo(f"{instance_id} ({inst.shape}, {_fmt_money(rate)}/hr): {label}")
+        click.echo(f"  running since:  {started.astimezone():%Y-%m-%d %H:%M} "
+                   f"({hours(started, now):.1f}h, {_fmt_money(rate * hours(started, now), 2)} so far)")
+        if inst.stop_at:
+            click.echo(f"  auto-stop:      {_fmt_stop(inst.stop_at)}")
+            click.echo(f"  total if it runs to auto-stop: {hours(started, inst.stop_at):.1f}h, "
+                       f"{_fmt_money(rate * hours(started, inst.stop_at), 2)}")
+        else:
+            click.echo("  auto-stop:      never; billed until you `podctl destroy` it")
+        click.echo("  (compute only; volume storage is billed separately)")
+
+    if never:
+        if not yes:
+            click.confirm(f"remove auto-stop from {instance_id}? It will bill {_fmt_money(rate)}/hr "
+                          "until you destroy it", abort=True, err=True)
+        report(o.provider.set_auto_stop(instance_id, None), "auto-stop removed")
+        return
+    if duration is None:
+        report(i, "current")
+        return
+    secs = _duration(duration)
+    if not secs:
+        raise click.BadParameter("give a positive duration like 30m or 2h (or --never)")
+    base = i.stop_at if i.stop_at and i.stop_at > now else now  # no/overdue stop: count from now
+    new_stop = base + timedelta(seconds=secs)
+    add_cost = rate * hours(base, new_stop)
+    msg = (f"extend {instance_id} by {secs / 3600:g}h: auto-stop {_fmt_stop(i.stop_at, short=True)} -> "
+           f"{_fmt_stop(new_stop, short=True)}, +{_fmt_money(add_cost, 2)}")
+    if not yes:
+        click.confirm(msg + "?", abort=True, err=True)
+    report(o.provider.set_auto_stop(instance_id, new_stop), f"extended by {secs / 3600:g}h (+{_fmt_money(add_cost, 2)})")
+
+
+def _parse_iso(v):
+    from datetime import datetime
+    if not v:
+        return None
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 @main.command()
@@ -363,7 +460,8 @@ def model_list(o: Ctx):
 @click.option("--revision", help="HF revision/commit to pin.")
 @click.option("--volume", multiple=True, metavar="ID[:PATH]", help="Default: default_volumes from config.")
 @click.option("--public", is_flag=True, help="Also expose the API via the provider's HTTPS proxy (API-key protected).")
-@click.option("--max-runtime", default="4h", show_default=True, help="Provider-side auto-stop. 0 = none.")
+@click.option("--max-runtime", default=None, metavar="DURATION",
+              help="Auto-stop after DURATION (0 = never). Default: default_max_runtime from config, else never.")
 @click.option("--max-price", type=float, help="Max $/hr for --shape auto.")
 @click.option("--no-follow", is_flag=True, help="Return after creating; don't stream boot progress.")
 @click.option("--ssh-key", type=click.Path(path_type=Path))
@@ -395,7 +493,7 @@ def model_up(o: Ctx, name, shape, vram, vllm_args, revision, volume, public, max
     api_key = serve.new_api_key() if public else None
     spec = serve.build_serve_spec(
         preset, shape_id, n, ssh_public_key=pub.read_text().strip(), volumes=vols, public=public,
-        api_key=api_key, hf_token=serve.hf_token(p), revision=revision, max_runtime_s=_duration(max_runtime))
+        api_key=api_key, hf_token=serve.hf_token(p), revision=revision, max_runtime_s=_runtime(o, max_runtime))
     click.echo(f"model {preset.key}: {preset.repo} -> {serve.MODELS_ROOT}/{preset.repo}", err=True)
     _guard_cost(o, spec, yes, "serve on")
     inst = p.create_instance(spec)
@@ -405,8 +503,14 @@ def model_up(o: Ctx, name, shape, vram, vllm_args, revision, volume, public, max
     if no_follow:
         click.echo(f"follow with: podctl model status {inst.id}", err=True)
         return
-    inst = p.wait_until_usable(inst.id, require_ssh=True, timeout=1800,
-                               on_poll=lambda i: click.echo(f"  pod: {i.raw_status}", err=True))
+    seen: list = [None]
+
+    def poll(i):
+        if i.raw_status != seen[0]:
+            click.echo(f"  pod: {i.raw_status}", err=True)
+            seen[0] = i.raw_status
+
+    inst = p.wait_until_usable(inst.id, require_ssh=True, timeout=1800, on_poll=poll)
     t = SSHTarget.from_instance(inst, priv)
     wait_for_ssh(t, timeout=600)
     final = serve.follow_boot(t, timeout=4 * 3600, say=lambda m: click.echo(m, err=True))

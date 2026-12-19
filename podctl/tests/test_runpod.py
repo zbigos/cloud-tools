@@ -19,7 +19,7 @@ CPUS = {"cpus": [
      "ramGbPerVcpu": 2, "price": {"securePerVcpu": 0.05}, "availability": "NONE"},
 ]}
 GPUS = {"gpus": [{"id": "NVIDIA GeForce RTX 4090", "name": "RTX 4090", "memory": 24,
-                  "price": {"secure": 0.69, "community": 0.34}, "availability": "LOW", "maxCount": 8}]}
+                  "price": {"secure": 0.69, "community": 0.34}, "availability": "LOW", "maxCount": {"secure": 8, "community": 4}}]}
 
 
 def pod(id="p1", status="RUNNING", ssh=True):
@@ -131,6 +131,34 @@ def test_global_volume_by_id_no_dc_pin(rp):
     body = json.loads(responses.calls[-1].request.body)
     assert body["mounts"] == {"global": [{"volumeId": "gvol0example0000000000000", "path": "/workspace"}]}
     assert "dataCenterIds" not in body
+
+
+def test_gpu_max_count_is_per_cloud(rp):
+    with responses.RequestsMock() as m:
+        m.get(f"{API_BASE}/catalog/cpus", json={"cpus": []})
+        m.get(f"{API_BASE}/catalog/gpus", json=GPUS)
+        assert rp.list_shapes(Kind.GPU)[0].extra["max_count"] == 8
+    rp.cloud, rp._shape_cache = "COMMUNITY", None
+    with responses.RequestsMock() as m:
+        m.get(f"{API_BASE}/catalog/cpus", json={"cpus": []})
+        m.get(f"{API_BASE}/catalog/gpus", json=GPUS)
+        assert rp.list_shapes(Kind.GPU)[0].extra["max_count"] == 4
+
+
+@responses.activate
+def test_set_auto_stop_patches_stopat(rp):
+    from datetime import datetime, timezone
+    responses.patch(f"{API_BASE}/pods/p1", json={**pod("p1"), "stopAt": "2026-12-20T03:00:00Z"})
+    i = rp.set_auto_stop("p1", datetime(2026, 12, 20, 3, 0, tzinfo=timezone.utc))
+    assert json.loads(responses.calls[-1].request.body) == {"stopAt": "2026-12-20T03:00:00Z"}
+    assert auth_of(responses.calls[-1]) == "Bearer WRITEKEY" and i.stop_at.hour == 3
+    responses.patch(f"{API_BASE}/pods/p1", json=pod("p1"))
+    rp.set_auto_stop("p1", None)
+    assert json.loads(responses.calls[-1].request.body) == {"stopAt": None}
+
+
+def test_no_stopat_unless_asked(rp):
+    assert "stopAt" not in rp.build_create_body(InstanceSpec(shape="cpu3c-2", image="i"))
 
 
 def test_runpod_image_uses_startssh(rp):

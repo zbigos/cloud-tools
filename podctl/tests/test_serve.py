@@ -147,11 +147,13 @@ def test_runpod_gpu_catalog_feeds_picker():
     responses.get(f"{API_BASE}/catalog/cpus", json={"cpus": []})
     responses.get(f"{API_BASE}/catalog/gpus", json={"gpus": [
         {"id": "NVIDIA A100 80GB PCIe", "name": "A100 80GB", "memory": 80, "price": {"secure": 1.64},
-         "availability": "HIGH", "maxCount": 8},
-        {"id": "NVIDIA L40S", "name": "L40S", "memory": 48, "price": {"secure": 0.86}, "availability": "LOW", "maxCount": 8}]})
+         "availability": "HIGH", "maxCount": {"secure": 8, "community": 8}},
+        {"id": "NVIDIA L40S", "name": "L40S", "memory": 48, "price": {"secure": 0.86}, "availability": "LOW", "maxCount": {"secure": 1, "community": 2}}]})
     rp = RunPodProvider(CredentialResolver([EnvSource({"RUNPOD_READ_KEY": "r"})]))
     s, n = serve.pick_gpu_shape(rp, serve.PRESETS["glimmer"].vram_gb)
     assert serve.gpu_shape_id(s, n) == "gpu:NVIDIA A100 80GB PCIe"
     s, n = serve.pick_gpu_shape(rp, serve.PRESETS["glimmer-fp8"].vram_gb)
     assert serve.gpu_shape_id(s, n) == "gpu:NVIDIA L40S"
     assert rp.http_url(type("I", (), {"id": "abc"})(), 8000) == "https://abc-8000.proxy.runpod.net"
+    s, n = serve.pick_gpu_shape(rp, 90)  # L40S capped at 1 in SECURE -> 2x A100 (160GB) fits instead
+    assert serve.gpu_shape_id(s, n) == "gpu:NVIDIA A100 80GB PCIe:2"

@@ -55,3 +55,47 @@ def test_creds_status_never_prints_values(env):
     env.setenv("FAKE_WRITE_KEY", "VERYSECRET")
     r = run("creds", "status")
     assert "env:FAKE_READ_KEY" in r.output and "env:FAKE_WRITE_KEY" in r.output and "VERYSECRET" not in r.output
+
+
+def _create(*extra):
+    r = run("--json", "create", "--shape", "cpu-2-4", "--image", "debian", "-y", *extra)
+    assert r.exit_code == 0, r.output
+    return r, json.loads(r.output[r.output.index("{"):])
+
+
+def test_create_says_no_autostop_by_default(env):
+    env.setenv("FAKE_WRITE_KEY", "w")
+    r, inst = _create()
+    assert "auto-stop: never" in r.output and inst["stop_at"] is None
+
+
+def test_extend_adds_to_existing_stop_and_prices_it(env):
+    from datetime import datetime
+    env.setenv("FAKE_WRITE_KEY", "w")
+    r, inst = _create("--max-runtime", "1h")
+    assert "auto-stop: " in r.output and "wipes everything outside your volume" in r.output
+    before = datetime.fromisoformat(inst["stop_at"])
+    r = run("extend", inst["id"], "2h", "-y")
+    assert r.exit_code == 0, r.output
+    assert "+$0.12" in r.output                        # 2h x $0.06/hr
+    assert "total if it runs to auto-stop: 3.0h, $0.18" in r.output
+    after = json.loads(run("show", inst["id"]).output)["stop_at"]
+    assert abs((datetime.fromisoformat(after) - before).total_seconds() - 7200) < 2
+    r = run("extend", inst["id"], "--never", "-y")
+    assert "auto-stop removed" in r.output and json.loads(run("show", inst["id"]).output)["stop_at"] is None
+
+
+def test_extend_without_stop_counts_from_now(env):
+    env.setenv("FAKE_WRITE_KEY", "w")
+    _, inst = _create()
+    r = run("extend", inst["id"], "30m", "-y")
+    assert r.exit_code == 0 and "+$0.03" in r.output and "0.5h" in r.output
+
+
+def test_default_max_runtime_from_config(env, tmp_path):
+    import os
+    cfg = os.environ["PODCTL_CONFIG"]
+    open(cfg, "a").write('default_max_runtime = "3h"\n')
+    env.setenv("FAKE_WRITE_KEY", "w")
+    r, inst = _create()
+    assert inst["stop_at"] is not None and "(in 3.0h)" in r.output

@@ -438,7 +438,7 @@ def run(o: Ctx, command, upload, download, keep, yes, **kw):
 # --------------------------------------------------------------- models ----
 @main.group()
 def model():
-    """Serve LLMs with vLLM on GPU pods (weights cached on your volume)."""
+    """Serve LLMs with vLLM or llama.cpp on GPU pods (weights cached on your volume)."""
 
 
 @model.command("list")
@@ -447,8 +447,8 @@ def model_list(o: Ctx):
     """Model presets."""
     from .serve import PRESETS
     o.emit(list(PRESETS.values()), lambda: _table(
-        [[p.key, p.repo, f"{p.vram_gb} GB", f"~{p.disk_gb} GB", p.note] for p in PRESETS.values()],
-        ["MODEL", "HF REPO", "GPU MEM", "DISK", "NOTES"]))
+        [[p.key, p.repo, p.engine, f"{p.vram_gb} GB", f"~{p.disk_gb} GB", p.note] for p in PRESETS.values()],
+        ["MODEL", "HF REPO", "ENGINE", "GPU MEM", "DISK", "NOTES"]))
 
 
 @model.command("up")
@@ -456,7 +456,9 @@ def model_list(o: Ctx):
 @click.option("--shape", default="auto", show_default=True,
               help="GPU shape (gpu:<id>[:count]) or 'auto' = cheapest available that fits.")
 @click.option("--vram", type=int, help="Override total GPU GB needed (required for hf:<repo>).")
-@click.option("--vllm-arg", "vllm_args", multiple=True, help="Extra vLLM arg (repeatable), e.g. --vllm-arg=--max-model-len=32768")
+@click.option("--engine-arg", "--vllm-arg", "engine_args", multiple=True,
+              help="Extra arg for the preset's engine, vLLM or llama-server (repeatable), "
+                   "e.g. --engine-arg=--max-model-len=32768 or --engine-arg=-c --engine-arg=32768")
 @click.option("--revision", help="HF revision/commit to pin.")
 @click.option("--volume", multiple=True, metavar="ID[:PATH]", help="Default: default_volumes from config.")
 @click.option("--public", is_flag=True, help="Also expose the API via the provider's HTTPS proxy (API-key protected).")
@@ -467,18 +469,19 @@ def model_list(o: Ctx):
 @click.option("--ssh-key", type=click.Path(path_type=Path))
 @click.option("-y", "--yes", is_flag=True)
 @click.pass_obj
-def model_up(o: Ctx, name, shape, vram, vllm_args, revision, volume, public, max_runtime, max_price,
+def model_up(o: Ctx, name, shape, vram, engine_args, revision, volume, public, max_runtime, max_price,
              no_follow, ssh_key, yes):
     """Start a fresh GPU pod that downloads NAME to the volume (once) and serves it.
 
         podctl model up glimmer
+        podctl model up glimmer-1.5                 # llama.cpp + GGUF
         podctl model up glm-5.2-fp8 --shape "gpu:NVIDIA H200:8"
         podctl model up hf:Qwen/Qwen3-8B --vram 24
     """
     from . import serve
     from .workload import SSHTarget, wait_for_ssh
     p = o.provider
-    preset = serve.preset_for(name, vram_gb=vram, extra_args=list(vllm_args))
+    preset = serve.preset_for(name, vram_gb=vram, extra_args=list(engine_args))
     if shape == "auto":
         s, n = serve.pick_gpu_shape(p, preset.vram_gb, Decimal(str(max_price)) if max_price else None)
         shape_id = serve.gpu_shape_id(s, n)
@@ -557,7 +560,7 @@ def model_status(o: Ctx, instance_id):
 @click.option("-n", "lines", default=50, show_default=True)
 @click.pass_obj
 def model_logs(o: Ctx, instance_id, follow, lines):
-    """Boot + vLLM log."""
+    """Boot + engine log."""
     from .workload import ssh_exec
     t = _target(o, instance_id)
     sys.exit(ssh_exec(t, f"tail -n {lines} {'-F ' if follow else ''}/var/log/podctl-serve.log"))
@@ -568,7 +571,7 @@ def model_logs(o: Ctx, instance_id, follow, lines):
 @click.option("--local-port", default=8000, show_default=True)
 @click.pass_obj
 def model_tunnel(o: Ctx, instance_id, local_port):
-    """Forward localhost:PORT to the pod's vLLM (Ctrl-C to close)."""
+    """Forward localhost:PORT to the pod's API (Ctrl-C to close)."""
     import subprocess
     from . import serve
     t = _target(o, instance_id)
@@ -594,7 +597,7 @@ def model_ask(o: Ctx, instance_id, prompt, max_tokens):
     t = _target(o, instance_id)
     info = serve.recall(instance_id)
     name = info.get("served_name")
-    if not name:  # pod started elsewhere: ask vLLM what it serves
+    if not name:  # pod started elsewhere: ask the server what it serves
         import subprocess
         out = subprocess.run(t.base_args() + [f"curl -s 127.0.0.1:{serve.PORT}/v1/models"],
                              capture_output=True, text=True).stdout

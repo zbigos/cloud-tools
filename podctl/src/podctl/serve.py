@@ -1,4 +1,4 @@
-"""Serve LLMs on GPU instances with vLLM.
+"""Serve LLMs on GPU instances with vLLM or llama.cpp.
 
 Flow (all on a fresh pod, driven by the pod's own entrypoint so it survives
 your laptop disconnecting):
@@ -6,7 +6,8 @@ your laptop disconnecting):
   1. start sshd (so podctl can watch / tunnel)
   2. download the model into the persistent volume, once:
        /workspace/models/<org>/<repo>/.podctl-complete marks a finished download
-  3. ``vllm serve`` it on :8000 (OpenAI-compatible API)
+  3. serve it on :8000 (OpenAI-compatible API) with the preset's engine:
+     ``vllm serve`` for HF checkpoints, ``llama-server`` for GGUF files
 
 Access is private by default: reach the API through an SSH tunnel
 (``podctl model tunnel``). ``--public`` also exposes 8000/http through the
@@ -30,9 +31,12 @@ from pathlib import Path
 from .credentials import CredentialError, Scope
 from .models import Instance, InstanceSpec, Kind, Shape
 from .providers.base import Provider, ProviderError
-from .workload import SSH_BOOTSTRAP, SSHTarget
+from .workload import SSHTarget, script, ssh_bootstrap
 
 VLLM_IMAGE = "vllm/vllm-openai:v0.28.0"
+# Rolling tag: Glimmer 1.5 vision support only landed in llama.cpp master on
+# 2026-12-18. Pin a server-cuda-bNNNN tag once a release carries it.
+LLAMACPP_IMAGE = "ghcr.io/ggml-org/llama.cpp:server-cuda"
 PORT = 8000
 MODELS_ROOT = "/workspace/models"
 STATE_FILE = Path("~/.cache/podctl/serve.json").expanduser()
@@ -45,27 +49,43 @@ class ModelPreset:
     vram_gb: int                 # total GPU memory to ask for (weights + KV cache headroom)
     disk_gb: int                 # download size, roughly
     served_name: str
-    vllm_args: list[str] = field(default_factory=list)
+    args: list[str] = field(default_factory=list)  # engine args; "{dir}" expands to the model dir
     image: str = VLLM_IMAGE
     note: str = ""
+    engine: str = "vllm"         # "vllm" or "llama" (llama-server)
+    files: tuple[str, ...] = ()  # download only these files from the repo (default: everything)
 
 
 PRESETS: dict[str, ModelPreset] = {p.key: p for p in [
     ModelPreset(
         "glimmer", "meta-models/Muse-Glimmer-30B", vram_gb=80, disk_gb=60, served_name="muse-glimmer",
-        vllm_args=["--generation-config", "auto", "--enable-auto-tool-choice",
+        args=["--generation-config", "auto", "--enable-auto-tool-choice",
                    "--tool-call-parser", "muse_glimmer", "--reasoning-parser", "muse_glimmer"],
         note="Meta Muse Glimmer 30B, BF16. 1x 80GB GPU.",
     ),
     ModelPreset(
         "glimmer-fp8", "RedHatAI/Muse-Glimmer-30B-FP8-block", vram_gb=48, disk_gb=33, served_name="muse-glimmer",
-        vllm_args=["--generation-config", "auto", "--enable-auto-tool-choice",
+        args=["--generation-config", "auto", "--enable-auto-tool-choice",
                    "--tool-call-parser", "muse_glimmer", "--reasoning-parser", "muse_glimmer"],
         note="Muse Glimmer 30B, FP8 (RedHat). Fits a 48GB GPU (L40S / A6000).",
     ),
     ModelPreset(
+        "glimmer-1.5", "meta-models/Muse-Glimmer-1.5-30B-GGUF", vram_gb=32, disk_gb=20,
+        served_name="muse-glimmer-1.5", engine="llama", image=LLAMACPP_IMAGE,
+        files=("Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+               "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"),
+        # flags from Meta's GETTING_STARTED.md; sampling = Meta's recommended defaults
+        args=["-m", "{dir}/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+              "--mmproj", "{dir}/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf", "--image-max-tokens", "4096",
+              "--model-draft", "{dir}/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+              "--spec-type", "draft-dflash", "--spec-draft-n-max", "15",
+              "-ngl", "999", "-ngld", "999", "-fa", "on", "--jinja", "-c", "131072",
+              "--temp", "1.0", "--top-p", "0.95", "--top-k", "64"],
+        note="Muse Glimmer 1.5 30B, Q4_K GGUF + vision + DFlash drafter, llama.cpp, 128k ctx.",
+    ),
+    ModelPreset(
         "glm-5.2-fp8", "zai-org/GLM-5.2-FP8", vram_gb=1100, disk_gb=760, served_name="glm-5.2",
-        vllm_args=["--kv-cache-dtype", "fp8", "--enable-auto-tool-choice",
+        args=["--kv-cache-dtype", "fp8", "--enable-auto-tool-choice",
                    "--tool-call-parser", "glm47", "--reasoning-parser", "glm45"],
         note="GLM-5.2 744B-A40B FP8. 8x H200/B200 class; ~760GB on the volume.",
     ),
@@ -73,7 +93,10 @@ PRESETS: dict[str, ModelPreset] = {p.key: p for p in [
 
 
 def preset_for(name: str, *, vram_gb: int | None = None, extra_args: list[str] | None = None) -> ModelPreset:
-    """A preset key, or ``hf:<org>/<repo>`` for anything else vLLM can serve."""
+    """A preset key, or ``hf:<org>/<repo>`` for anything else vLLM can serve.
+
+    Extra args go to the preset's engine (vLLM or llama-server) after the
+    preset's own, so repeating a flag such as ``-c`` overrides it."""
     if name in PRESETS:
         p = PRESETS[name]
     elif name.startswith("hf:"):
@@ -85,7 +108,7 @@ def preset_for(name: str, *, vram_gb: int | None = None, extra_args: list[str] |
         raise ProviderError(f"unknown model {name!r}; presets: {', '.join(PRESETS)}, or hf:<org>/<repo>")
     if vram_gb or extra_args:
         from dataclasses import replace
-        p = replace(p, vram_gb=vram_gb or p.vram_gb, vllm_args=[*p.vllm_args, *(extra_args or [])])
+        p = replace(p, vram_gb=vram_gb or p.vram_gb, args=[*p.args, *(extra_args or [])])
     return p
 
 
@@ -117,60 +140,9 @@ def gpu_shape_id(shape: Shape, count: int) -> str:
 
 
 # ---------------------------------------------------------- boot script ----
-# Runs as the container entrypoint. Phases go to /run/podctl-phase so the
-# client can follow along; the container stays up on failure so you can ssh
-# in and look.
-SERVE_SCRIPT = r"""
-set -u
-LOG="${PODCTL_LOG:-/var/log/podctl-serve.log}"
-PHASE_FILE="${PODCTL_PHASE_FILE:-/run/podctl-phase}"
-mkdir -p "$(dirname "$LOG")" "$(dirname "$PHASE_FILE")"
-exec > >(tee -a "$LOG") 2>&1
-phase() { echo "$1" > "$PHASE_FILE"; echo "[podctl $(date -u +%H:%M:%S)] $1"; }
-hold() { phase "$1"; exec sleep infinity; }
-
-if [ -z "${PODCTL_SKIP_SSHD:-}" ]; then
-  phase "starting sshd"
-  ( @SSH_BOOTSTRAP_NO_SLEEP@ ) || hold "failed: sshd"
-fi
-
-DIR="$PODCTL_MODEL_DIR"
-mkdir -p "$DIR" || hold "failed: cannot create $DIR (volume mounted?)"
-if [ -f "$DIR/.podctl-complete" ]; then
-  phase "model already on volume: $DIR"
-else
-  phase "downloading $PODCTL_MODEL_REPO -> $DIR"
-  if command -v hf >/dev/null 2>&1; then DL=(hf download);
-  elif command -v huggingface-cli >/dev/null 2>&1; then DL=(huggingface-cli download);
-  else pip install -q -U "huggingface_hub[cli]" && DL=(hf download); fi
-  ok=""
-  for i in 1 2 3 4 5; do
-    if "${DL[@]}" "$PODCTL_MODEL_REPO" --local-dir "$DIR" ${PODCTL_MODEL_REVISION:+--revision "$PODCTL_MODEL_REVISION"}; then ok=1; break; fi
-    echo "download attempt $i failed; retrying in $((i*15))s"; sleep $((i*15))
-  done
-  [ -n "$ok" ] || hold "failed: download"
-  touch "$DIR/.podctl-complete"
-  phase "download complete ($(du -sh "$DIR" | cut -f1))"
-fi
-
-phase "loading model (vllm)"
-# shellcheck disable=SC2086
-vllm serve "$DIR" --served-model-name "$PODCTL_SERVED_NAME" --host 0.0.0.0 --port "${PODCTL_PORT:-8000}" \
-  $PODCTL_VLLM_ARGS &
-VPID=$!
-until curl -sf "http://127.0.0.1:${PODCTL_PORT:-8000}/health" >/dev/null 2>&1; do
-  kill -0 $VPID 2>/dev/null || hold "failed: vllm exited (see log)"
-  sleep 5
-done
-phase "ready"
-wait $VPID
-hold "failed: vllm exited (see log)"
-""".strip()
-
-
 def serve_script() -> str:
-    ssh_part = SSH_BOOTSTRAP.replace("exec sleep infinity", "true")
-    return SERVE_SCRIPT.replace("@SSH_BOOTSTRAP_NO_SLEEP@", ssh_part)
+    """Pod entrypoint: scripts/serve.sh with the sshd bootstrap inlined as a variable."""
+    return f"PODCTL_SSH_BOOTSTRAP={shlex.quote(ssh_bootstrap())}\n{script('serve.sh')}"
 
 
 def build_serve_spec(
@@ -179,24 +151,28 @@ def build_serve_spec(
     max_runtime_s: int | None, name: str | None = None,
 ) -> InstanceSpec:
     model_dir = f"{MODELS_ROOT}/{preset.repo}"
-    args = [*preset.vllm_args]
-    if gpu_count > 1 and "--tensor-parallel-size" not in args:
+    args = [a.replace("{dir}", model_dir) for a in preset.args]
+    # llama-server spreads layers over all visible GPUs by itself
+    if preset.engine == "vllm" and gpu_count > 1 and "--tensor-parallel-size" not in args:
         args += ["--tensor-parallel-size", str(gpu_count)]
     env = {
         "PODCTL_MODEL_REPO": preset.repo,
         "PODCTL_MODEL_DIR": model_dir,
         "PODCTL_SERVED_NAME": preset.served_name,
-        "PODCTL_VLLM_ARGS": shlex.join(args),
+        "PODCTL_ENGINE": preset.engine,
+        "PODCTL_ENGINE_ARGS": shlex.join(args),
         "PODCTL_PORT": str(PORT),
         "PODCTL_WORKDIR": "/workspace/job",
         "HF_HOME": "/workspace/.cache/huggingface",
     }
+    if preset.files:
+        env["PODCTL_MODEL_FILES"] = " ".join(preset.files)
     if revision:
         env["PODCTL_MODEL_REVISION"] = revision
     if hf_token:
         env["HF_TOKEN"] = hf_token
     if api_key:
-        env["VLLM_API_KEY"] = api_key  # vLLM reads it from env; keeps it off the command line
+        env["VLLM_API_KEY"] = api_key  # engines read it from env; keeps it off the command line
     disk = 50 if volumes else 50 + preset.disk_gb  # no volume: model lands on container disk
     return InstanceSpec(
         shape=shape_id, image=preset.image, name=name or f"podctl-{preset.key}", disk_gb=disk, env=env,
@@ -262,7 +238,7 @@ def follow_boot(t: SSHTarget, *, timeout: float, say: Callable[[str], None], int
             logpart, ph = out.split("@@PHASE@@\n", 1) if "@@PHASE@@\n" in out else (out, "")
             lines = logpart.splitlines()
             seen += len(lines)
-            for ln in lines[-20:]:  # vLLM is chatty; don't flood
+            for ln in lines[-20:]:  # engines are chatty; don't flood
                 say("  | " + ln[:200])
             ph = ph.strip()
             if ph == "ready" or ph.startswith("failed"):

@@ -94,10 +94,10 @@ adds about 20–40 s of boot time. Each pod gets its own `known_hosts` file unde
 `~/.cache/podctl/` (trust on first use per pod, strict afterwards), since pod IP:port
 pairs get reused.
 
-## Serving models (vLLM on GPU pods)
+## Serving models (vLLM or llama.cpp on GPU pods)
 
 ```bash
-podctl model list                       # presets: glimmer, glimmer-fp8, glm-5.2-fp8 (+ hf:<org>/<repo>)
+podctl model list                       # presets: glimmer, glimmer-fp8, glimmer-1.5, glm-5.2-fp8 (+ hf:<org>/<repo>)
 podctl model up glimmer                 # cheapest available GPU that fits, single GPU preferred
 podctl model ask <id> "hello"           # one request, via ssh (no tunnel)
 podctl model tunnel <id>                # http://localhost:8000/v1 for any OpenAI client
@@ -106,7 +106,8 @@ podctl destroy <id>                     # the weights stay on the volume for nex
 
 Every `model up` starts a fresh pod whose entrypoint (1) starts sshd, (2) downloads
 the model to `/workspace/models/<org>/<repo>` unless a `.podctl-complete` marker says it's
-already there, then (3) runs `vllm serve` on :8000. It runs on the pod, so closing your
+already there, then (3) serves it on :8000 with the preset's engine: `vllm serve`, or
+`llama-server` for GGUF presets (those download only the files they need, over HTTPS). It runs on the pod, so closing your
 laptop doesn't interrupt it; `podctl model status|logs <id>` shows where it is. On failure
 the pod stays up so you can `podctl ssh` in; destroy it when done.
 
@@ -114,6 +115,17 @@ The API is private by default (SSH tunnel only). `--public` also exposes it thro
 RunPod's HTTPS proxy with a random API key stored in `~/.cache/podctl/serve.json` (0600).
 Gated models: set `HF_TOKEN` or `podctl creds set huggingface --scope read`.
 No auto-stop unless you pass `--max-runtime` (see above).
+
+`glimmer-1.5` (Muse Glimmer 1.5 30B) runs on llama.cpp, since vLLM doesn't support it
+yet. It uses Meta's Q4_K GGUF with the vision projector and the DFlash draft model for
+speculative decoding, using the `llama-server` flags from Meta's getting-started guide, a
+128k context, and Meta's recommended sampling (temp 1.0, top-p 0.95, top-k 64). It needs
+about 20 GB of disk and asks for a 32 GB GPU. Pass engine flags with `--engine-arg`
+(`--vllm-arg` still works); they go after the preset's, so they override it, e.g.
+`--engine-arg=-c --engine-arg=32768` for a 24 GB card. It uses the rolling
+`ghcr.io/ggml-org/llama.cpp:server-cuda` image, because Glimmer 1.5 vision support
+landed in llama.cpp master on 2026-12-18 and isn't in a tagged release yet. Video input
+also needs `ffmpeg` on the pod, and that image doesn't include it.
 
 ## Library
 
@@ -150,3 +162,8 @@ lambda = "podctl_lambda:LambdaProvider"
 ```bash
 pip install -e '.[dev]' && pytest
 ```
+
+The shell that runs on pods lives in `src/podctl/scripts/` (`serve.sh`, `ssh-bootstrap.sh`).
+The tests run it locally against fake `hf`/`vllm`/`llama-server` binaries and also run
+`shellcheck` when it's installed (`pip install shellcheck-py`). The ssh workload tests need
+root and `sshd`, and are skipped otherwise.

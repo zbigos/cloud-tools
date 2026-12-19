@@ -1,0 +1,34 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "podctl"
+version = "0.1.0"
+description = "Small multi-cloud compute client: list shapes, check balance, create/destroy instances, run workloads."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "requests>=2.31",
+    "click>=8.1",
+]
+
+[project.optional-dependencies]
+keyring = ["keyring>=24"]
+dev = ["pytest>=8", "responses>=0.25"]
+
+[project.scripts]
+podctl = "podctl.cli:main"
+
+# Third-party providers register here:
+#   [project.entry-points."podctl.providers"]
+#   myprovider = "mypkg.provider:MyProvider"
+[project.entry-points."podctl.providers"]
+runpod = "podctl.providers.runpod:RunPodProvider"
+fake = "podctl.providers.fake:FakeProvider"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/podctl"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

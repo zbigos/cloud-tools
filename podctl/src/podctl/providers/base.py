@@ -1,0 +1,113 @@
+"""The interface every cloud provider implements.
+
+To add a provider: subclass :class:`Provider`, implement the abstract methods,
+and register it either with ``@register`` (in-tree) or via the
+``podctl.providers`` entry-point group (out-of-tree package).
+"""
+
+from __future__ import annotations
+
+import time
+from abc import ABC, abstractmethod
+from collections.abc import Callable
+from typing import Any, ClassVar
+
+from ..credentials import CredentialResolver, Scope, Secret
+from ..models import Balance, Instance, InstanceSpec, Kind, Shape, Status
+
+
+class ProviderError(RuntimeError):
+    def __init__(self, msg: str, *, status: int | None = None, body: str | None = None):
+        super().__init__(msg)
+        self.status = status
+        self.body = body
+
+
+class NotFound(ProviderError):
+    pass
+
+
+class Provider(ABC):
+    name: ClassVar[str]
+
+    def __init__(self, resolver: CredentialResolver, settings: dict[str, Any] | None = None):
+        self._resolver = resolver
+        self.settings = settings or {}
+
+    # -- credentials -------------------------------------------------------
+    def credential(self, scope: Scope) -> Secret:
+        return self._resolver.get(self.name, scope)
+
+    # -- read --------------------------------------------------------------
+    @abstractmethod
+    def list_shapes(self, kind: Kind | None = None) -> list[Shape]: ...
+
+    @abstractmethod
+    def list_instances(self) -> list[Instance]: ...
+
+    @abstractmethod
+    def get_instance(self, instance_id: str) -> Instance: ...
+
+    @abstractmethod
+    def balance(self) -> Balance: ...
+
+    # -- write -------------------------------------------------------------
+    @abstractmethod
+    def create_instance(self, spec: InstanceSpec) -> Instance: ...
+
+    @abstractmethod
+    def destroy_instance(self, instance_id: str) -> None: ...
+
+    def stop_instance(self, instance_id: str) -> None:
+        raise NotImplementedError(f"{self.name} does not support stop")
+
+    def start_instance(self, instance_id: str) -> None:
+        raise NotImplementedError(f"{self.name} does not support start")
+
+    # -- helpers (generic, override if the provider has something better) --
+    def find_shape(self, shape_id: str) -> Shape | None:
+        return next((s for s in self.list_shapes() if s.id == shape_id), None)
+
+    def wait_until_usable(self, instance_id: str, *, require_ssh: bool = True, ssh_grace: float = 90,
+                          timeout: float = 600, on_poll: Callable[[Instance], None] | None = None) -> Instance:
+        """RUNNING and (if wanted) an SSH endpoint published. If it's RUNNING but no
+        endpoint shows up within ``ssh_grace`` seconds, give up waiting for ssh
+        (or raise if ``require_ssh``)."""
+        running_since: list[float] = []
+
+        def ready(i: Instance) -> bool:
+            if i.status is not Status.RUNNING:
+                return False
+            if i.ssh is not None:
+                return True
+            if not running_since:
+                running_since.append(time.monotonic())
+            if time.monotonic() - running_since[0] > ssh_grace:
+                if require_ssh:
+                    raise ProviderError(f"{instance_id} is RUNNING but has no public SSH endpoint after "
+                                        f"{ssh_grace:.0f}s (shape/region without public IP?)")
+                return True
+            return False
+
+        return self.wait_for(instance_id, ready, timeout=timeout, on_poll=on_poll)
+
+    def wait_for(
+        self,
+        instance_id: str,
+        predicate: Callable[[Instance], bool] = lambda i: i.status is Status.RUNNING,
+        timeout: float = 600,
+        interval: float = 5,
+        on_poll: Callable[[Instance], None] | None = None,
+    ) -> Instance:
+        deadline = time.monotonic() + timeout
+        while True:
+            inst = self.get_instance(instance_id)
+            if on_poll:
+                on_poll(inst)
+            if predicate(inst):
+                return inst
+            if inst.status is Status.TERMINATED:
+                raise ProviderError(f"{instance_id} terminated while waiting")
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"{instance_id} not ready after {timeout:.0f}s (status={inst.raw_status})")
+            time.sleep(interval)

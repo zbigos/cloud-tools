@@ -1,0 +1,141 @@
+# podctl
+
+Small Python library + CLI for renting cloud compute: list capacity shapes and prices,
+see what you're running and what it costs, check balance, create/destroy instances, and
+run one-shot workloads over SSH. RunPod is implemented against its **v2 REST API**
+(`api.runpod.io/v2`). Other providers plug in behind the same interface.
+
+## Install
+
+```bash
+pip install -e '.[keyring]'      # keyring extra = OS keychain support (recommended)
+ssh-keygen -t ed25519            # if you don't have ~/.ssh/id_ed25519 yet
+```
+
+## Credentials
+
+Keys are **scoped**: a *read* key for listing/balance/catalog, a *write* key for
+create/destroy. Mutations never use the read key. A read call may fall back to the
+write key if there's no read key, and logs that it did. The write key isn't looked up
+until you actually mutate something.
+
+Lookup order (configurable): `env` → `keyring` → `command`. **Keys are never read from
+the config file**; podctl refuses to load a config that contains one.
+
+| source  | read                         | write                                        |
+|---------|------------------------------|----------------------------------------------|
+| env     | `RUNPOD_READ_KEY`            | `RUNPOD_WRITE_KEY` or `RUNPOD_API_KEY`       |
+| keyring | `podctl` / `runpod:read`     | `podctl` / `runpod:write`                    |
+| command | `read_command` in config     | `write_command` in config (`op read …`, `pass show …`) |
+
+```bash
+podctl creds set runpod --scope write   # prompts (no echo, no shell history), stores in keychain
+podctl creds status                     # shows WHERE each key comes from, never the value
+```
+
+In the RunPod console, create one **Read Only** key and one **All** (or restricted
+with `pods:write`) key. A 403 means the key lacks a scope (`catalog:read`,
+`billing:read`, `pods:read`, `pods:write`).
+
+## Config (optional): `~/.config/podctl/config.toml`
+
+```toml
+default_provider = "runpod"
+credential_sources = ["env", "keyring", "command"]
+
+[providers.runpod]
+default_image   = "python:3.12-slim"
+ssh_private_key = "~/.ssh/id_ed25519"
+max_cost_per_hr = 1.0        # create/run refuse anything pricier
+# cloud = "SECURE"           # or COMMUNITY (GPU)
+
+[providers.runpod.credentials]
+# write_command = "op read op://Private/RunPod/write-key"
+```
+
+## CLI
+
+```bash
+podctl shapes --kind cpu                 # capacity shapes + $/hr (available only; --all for all)
+podctl ls                                # your pods, status, $/hr, ssh endpoint, total burn
+podctl balance                           # balance, burn rate, runway
+podctl create --shape cpu3c-2            # asks for confirmation, shows price
+podctl ssh <id>
+podctl exec <id> -- nproc
+podctl destroy <id>                      # asks; -y to skip
+podctl --json ls                         # anything as JSON
+
+# one-shot: create → upload → run → download → destroy (always destroys, even on Ctrl-C)
+podctl run --shape cpu3c-4 --upload ./job --download out ./results -- 'python3 main.py'
+```
+
+Shape ids: CPU `<flavor>-<vcpus>` (`cpu3c-2`, `cpu5c-8`; vCPUs are powers of two ≥ 2),
+GPU `gpu:<id>[:count]`.
+
+Safety rails: every create shows the price and asks; `max_cost_per_hr` cap; `run` sets
+a provider-side auto-stop (`--max-runtime`, default 2h) so a crashed laptop can't
+leave a pod billing forever; `run` destroys in `finally`, and if that fails it tells
+you loudly with the exact command to clean up.
+
+SSH: for non-RunPod images, podctl sets the container entrypoint to a small bootstrap
+script that installs/starts `sshd` with your public key (Debian/Ubuntu/Alpine). That
+adds about 20–40 s of boot time. Each pod gets its own `known_hosts` file under
+`~/.cache/podctl/` (trust on first use per pod, strict afterwards), since pod IP:port
+pairs get reused.
+
+## Serving models (vLLM on GPU pods)
+
+```bash
+podctl model list                       # presets: glimmer, glimmer-fp8, glm-5.2-fp8 (+ hf:<org>/<repo>)
+podctl model up glimmer                 # cheapest available GPU that fits, single GPU preferred
+podctl model ask <id> "hello"           # one request, via ssh (no tunnel)
+podctl model tunnel <id>                # http://localhost:8000/v1 for any OpenAI client
+podctl destroy <id>                     # the weights stay on the volume for next time
+```
+
+Every `model up` starts a fresh pod whose entrypoint (1) starts sshd, (2) downloads
+the model to `/workspace/models/<org>/<repo>` unless a `.podctl-complete` marker says it's
+already there, then (3) runs `vllm serve` on :8000. It runs on the pod, so closing your
+laptop doesn't interrupt it; `podctl model status|logs <id>` shows where it is. On failure
+the pod stays up so you can `podctl ssh` in; destroy it when done.
+
+The API is private by default (SSH tunnel only). `--public` also exposes it through
+RunPod's HTTPS proxy with a random API key stored in `~/.cache/podctl/serve.json` (0600).
+Gated models: set `HF_TOKEN` or `podctl creds set huggingface --scope read`.
+Default `--max-runtime` is 4h.
+
+## Library
+
+```python
+from podctl import connect, Kind, InstanceSpec
+rp = connect("runpod")
+print(rp.balance())
+cheap = min((s for s in rp.list_shapes(Kind.CPU) if s.available), key=lambda s: s.price_per_hr)
+pod = rp.create_instance(InstanceSpec(shape=cheap.id, image="python:3.12-slim",
+                                      ssh_public_key=open("/home/me/.ssh/id_ed25519.pub").read(),
+                                      max_runtime_s=3600))
+rp.wait_for(pod.id)
+rp.destroy_instance(pod.id)
+```
+
+## Adding a provider
+
+Subclass `podctl.providers.base.Provider` and implement `list_shapes`, `list_instances`,
+`get_instance`, `balance`, `create_instance`, `destroy_instance`. Use
+`self.credential(Scope.READ / Scope.WRITE)` for keys. Then register it via an entry point
+in your own package:
+
+```toml
+[project.entry-points."podctl.providers"]
+lambda = "podctl_lambda:LambdaProvider"
+```
+
+`podctl -p lambda shapes` then works, and credentials come from `LAMBDA_READ_KEY` etc.
+`providers/fake.py` is a complete reference implementation (and handy for dry runs:
+`podctl -p fake …`).
+
+## Tests
+
+```bash
+pip install -e '.[dev]' && pytest
+```

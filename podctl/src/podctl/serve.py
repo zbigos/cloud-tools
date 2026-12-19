@@ -261,7 +261,11 @@ def follow_boot(t: SSHTarget, *, timeout: float, say: Callable[[str], None], int
         time.sleep(interval)
 
 
-def ask(t: SSHTarget, served_name: str, prompt: str, *, api_key: str | None, max_tokens: int = 512) -> str:
+ASK_MAX_TOKENS = 8192  # reasoning models can spend thousands of tokens thinking before they answer
+
+
+def ask(t: SSHTarget, served_name: str, prompt: str, *, api_key: str | None,
+        max_tokens: int = ASK_MAX_TOKENS) -> str:
     """One chat completion, via curl on the pod itself (no tunnel needed)."""
     body = json.dumps({"model": served_name, "max_tokens": max_tokens,
                        "messages": [{"role": "user", "content": prompt}]})
@@ -275,11 +279,18 @@ def ask(t: SSHTarget, served_name: str, prompt: str, *, api_key: str | None, max
     if r.returncode != 0:
         raise ProviderError(f"request failed: {r.stderr.strip()[-300:]}")
     try:
-        msg = json.loads(r.stdout)["choices"][0]["message"]
+        choice = json.loads(r.stdout)["choices"][0]
+        msg = choice["message"]
     except (ValueError, KeyError, IndexError):
         raise ProviderError(f"unexpected response: {r.stdout[:500]}") from None
     reasoning = msg.get("reasoning_content") or msg.get("reasoning")
-    return (f"[reasoning]\n{reasoning}\n[answer]\n" if reasoning else "") + (msg.get("content") or "")
+    out = (f"[reasoning]\n{reasoning}\n[answer]\n" if reasoning else "") + (msg.get("content") or "")
+    if choice.get("finish_reason") == "length":
+        # otherwise a reasoning model that runs out mid-thought just shows an empty [answer]
+        out += (f"\n[stopped: hit the {max_tokens}-token limit"
+                + (" while still reasoning" if reasoning and not msg.get("content") else "")
+                + "; raise --max-tokens]")
+    return out
 
 
 def public_url(provider: Provider, inst: Instance) -> str | None:

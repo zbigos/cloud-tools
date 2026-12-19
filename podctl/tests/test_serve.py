@@ -254,3 +254,30 @@ def test_follow_boot_handles_progress_bars(monkeypatch):
     assert serve.follow_boot(None, timeout=60, say=said.append) == "ready"
     assert said == ["  | phase a", "  | 2 14.6G 2%", "  | 50 14.6G 50%", "  | 100 14.6G 100%", "  | ready line"]
     assert asked == [1, 2, 2, 2]  # unfinished bar line is re-read until it ends, never skipped
+
+
+def test_ask_reports_token_limit(monkeypatch):
+    class T:
+        def base_args(self):
+            return ["ssh", "x"]
+
+    sent = {}
+
+    def fake_run(args, input, capture_output, text):
+        sent["body"] = json.loads(input)
+        out = {"choices": [{"finish_reason": "length",
+                            "message": {"content": "", "reasoning_content": "Should we include type hints?"}}]}
+        return subprocess.CompletedProcess(args, 0, json.dumps(out), "")
+
+    monkeypatch.setattr(serve.subprocess, "run", fake_run)
+    out = serve.ask(T(), "m", "hi", api_key=None)
+    assert sent["body"]["max_tokens"] == serve.ASK_MAX_TOKENS
+    assert out.startswith("[reasoning]\nShould we include type hints?\n[answer]\n")
+    assert "hit the 8192-token limit while still reasoning" in out
+
+    def fine(args, input, capture_output, text):
+        out = {"choices": [{"finish_reason": "stop", "message": {"content": "hello"}}]}
+        return subprocess.CompletedProcess(args, 0, json.dumps(out), "")
+
+    monkeypatch.setattr(serve.subprocess, "run", fine)
+    assert serve.ask(T(), "m", "hi", api_key=None, max_tokens=10) == "hello"

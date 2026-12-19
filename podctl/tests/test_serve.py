@@ -226,3 +226,31 @@ def test_boot_script_llamacpp_fetches_files_over_https(tmp_path):
     calls = (tmp_path / "calls").read_text().splitlines()
     assert calls == [f"llama-server --alias muse-glimmer-1.5 --host 0.0.0.0 --port {port} "
                      f"-m {vol}/a.gguf -c 1024"]
+
+
+def test_follow_boot_handles_progress_bars(monkeypatch):
+    """curl/tqdm redraw one line with \\r; the follower must count lines the way
+    `tail -n` does (\\n only) and keep showing the bar's latest state."""
+    log = ["phase a\n", "0 14.6G 0%\r1 14.6G 1%\r2 14.6G 2%"]  # bar still running
+    phase = ["downloading"]
+    asked = []
+
+    def fake_ssh(t, cmd):
+        start = int(cmd.split("tail -n +")[1].split()[0])
+        asked.append(start)
+        text = "".join(log)
+        body = "\n".join(text.split("\n")[start - 1:])
+        return 0, body + "@@PHASE@@\n" + phase[0] + "\n"
+
+    said = []
+    polls = iter([
+        lambda: None,
+        lambda: log.__setitem__(1, log[1] + "\r50 14.6G 50%"),
+        lambda: (log.__setitem__(1, log[1] + "\r100 14.6G 100%\n"), log.append("ready line\n"),
+                 phase.__setitem__(0, "ready")),
+    ])
+    monkeypatch.setattr(serve, "_ssh_out", fake_ssh)
+    monkeypatch.setattr(serve.time, "sleep", lambda s: next(polls)())
+    assert serve.follow_boot(None, timeout=60, say=said.append) == "ready"
+    assert said == ["  | phase a", "  | 2 14.6G 2%", "  | 50 14.6G 50%", "  | 100 14.6G 100%", "  | ready line"]
+    assert asked == [1, 2, 2, 2]  # unfinished bar line is re-read until it ends, never skipped

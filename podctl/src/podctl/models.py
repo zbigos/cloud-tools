@@ -66,6 +66,7 @@ class Instance:
     gpu_count: int = 0
     cost_per_hr: Decimal | None = None
     created_at: datetime | None = None
+    stop_at: datetime | None = None   # provider-side auto-stop, if set
     ssh: SSHInfo | None = None
     extra: dict[str, Any] = field(default_factory=dict, compare=False)
 

@@ -72,10 +72,21 @@ podctl run --shape cpu3c-4 --upload ./job --download out ./results -- 'python3 m
 Shape ids: CPU `<flavor>-<vcpus>` (`cpu3c-2`, `cpu5c-8`; vCPUs are powers of two ≥ 2),
 GPU `gpu:<id>[:count]`.
 
-Safety rails: every create shows the price and asks; `max_cost_per_hr` cap; `run` sets
-a provider-side auto-stop (`--max-runtime`, default 2h) so a crashed laptop can't
-leave a pod billing forever; `run` destroys in `finally`, and if that fails it tells
-you loudly with the exact command to clean up.
+Safety rails: every create shows the price and asks; `max_cost_per_hr` cap; `run`
+destroys in `finally`, and if that fails it tells you loudly with the exact command to
+clean up.
+
+Auto-stop: `--max-runtime 4h` makes the provider **stop** the pod after 4h. Stopping
+wipes everything outside your volume, so it looks a lot like a destroy. There's no
+auto-stop unless you ask for one (or set `default_max_runtime = "4h"` in config); `run`
+is the exception and uses 2h, in case your laptop dies mid-run. `create` and
+`model up` say up front which one you're getting, and `podctl ls` shows it.
+
+```bash
+podctl extend <id>          # current auto-stop, hours and cost so far
+podctl extend <id> 2h       # push the auto-stop back 2h; prints +cost and total
+podctl extend <id> --never  # remove it
+```
 
 SSH: for non-RunPod images, podctl sets the container entrypoint to a small bootstrap
 script that installs/starts `sshd` with your public key (Debian/Ubuntu/Alpine). That
@@ -102,7 +113,7 @@ the pod stays up so you can `podctl ssh` in; destroy it when done.
 The API is private by default (SSH tunnel only). `--public` also exposes it through
 RunPod's HTTPS proxy with a random API key stored in `~/.cache/podctl/serve.json` (0600).
 Gated models: set `HF_TOKEN` or `podctl creds set huggingface --scope read`.
-Default `--max-runtime` is 4h.
+No auto-stop unless you pass `--max-runtime` (see above).
 
 ## Library
 

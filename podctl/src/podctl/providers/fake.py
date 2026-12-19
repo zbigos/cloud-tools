@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -39,6 +39,7 @@ class FakeProvider(Provider):
                 d["status"] = Status(d["status"])
                 d["cost_per_hr"] = Decimal(str(d["cost_per_hr"]))
                 d["created_at"] = datetime.fromisoformat(d["created_at"])
+                d["stop_at"] = datetime.fromisoformat(d["stop_at"]) if d.get("stop_at") else None
                 d["ssh"] = SSHInfo(**d["ssh"]) if d.get("ssh") else None
                 self._instances[d["id"]] = Instance(**d)
 
@@ -81,11 +82,20 @@ class FakeProvider(Provider):
             raw_status="RUNNING", shape=shape.id, image=spec.image, vcpus=shape.vcpus,
             memory_gb=shape.memory_gb, cost_per_hr=shape.spot_price_per_hr if spec.spot else shape.price_per_hr,
             created_at=datetime.now(timezone.utc),
+            stop_at=(datetime.now(timezone.utc) + timedelta(seconds=spec.max_runtime_s)) if spec.max_runtime_s else None,
             # point at a real sshd (e.g. localhost) to exercise the workload runner offline
             ssh=SSHInfo(self.settings["ssh_host"], int(self.settings.get("ssh_port", 22)),
                         self.settings.get("ssh_user", "root")) if self.settings.get("ssh_host") else None,
         )
         self._instances[iid] = inst
+        self._save()
+        return inst
+
+    def set_auto_stop(self, instance_id, at):
+        from dataclasses import replace
+        self.credential(Scope.WRITE)
+        inst = replace(self.get_instance(instance_id), stop_at=at)
+        self._instances[instance_id] = inst
         self._save()
         return inst
 

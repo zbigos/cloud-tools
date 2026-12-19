@@ -64,6 +64,10 @@ class Provider(ABC):
     def start_instance(self, instance_id: str) -> None:
         raise NotImplementedError(f"{self.name} does not support start")
 
+    def set_auto_stop(self, instance_id: str, at) -> Instance:
+        """Set (datetime) or clear (None) the provider-side auto-stop time."""
+        raise NotImplementedError(f"{self.name} does not support auto-stop")
+
     # -- helpers (generic, override if the provider has something better) --
     def find_shape(self, shape_id: str) -> Shape | None:
         return next((s for s in self.list_shapes() if s.id == shape_id), None)

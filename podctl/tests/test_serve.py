@@ -50,7 +50,7 @@ def test_serve_spec_and_runpod_body():
     spec = serve.build_serve_spec(preset, "gpu:NVIDIA H200:8", 8, ssh_public_key="ssh-ed25519 K",
                                   volumes=[("vol", "/workspace")], public=True, api_key="pk-x",
                                   hf_token=None, revision=None, max_runtime_s=3600)
-    assert "--tensor-parallel-size 8" in spec.env["PODCTL_VLLM_ARGS"]
+    assert "--tensor-parallel-size 8" in spec.env["PODCTL_ENGINE_ARGS"]
     assert spec.env["PODCTL_MODEL_DIR"] == "/workspace/models/zai-org/GLM-5.2-FP8"
     assert spec.env["VLLM_API_KEY"] == "pk-x" and "HF_TOKEN" not in spec.env
     assert "8000/http" in spec.ports
@@ -62,14 +62,14 @@ def test_serve_spec_and_runpod_body():
     private = serve.build_serve_spec(serve.preset_for("glimmer"), "gpu:A100", 1, ssh_public_key="k", volumes=[],
                                      public=False, api_key=None, hf_token="hf_x", revision="abc", max_runtime_s=None)
     assert private.ports == ["22/tcp"] and private.disk_gb == 110 and private.env["HF_TOKEN"] == "hf_x"
-    assert "--tensor-parallel-size" not in private.env["PODCTL_VLLM_ARGS"]
+    assert "--tensor-parallel-size" not in private.env["PODCTL_ENGINE_ARGS"]
 
 
 def test_custom_model_needs_vram():
     with pytest.raises(Exception, match="--vram"):
         serve.preset_for("hf:org/model")
     p = serve.preset_for("hf:Qwen/Qwen3-8B", vram_gb=24, extra_args=["--max-model-len", "8192"])
-    assert p.repo == "Qwen/Qwen3-8B" and p.vllm_args == ["--max-model-len", "8192"]
+    assert p.repo == "Qwen/Qwen3-8B" and p.args == ["--max-model-len", "8192"]
 
 
 def test_script_syntax():
@@ -84,7 +84,8 @@ mkdir -p "$dir" && echo weights > "$dir/model.safetensors"
 """
 FAKE_VLLM = """#!/usr/bin/env python3
 import sys, os, http.server
-open(os.environ["CALLS"], "a").write("vllm " + " ".join(sys.argv[1:]) + "\\n")
+# also stands in for llama-server: both get --port and serve /health
+open(os.environ["CALLS"], "a").write(os.path.basename(sys.argv[0]) + " " + " ".join(sys.argv[1:]) + "\\n")
 port = int(sys.argv[sys.argv.index("--port") + 1])
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -94,19 +95,21 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
 """
 
 
-def run_boot(tmp_path, port):
+def run_boot(tmp_path, port, **extra_env):
     bin_ = tmp_path / "bin"
     bin_.mkdir(exist_ok=True)
     (bin_ / "hf").write_text(FAKE_HF)
     (bin_ / "vllm").write_text(FAKE_VLLM)
     os.chmod(bin_ / "hf", 0o755)
     os.chmod(bin_ / "vllm", 0o755)
+    (bin_ / "llama-server").write_text(FAKE_VLLM)
+    os.chmod(bin_ / "llama-server", 0o755)
     env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "CALLS": str(tmp_path / "calls"),
            "PODCTL_SKIP_SSHD": "1", "PODCTL_LOG": str(tmp_path / "log"), "PODCTL_PHASE_FILE": str(tmp_path / "phase"),
            "PODCTL_MODEL_REPO": "meta-models/Muse-Glimmer-30B",
            "PODCTL_MODEL_DIR": str(tmp_path / "vol/models/meta-models/Muse-Glimmer-30B"),
-           "PODCTL_SERVED_NAME": "muse-glimmer", "PODCTL_VLLM_ARGS": "--reasoning-parser muse_glimmer",
-           "PODCTL_PORT": str(port)}
+           "PODCTL_SERVED_NAME": "muse-glimmer", "PODCTL_ENGINE_ARGS": "--reasoning-parser muse_glimmer",
+           "PODCTL_PORT": str(port), **extra_env}
     proc = subprocess.Popen(["bash", "-c", serve.serve_script()], env=env, start_new_session=True,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     import time
@@ -157,3 +160,55 @@ def test_runpod_gpu_catalog_feeds_picker():
     assert rp.http_url(type("I", (), {"id": "abc"})(), 8000) == "https://abc-8000.proxy.runpod.net"
     s, n = serve.pick_gpu_shape(rp, 90)  # L40S capped at 1 in SECURE -> 2x A100 (160GB) fits instead
     assert serve.gpu_shape_id(s, n) == "gpu:NVIDIA A100 80GB PCIe:2"
+
+
+def test_glimmer_15_preset_is_llamacpp():
+    p = serve.preset_for("glimmer-1.5")
+    assert p.engine == "llama" and p.image == serve.LLAMACPP_IMAGE
+    spec = serve.build_serve_spec(p, "gpu:NVIDIA L40S:2", 2, ssh_public_key="k", volumes=[("vol", "/workspace")],
+                                  public=True, api_key="pk-x", hf_token=None, revision=None, max_runtime_s=None)
+    d = "/workspace/models/meta-models/Muse-Glimmer-1.5-30B-GGUF"
+    args = spec.env["PODCTL_ENGINE_ARGS"]
+    assert spec.env["PODCTL_ENGINE"] == "llama"
+    assert f"-m {d}/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf" in args and "{dir}" not in args
+    assert f"--model-draft {d}/dflash-" in args and "--spec-type draft-dflash" in args
+    assert "--tensor-parallel-size" not in args  # vLLM-only flag
+    assert spec.env["PODCTL_MODEL_FILES"].split() == list(p.files)
+    assert spec.env["VLLM_API_KEY"] == "pk-x"
+    # user args come last, so they override the preset's
+    q = serve.preset_for("glimmer-1.5", extra_args=["-c", "32768"])
+    assert q.args[-2:] == ["-c", "32768"] and q.engine == "llama"
+
+
+def test_boot_script_llamacpp_fetches_files_over_https(tmp_path):
+    import functools
+    import http.server
+    import threading
+    repo, files = "meta-models/Muse-Glimmer-1.5-30B-GGUF", ["a.gguf", "mmproj-a.gguf"]
+    hub = tmp_path / "hub" / repo / "resolve" / "main"
+    hub.mkdir(parents=True)
+    for f in files:
+        (hub / f).write_text("gguf " + f)
+    (hub / "unwanted.gguf").write_text("x")
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+    handler = functools.partial(Quiet, directory=str(tmp_path / "hub"))
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    vol = tmp_path / "vol/models" / repo
+    env = dict(PODCTL_ENGINE="llama", PODCTL_MODEL_REPO=repo, PODCTL_MODEL_DIR=str(vol),
+               PODCTL_MODEL_FILES=" ".join(files), PODCTL_SERVED_NAME="muse-glimmer-1.5",
+               PODCTL_ENGINE_ARGS=f"-m {vol}/a.gguf -c 1024", VLLM_API_KEY="pk-x",
+               PODCTL_HF_ENDPOINT=f"http://127.0.0.1:{srv.server_address[1]}")
+    port = free_port()
+    try:
+        assert run_boot(tmp_path, port, **env) == "ready"
+    finally:
+        srv.shutdown()
+    assert sorted(x.name for x in vol.iterdir()) == [".podctl-complete", *sorted(files)]
+    assert (vol / "a.gguf").read_text() == "gguf a.gguf"
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert calls == [f"llama-server --alias muse-glimmer-1.5 --host 0.0.0.0 --port {port} "
+                     f"-m {vol}/a.gguf -c 1024"]

@@ -569,21 +569,47 @@ def model_logs(o: Ctx, instance_id, follow, lines):
 @model.command("tunnel")
 @click.argument("instance_id")
 @click.option("--local-port", default=8000, show_default=True)
+@click.option("--no-log", is_flag=True, help="Don't log requests / token usage to stderr.")
 @click.pass_obj
-def model_tunnel(o: Ctx, instance_id, local_port):
-    """Forward localhost:PORT to the pod's API (Ctrl-C to close)."""
+def model_tunnel(o: Ctx, instance_id, local_port, no_log):
+    """Forward localhost:PORT to the pod's API via a logging proxy (Ctrl-C to close).
+
+    The SSH forward lands on a throwaway local port and a local proxy sits in
+    front of it on --local-port, logging each chat request's latest message
+    and, after the response, its reasoning/output token counts and tok/s.
+    """
     import subprocess
-    from . import serve
+    from . import serve, tunnel
     t = _target(o, instance_id)
-    args = t.base_args()
-    args[1:1] = ["-N", "-L", f"{local_port}:127.0.0.1:{serve.PORT}"]
     info = serve.recall(instance_id)
+    backend_port = tunnel.free_port()
+    args = t.base_args()
+    args[1:1] = ["-N", "-L", f"{backend_port}:127.0.0.1:{serve.PORT}"]
     click.echo(f"http://localhost:{local_port}/v1  model={info.get('served_name', '?')}"
                + ("  (needs the api key: podctl model info)" if info.get("api_key") else ""), err=True)
+    proc = subprocess.Popen(args)
     try:
-        sys.exit(subprocess.run(args).returncode)
-    except KeyboardInterrupt:
-        pass
+        try:
+            tunnel.wait_for_port(backend_port, proc=proc)
+            proxy = tunnel.TunnelProxy(local_port, backend_port,
+                                       say=lambda m: click.echo(m, err=True),
+                                       log_requests=not no_log)
+        except (TimeoutError, RuntimeError, OSError) as e:
+            raise click.ClickException(str(e)) from None
+        try:
+            proxy.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            proxy.server_close()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
 
 
 @model.command("ask")

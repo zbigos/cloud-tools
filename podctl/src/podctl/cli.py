@@ -622,7 +622,8 @@ def model_tunnel(o: Ctx, instance_id, local_port, no_log):
 @model.command("ask")
 @click.argument("instance_id")
 @click.argument("prompt")
-@click.option("--max-tokens", default=512, show_default=True)
+@click.option("--max-tokens", default=8192, show_default=True,
+              help="Reply cap, reasoning included. Reasoning models need thousands.")
 @click.pass_obj
 def model_ask(o: Ctx, instance_id, prompt, max_tokens):
     """One chat request (runs curl on the pod over ssh; no tunnel needed)."""

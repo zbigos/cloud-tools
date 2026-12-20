@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 dependencies = []  # stdlib only (sqlite3, dataclasses, json)
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/orchestrator"]
+packages = ["src/orchestrator"]  # includes templates/*.html (package data)
 
 [project.scripts]
 orchestrator = "orchestrator.cli:main"

@@ -34,6 +34,7 @@ from urllib.parse import parse_qs, urlparse
 from .catalog import MODELS, shape_rate_per_hr
 from .cpu import CPUJobSpec
 from .discover import ExternalPod, discover_pods
+from .templates import render
 from .ml import MLJobSpec
 from .pods import Pod, PodSpec, PodStatus
 from .schema import Job, JobKind, JobStatus, LifetimeMode
@@ -251,7 +252,9 @@ def _external_cost(created_at: Any, rate: float | None, now: datetime) -> float 
     return round(rate * max(0.0, (now - start).total_seconds()) / 3600, 4)
 
 
-# ----------------------------------------------------------------- HTML ----
+# ------------------------------------------------------------- rendering ----
+# All markup lives in templates/*.html; this section only formats values
+# and composes rows. See templates.py for the {{ placeholder }} engine.
 
 def _esc(value: Any) -> str:
     return html.escape("" if value is None else str(value))
@@ -289,18 +292,30 @@ def _age(dt: Any) -> str:
     return f"{int(seconds // 3600)}h {int((seconds % 3600) // 60)}m"
 
 
+def _rate(rate: float | None) -> str:
+    return f"${rate:g}/hr" if rate else "unknown"
+
+
+def _money(cost: float | None) -> str:
+    return f"${cost:.4f}" if cost is not None else "—"
+
+
+def _empty(cols: int, message: str) -> str:
+    return render("empty_row.html", {"cols": cols, "message": _esc(message)})
+
+
 def _job_row(job: dict, *, with_cancel: bool) -> str:
     spec = job.get("spec", {})
-    detail = _esc(spec.get("model") or spec.get("shape") or "")
-    target = _esc(job.get("pod_key") or job.get("instance_id") or "—")
-    cancel = (f'<form method="post" action="/action/cancel-job" style="display:inline">'
-              f'<input type="hidden" name="job_id" value="{_esc(job["id"])}">'
-              f'<button type="submit">Cancel</button></form>') if with_cancel else ""
-    return (f"<tr><td>{_esc(job.get('name'))}</td><td>{_esc(job['kind'])}</td>"
-            f"<td>{detail}</td><td>{_esc(job['status'])}</td><td>{target}</td>"
-            f"<td>{_bar(job.get('progress_pct', 0))} {_esc(job.get('progress_pct', 0))}%</td>"
-            f"<td>{_age(job.get('created_at'))}</td>"
-            f"<td>{cancel}</td></tr>")
+    return render("job_row.html", {
+        "name": _esc(job.get("name")), "kind": _esc(job["kind"]),
+        "detail": _esc(spec.get("model") or spec.get("shape") or ""),
+        "status": _esc(job["status"]),
+        "target": _esc(job.get("pod_key") or job.get("instance_id") or "—"),
+        "bar": _bar(job.get("progress_pct", 0)),
+        "progress_pct": _esc(job.get("progress_pct", 0)),
+        "age": _age(job.get("created_at")),
+        "cancel_form": render("cancel_form.html", {"job_id": _esc(job["id"])}) if with_cancel else "",
+    })
 
 
 def render_dashboard(app: OrchestratorApp) -> str:
@@ -310,151 +325,58 @@ def render_dashboard(app: OrchestratorApp) -> str:
     now = datetime.now(timezone.utc)
     rows = []
     for p in state["pods"]:
-        term = p["status"] == "terminated"
-        action = ("" if term else
-                  f'<form method="post" action="/action/terminate-pod" style="display:inline">'
-                  f'<input type="hidden" name="pod_key" value="{_esc(p["pod_key"])}">'
-                  f'<button type="submit">Terminate</button></form>')
-        rows.append(
-            f"<tr><td><code>{_esc(p['pod_key'])}</code></td><td>{_esc(p['model'])}</td>"
-            f"<td>{_esc(p['shape'])}</td><td>{_esc(p['status'])}</td>"
-            f"<td>{_esc(p['lifetime'])}</td><td>{p['jobs_live']}/{p['jobs_total']}</td>"
-            f"<td>{_esc(p.get('instance_id') or '—')}</td><td>{_age(p.get('created_at'))}</td>"
-            f"<td>{'${:g}/hr'.format(p['rate_per_hr']) if p['rate_per_hr'] else 'unknown'}</td>"
-            f"<td>{'$'+format(p['cost'], '.4f') if p['cost'] is not None else '—'}</td>"
-            f"<td>{action}</td></tr>")
+        rows.append(render("pod_row.html", {
+            "pod_key": _esc(p["pod_key"]), "model": _esc(p["model"]),
+            "shape": _esc(p["shape"]), "status": _esc(p["status"]),
+            "lifetime": _esc(p["lifetime"]), "jobs": f"{p['jobs_live']}/{p['jobs_total']}",
+            "instance_id": _esc(p.get("instance_id") or "—"), "age": _age(p.get("created_at")),
+            "rate": _rate(p["rate_per_hr"]), "cost": _money(p["cost"]),
+            "action": "" if p["status"] == "terminated" else render(
+                "terminate_form.html", {"pod_key": _esc(p["pod_key"])}),
+        }))
     for p in state["external_pods"]:
-        cost = _external_cost(p.get("created_at"), p.get("cost_per_hr"), now)
-        rows.append(
-            f"<tr><td><code>{_esc(p['instance_id'])}</code> (unmanaged)</td>"
-            f"<td>{_esc(p.get('model') or '—')}</td><td>{_esc(p['shape'])}</td>"
-            f"<td>{_esc(p['status'])}</td><td>—</td><td>—</td>"
-            f"<td>{_esc(p['instance_id'])}</td><td>{_age(p.get('created_at'))}</td>"
-            f"<td>{'${:g}/hr'.format(p['cost_per_hr']) if p['cost_per_hr'] is not None else 'unknown'}</td>"
-            f"<td>{'$'+format(cost, '.4f') if cost is not None else '—'}</td>"
-            f"<td><i>not managed by orchestrator</i></td></tr>")
-    pending = "".join(_job_row(j, with_cancel=True) for j in state["pending"]) or \
-        '<tr><td colspan="8"><i>Nothing pending.</i></td></tr>'
-    active = "".join(_job_row(j, with_cancel=True) for j in state["active"]) or \
-        '<tr><td colspan="8"><i>Nothing active.</i></td></tr>'
-    finished = "".join(
-        f"<tr><td>{_esc(j.get('name'))}</td><td>{_esc(j['kind'])}</td>"
-        f"<td>{_esc(j['status'])}</td><td>{_fmt_dt(j.get('finished_at'))}</td>"
-        f"<td>{_esc(j.get('error') or '')}</td></tr>"
-        for j in state["finished"]) or '<tr><td colspan="5"><i>Nothing finished yet.</i></td></tr>'
+        rows.append(render("external_pod_row.html", {
+            "instance_id": _esc(p["instance_id"]), "model": _esc(p.get("model") or "—"),
+            "shape": _esc(p["shape"]), "status": _esc(p["status"]),
+            "age": _age(p.get("created_at")), "rate": _rate(p.get("cost_per_hr")),
+            "cost": _money(_external_cost(p.get("created_at"), p.get("cost_per_hr"), now)),
+        }))
+    pending = "".join(_job_row(j, with_cancel=True) for j in state["pending"]) or _empty(8, "Nothing pending.")
+    active = "".join(_job_row(j, with_cancel=True) for j in state["active"]) or _empty(8, "Nothing active.")
+    finished = "".join(render("finished_row.html", {
+        "name": _esc(j.get("name")), "kind": _esc(j["kind"]), "status": _esc(j["status"]),
+        "finished_at": _fmt_dt(j.get("finished_at")), "error": _esc(j.get("error") or ""),
+    }) for j in state["finished"]) or _empty(5, "Nothing finished yet.")
 
-    model_opts = "".join(f'<option value="{m}">{_esc(m)}</option>' for m in MODELS)
+    model_opts = "".join(render("option.html", {"value": _esc(m), "label": _esc(m)}) for m in MODELS)
     seen_shapes: list[str] = []
     for info in MODELS.values():
         if info.shape not in seen_shapes:
             seen_shapes.append(info.shape)
-    shape_opts = "".join(f'<option value="{_esc(s)}">{_esc(s)}</option>' for s in seen_shapes)
-    sched = state["scheduler_running"]
-    auto = state["auto_pod_creation"]
-    return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<title>Orchestrator</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
- body {{ background:#fff; color:#000; font-family: 'Times New Roman', Times, serif; margin:0; }}
- header {{ background:#000; color:#fff; padding:1.2rem 1.5rem; border-bottom:4px solid #fff; outline:4px solid #000; }}
- header h1 {{ margin:0; font-size:1.8rem; letter-spacing:.03em; }}
- header p {{ margin:.3rem 0 0; font-style:italic; }}
- main {{ max-width:1100px; margin:0 auto; padding:1rem 1.5rem 3rem; }}
- h2 {{ border-bottom:2px solid #000; padding-bottom:.2rem; margin-top:2rem; }}
- table {{ border-collapse:collapse; width:100%; background:#fff; }}
- th, td {{ border:1px solid #000; padding:.3rem .45rem; text-align:left; font-size:.8rem; white-space:nowrap; }}
- th {{ background:#fff; }}
- code {{ font-family:'Courier New', Courier, monospace; }}
- a {{ color:#000; }}
- .controls {{ display:flex; gap:2rem; flex-wrap:wrap; background:#fff; border:2px solid #000; padding:1rem; }}
- .controls form {{ margin:0; }}
- button {{ font:inherit; padding:.3rem .9rem; cursor:pointer; background:#fff; color:#000; border:2px solid #000; }}
- .note {{ font-style:italic; }}
- label {{ display:block; margin:.4rem 0; }}
- input, select, textarea {{ font:inherit; padding:.3rem; background:#fff; color:#000; border:1px solid #000; }}
-</style></head>
-<body>
-<header><h1>Orchestrator</h1>
-<p>Scheduler: <b>{'RUNNING' if sched else 'STOPPED'}</b> ·
-Automatic pod creation: <b>{'ALLOWED' if auto else 'DISALLOWED'}</b> ·
-Current burn: <b>${state['burn_per_hr']:g}/hr</b></p></header>
-<main>
-<section class="controls">
-  <form method="post" action="/action/scheduler">
-    <b>Scheduler</b><br>
-    <button type="submit" name="value" value="start" {'disabled' if sched else ''}>Start scheduler</button>
-    <button type="submit" name="value" value="stop" {'disabled' if not sched else ''}>Stop scheduler</button>
-  </form>
-  <form method="post" action="/action/auto_pod_creation">
-    <b>Automatic pod creation</b><br>
-    <button type="submit" name="value" value="on" {'disabled' if auto else ''}>Allow</button>
-    <button type="submit" name="value" value="off" {'disabled' if not auto else ''}>Disallow</button>
-    <span class="note">When allowed, queued ML jobs get pods automatically (reusing a pod
-    with a free slot first). When disallowed, use “Kick off a pod” below.</span>
-  </form>
-</section>
-{f'<p class="note">Dry-run backend: pods receive synthetic instance ids; no real instances are created.</p>' if state['dry_run'] else ''}
+    shape_opts = "".join(render("option.html", {"value": _esc(s), "label": _esc(s)}) for s in seen_shapes)
+    sched, auto = state["scheduler_running"], state["auto_pod_creation"]
+    return render("dashboard.html", {
+        "scheduler_state": "RUNNING" if sched else "STOPPED",
+        "auto_state": "ALLOWED" if auto else "DISALLOWED",
+        "burn": f"{state['burn_per_hr']:g}",
+        "sched_start_disabled": "disabled" if sched else "",
+        "sched_stop_disabled": "" if sched else "disabled",
+        "auto_on_disabled": "disabled" if auto else "",
+        "auto_off_disabled": "" if auto else "disabled",
+        "dry_run_note": render("note.html", {
+            "message": "Dry-run backend: pods receive synthetic instance ids; "
+                       "no real instances are created."}) if state["dry_run"] else "",
+        "pod_rows": "".join(rows) or _empty(11, "No pods."),
+        "pending_rows": pending, "active_rows": active, "finished_rows": finished,
+        "model_opts": model_opts, "shape_opts": shape_opts,
+    })
 
-<h2>Pods</h2>
-<p class="note">Orchestrator-managed pods first; pods discovered via podctl that the
-orchestrator does not manage are marked (unmanaged). Rates for unmanaged pods are
-provider-reported; the rest are catalogue estimates.</p>
-<table><tr><th>Pod</th><th>Model</th><th>Shape</th><th>Status</th><th>Lifetime</th>
-<th>Jobs live/total</th><th>Instance</th><th>Age</th><th>Rate</th><th>Cost</th><th></th></tr>
-{''.join(rows) or '<tr><td colspan="11"><i>No pods.</i></td></tr>'}</table>
 
-<h2>Pending (queued)</h2>
-<table><tr><th>Name</th><th>Kind</th><th>Model / Shape</th><th>Status</th>
-<th>Pod / Instance</th><th>Progress</th><th>Age</th><th></th></tr>{pending}</table>
-
-<h2>Kick off a pod</h2>
-<p class="note">Create a pod by hand and assign every pending ML job for that model to it
-(up to its capacity). This is the manual counterpart to automatic pod creation.</p>
-<form method="post" action="/action/kickoff-pod">
-<label>Model <select name="model">{model_opts}</select></label>
-<label>Shape <select name="shape">{shape_opts}</select></label>
-<label>Lifetime <select name="lifetime">
-<option value="terminate_when_done">terminate_when_done (destroy when last job finishes)</option>
-<option value="terminate_time_bound">terminate_time_bound (destroy after bound)</option>
-<option value="no_terminate">no_terminate (never auto-destroy)</option></select></label>
-<label>Bound, seconds (time-bound only) <input type="number" name="lifetime_bound_s" min="1"></label>
-<label>Max jobs <input type="number" name="max_jobs" value="4" min="1"></label>
-<button type="submit">Kick off pod</button>
-</form>
-
-<h2>Active</h2>
-<table><tr><th>Name</th><th>Kind</th><th>Model / Shape</th><th>Status</th>
-<th>Pod / Instance</th><th>Progress</th><th>Age</th><th></th></tr>{active}</table>
-
-<h2>Recently finished</h2>
-<table><tr><th>Name</th><th>Kind</th><th>Status</th><th>Finished</th><th>Error</th></tr>{finished}</table>
-
-<h2>Queue a new ML job</h2>
-<form method="post" action="/action/new-ml-job">
-<label>Model <select name="model">{model_opts}</select></label>
-<label>Prompt <textarea name="prompt" rows="4" cols="70" required></textarea></label>
-<label>System prompt <input type="text" name="system_prompt" size="70"></label>
-<label>Max turns <input type="number" name="max_turns" min="1"></label>
-<button type="submit">Queue ML job</button>
-</form>
-
-<h2>Queue a new CPU job</h2>
-<form method="post" action="/action/new-cpu-job">
-<label>Shape <input type="text" name="shape" required></label>
-<label>Image <input type="text" name="image" required></label>
-<label>Command <input type="text" name="command" required></label>
-<button type="submit">Queue CPU job</button>
-</form>
-</main></body></html>"""
+def _error_page(message: str) -> bytes:
+    return render("error.html", {"message": _esc(message)}).encode()
 
 
 # ------------------------------------------------------------------ HTTP ---
-
-def _error_page(message: str) -> bytes:
-    return f"<!doctype html><title>Error</title><h1>Error</h1><p>{_esc(message)}</p>" \
-        '<p><a href="/">Back</a></p>'.encode()
-
 
 def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):

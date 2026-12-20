@@ -47,11 +47,13 @@ Current burn: <b>${{burn}}/hr</b></p></header>
 {{dry_run_note}}
 
 <h2>Pods</h2>
-<p class="note">Orchestrator-managed pods first; pods discovered via podctl that the
-orchestrator does not manage are marked (unmanaged). Rates for unmanaged pods are
-provider-reported; the rest are catalogue estimates.</p>
-<table><tr><th>Pod</th><th>Model</th><th>Shape</th><th>Status</th><th>Lifetime</th>
-<th>Jobs live/total</th><th>Instance</th><th>Age</th><th>Rate</th><th>Cost</th><th></th></tr>
+<p class="note">The pod is the provider instance (first column, the thing that accrues
+cost); the orchestrator's own handle for it is under "Pod". Orchestrator-managed pods
+first; pods discovered via podctl that the orchestrator does not manage are marked
+(unmanaged). Rates are provider-reported when the pod is bound to a live instance,
+catalogue estimates otherwise.</p>
+<table><tr><th>Instance</th><th>Model</th><th>Shape</th><th>Status</th><th>Lifetime</th>
+<th>Jobs live/total</th><th>Pod</th><th>Age</th><th>Rate</th><th>Cost</th><th></th></tr>
 {{pod_rows}}</table>
 
 <h2>Pending (queued)</h2>

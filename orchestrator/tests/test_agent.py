@@ -450,6 +450,45 @@ def test_child_outputs_collected_into_parent_workspace(tmp_path):
     assert collected.read_text() == '<svg viewBox="0 0 800 600"></svg>\n'
 
 
+def test_extract_json_tolerates_literal_newlines_in_strings():
+    # Models write multi-line file contents with real line breaks in the
+    # JSON string; strict parsing discarded the whole turn for that.
+    from orchestrator.agent import _extract_json
+    action = _extract_json('{"tool": "write_file", "args": {"path": "x.txt", '
+                           '"content": "line one\nline two\n"}}')
+    assert action["tool"] == "write_file"
+    assert action["args"]["content"] == "line one\nline two\n"
+
+
+def test_job_status_wait_s_blocks_and_reports(tmp_path):
+    store, backend, runtime = _runtime(tmp_path, [
+        json.dumps({"tool": "spawn_ml_job",
+                    "args": {"spec": {"prompt": "child", "model": "glimmer-1.5"}}}),
+        json.dumps({"final": "ok"}),
+    ])
+    job = _ml_job(store)
+    runtime.run(job.id)
+    child = store.children(job.id)[0]
+
+    # A second runtime against the same store waits on the child.
+    runtime2 = AgentRuntime(
+        store, Router(store),
+        backend=ScriptedBackend([
+            json.dumps({"tool": "job_status",
+                        "args": {"job_id": child.id, "wait_s": 0.2}}),
+            json.dumps({"final": "checked"}),
+        ]),
+        transition=lambda jid, st, **kw: store.update_status(jid, st, **kw),
+        notify_progress=lambda jid, pct: store.set_progress(jid, pct),
+        sandbox_factory=FakeSandbox, agents_root=tmp_path / "agents")
+    started = time.monotonic()
+    runtime2.run(job.id)
+    assert time.monotonic() - started >= 0.2
+    tool_msgs = [m.content for m in store.get_ml_context(job.id).messages
+                 if m.role == "tool" and m.name == "job_status"]
+    assert json.loads(tool_msgs[-1])["waited_s"] == 0.2
+
+
 def test_default_prompt_documents_spawn_ml_job():
     from orchestrator.agent import DEFAULT_SYSTEM_PROMPT
     assert "spawn_ml_job" in DEFAULT_SYSTEM_PROMPT

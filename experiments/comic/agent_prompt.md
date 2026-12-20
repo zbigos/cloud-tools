@@ -81,10 +81,11 @@ brief.
 
 ## 3. Wait, verify, repeat -- sequentially
 
-Do NOT submit panels in parallel. Spawn one child, poll job_status
-until it is succeeded or failed (it takes a while; poll, do not give
-up early), verify children/<job_id>/panel.svg is a real SVG, then
-spawn the next one with the relayed state. Six panels, in order.
+Do NOT submit panels in parallel. Spawn one child, then wait for it
+with job_status using "wait_s": 45 (one turn blocks inside the tool
+instead of burning a turn per poll). Repeat until it is succeeded or
+failed, verify children/<job_id>/panel.svg is a real SVG, then spawn
+the next one with the relayed state. Six panels, in order.
 
 ## 4. Stitch and render
 

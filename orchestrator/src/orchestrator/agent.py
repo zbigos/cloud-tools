@@ -102,10 +102,10 @@ Tools (args are exact):
   its workspace files are copied into your "children/<job_id>/" and you
   can read them with read_file. Poll with job_status. Nesting is capped
   (two ML generations below you at most).
-- job_status {"job_id": ...} -- status/progress of a job you spawned.
-  Do not poll every turn: between polls, wait with
-  exec {"command": "sleep 30", "timeout_s": 35} so children have time
-  to work and you do not burn your turns.
+- job_status {"job_id": ..., "wait_s": 30} -- status/progress of a job you spawned.
+  Pass "wait_s" (up to 60) to block inside the tool and get the
+  status after the wait -- one turn instead of thirty polls. Prefer
+  wait_s over polling every turn.
 
 Environment: /workspace is writable, everything else is read-only, and
 you have NO internet access. Do not try to install packages or reach
@@ -242,7 +242,11 @@ def _extract_json(text: str) -> Any:
     decodes and looks like an action -- ``{"tool": ...}`` or
     ``{"final": ...}``.
     """
-    decoder = json.JSONDecoder()
+    # strict=False tolerates literal line breaks inside string values:
+    # models write multi-line file contents that way constantly, and
+    # discarding the whole turn for it taught them nothing. Escaping
+    # as \n is still preferred, but no longer load-bearing.
+    decoder = json.JSONDecoder(strict=False)
     pos = 0
     while True:
         start = text.find("{", pos)
@@ -558,6 +562,17 @@ class AgentRuntime:
         child = self.store.get_job(child_id)  # JobNotFoundError -> dispatch error
         if child.parent_job_id != job.id:
             return {"error": f"job {child_id} is not a child of this agent job"}
+        # wait_s blocks inside the tool instead of burning a turn per
+        # poll: the agent asks once and gets the status after the wait.
+        waited = 0.0
+        try:
+            waited = max(0.0, min(60.0, float(args.get("wait_s", 0) or 0)))
+        except (TypeError, ValueError):
+            return {"error": "wait_s must be a number"}
+        if waited:
+            time.sleep(waited)
+            child = self.store.get_job(child_id)
         return {"job_id": child.id, "name": child.name, "kind": child.kind.value,
                 "status": child.status.value, "progress_pct": child.progress_pct,
-                "instance_id": child.instance_id, "error": child.error}
+                "instance_id": child.instance_id, "error": child.error,
+                "waited_s": waited}

@@ -306,6 +306,26 @@ class JobStore:
             conn.commit()
         return self.get_job(job_id)
 
+    def set_max_turns(self, job_id: str, max_turns: int | None) -> Job:
+        """Change an ML job's turn budget (``None`` = unlimited).
+
+        The agent runtime re-reads the spec each turn, so this takes
+        effect on a job that is already running.
+        """
+        import dataclasses
+
+        from .ml import MLJobSpec
+
+        job = self.get_job(job_id)
+        if not isinstance(job.spec, MLJobSpec):
+            raise ValueError(f"job {job_id} is a {job.kind.value} job; max_turns is ML-only")
+        updated = dataclasses.replace(job.spec, max_turns=max_turns)
+        with self._connect() as conn:
+            conn.execute("UPDATE jobs SET spec_json=?, updated_at=? WHERE id=?",
+                         (updated.to_json(), _iso(_now()), job_id))
+            conn.commit()
+        return self.get_job(job_id)
+
     def attach_instance(self, job_id: str, instance_id: str, *,
                         provider: str, shape: str | None = None) -> Job:
         job = self.get_job(job_id)

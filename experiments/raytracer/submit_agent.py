@@ -35,7 +35,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default="glimmer-1.5-720kctx")
     parser.add_argument("--db", default=None)
-    parser.add_argument("--max-turns", type=int, default=80)
+    parser.add_argument("--max-turns", type=int, default=200)
     args = parser.parse_args()
 
     store = JobStore(args.db) if args.db else JobStore()

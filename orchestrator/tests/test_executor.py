@@ -43,6 +43,36 @@ class FakeExecutor:
         return self.rc
 
 
+def test_phases_skipping_running_still_fail_cleanly(tmp_path):
+    # podctl run failing after instance creation but before exec yields
+    # provisioning -> destroying with no running in between; the job must
+    # end FAILED with the real exit code, not a transition error.
+    from orchestrator import JobStore
+    from orchestrator.server import OrchestratorApp
+
+    class SkippingExecutor:
+        def execute(self, spec, *, on_phase, on_instance=None, on_progress=None,
+                    on_started=None):
+            on_phase("allocating")
+            on_phase("provisioning")
+            on_phase("destroying")
+            return 2
+
+    app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), cpu_executor=SkippingExecutor())
+    app.set_scheduler_running(True)
+    app.set_auto_pod_creation(True)
+    app.create_cpu_job(shape="cpu3c-2", image="python:3.12-slim", command="python3 job.py")
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        app.tick()
+        jobs = app.store.list_jobs()
+        if jobs[0].status is JobStatus.FAILED:
+            break
+        time.sleep(0.05)
+    assert jobs[0].status is JobStatus.FAILED
+    assert jobs[0].error == "podctl run exited 2"
+
+
 def test_scheduler_runs_cpu_jobs_via_executor(tmp_path):
     from orchestrator import JobStore
     from orchestrator.server import OrchestratorApp

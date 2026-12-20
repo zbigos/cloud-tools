@@ -63,6 +63,16 @@ def test_ml_job_can_skip_setup_and_succeed_from_running(store):
     assert store.update_status(job.id, JobStatus.SUCCEEDED).status is JobStatus.SUCCEEDED
 
 
+def test_set_max_turns_on_ml_job(store):
+    job = store.create_job(ml_spec(max_turns=80), owner_id="user:zbign")
+    assert store.set_max_turns(job.id, 200).spec.max_turns == 200
+    assert store.get_job(job.id).spec.max_turns == 200
+    assert store.set_max_turns(job.id, None).spec.max_turns is None
+    cpu = store.create_job(cpu_spec(), owner_id="user:zbign")
+    with pytest.raises(ValueError, match="ML-only"):
+        store.set_max_turns(cpu.id, 10)
+
+
 def test_ownership_children_and_lineage(store):
     ml = store.create_job(ml_spec(), owner_id="user:zbign", name="agent")
     cpu = store.create_job(cpu_spec(), owner_id="user:zbign", parent_job_id=ml.id, name="worker")

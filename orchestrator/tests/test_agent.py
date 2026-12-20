@@ -75,6 +75,44 @@ def test_agent_writes_exec_reports_and_finishes(tmp_path):
     assert backend.calls[0][1].content == "do a thing"
 
 
+def test_history_stores_canonical_actions_not_raw_reply(tmp_path):
+    # Raw generations carry control tokens / prompt echoes; storing them
+    # makes the model imitate the noise. History must hold clean JSON.
+    replies = [
+        ' to=self< |message|>thinking aloud...< |start|>assistant to=user< |message|>'
+        + json.dumps({"tool": "report_status",
+                      "args": {"message": "hi", "progress_pct": 1}}) + "< |eot|>",
+        "no json here at all, sorry",
+        json.dumps({"final": "done"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    job = _ml_job(store)
+    assert runtime.run(job.id).status is JobStatus.SUCCEEDED
+    assistant = [m.content for m in store.get_ml_context(job.id).messages
+                 if m.role == "assistant"]
+    assert assistant[0] == json.dumps({"tool": "report_status",
+                                       "args": {"message": "hi", "progress_pct": 1}})
+    assert assistant[1] == "[reply discarded: not a single JSON action]"
+    parse_errors = [m.content for m in store.get_ml_context(job.id).messages
+                    if m.role == "tool" and m.name == "parse"]
+    assert "no JSON object found" in parse_errors[0]
+
+
+def test_write_file_append_mode(tmp_path):
+    replies = [
+        json.dumps({"tool": "write_file",
+                    "args": {"path": "big.py", "content": "line1\n"}}),
+        json.dumps({"tool": "write_file",
+                    "args": {"path": "big.py", "content": "line2\n", "append": True}}),
+        json.dumps({"final": "built"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    job = _ml_job(store)
+    assert runtime.run(job.id).status is JobStatus.SUCCEEDED
+    assert (tmp_path / "agents" / job.id / "workspace" / "big.py").read_text() \
+        == "line1\nline2\n"
+
+
 def test_agent_spawns_cpu_job_as_child(tmp_path):
     spec = {"shape": "cpu3c-2", "image": "python:3.12-slim",
             "command": "python3 raytracer.py --width 320 --height 180",
@@ -233,6 +271,20 @@ def test_http_backend_forwards_tool_message_name(monkeypatch):
     assert reply == "ok"
     assert seen["payload"]["messages"] == [
         {"role": "tool", "content": '{"ok": true}', "name": "send_message"}]
+    # Raw-text mode sidesteps llama-server's peg-native reasoning parser.
+    assert seen["payload"]["reasoning_format"] == "none"
+
+
+def test_extract_json_skips_prompt_echo_and_control_tokens():
+    from orchestrator.agent import _extract_json
+    raw = (
+        'to=self< |message|># task ... {"tool": "<name>", "args": {...}} '
+        '... {"shape": "cpu3c-2"}\n'
+        '< |start|>assistant to=exec< |message|>'
+        '{"tool": "exec", "args": {"command": "ls -la"}}< |eot|>'
+    )
+    assert _extract_json(raw) == {"tool": "exec", "args": {"command": "ls -la"}}
+    assert _extract_json('```json\n{"final": "done"}\n```') == {"final": "done"}
 
 
 def test_http_backend_retries_5xx(monkeypatch):

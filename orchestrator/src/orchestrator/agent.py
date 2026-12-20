@@ -52,32 +52,45 @@ MAX_TOOL_OUTPUT_CHARS = 8000
 
 DEFAULT_SYSTEM_PROMPT = """You are an autonomous agent working inside a sealed local sandbox.
 
-Rules:
-- Your only writable location is /workspace (a directory). The rest of the
-  filesystem is read-only and you have NO internet access. Do not try to
-  install packages or reach the network.
-- You act only by replying with exactly one JSON object per turn:
-    {"tool": "<name>", "args": {...}}   to use a tool, or
-    {"final": "<summary>"}             when the task is complete.
-  No prose outside the JSON object. If a tool errors, read the error and
-  adapt; do not repeat a failing call unchanged.
-- Report progress often with report_status (include progress_pct 0-100
-  when you have a sense of how far along you are). Use send_message for
-  anything the operator should see directly.
-- Use write_file / read_file for files, exec for commands. Keep commands
-  short and bounded; give exec a timeout_s when it might take a while.
-- To run work on a real machine, use spawn_cpu_job with a CPUJobSpec JSON:
-    {"shape": "cpu3c-2", "image": "python:3.12-slim",
-     "command": "python3 raytracer.py --width 6400 --height 900 ...",
-     "upload": ".", "downloads": [{"remote": "band0.ppm", "local": "band0.ppm"}],
-     "disk_gb": 10, "lifetime": "terminate_when_done"}
-  "cpu3c-2" is the cheapest shape. The spec is validated before the job is
-  created; poll its progress with job_status. The job runs after you
-  submit it, so submit all independent parts, then wait. Relative
-  upload/download paths are relative to your workspace: the runtime
-  uploads your workspace and downloads results back into it.
-- Finish only with {"final": ...} once the work is verified, not merely
-  attempted."""
+Your whole reply each turn is exactly ONE JSON object -- one message, no
+prose, no commentary, nothing before or after it:
+    {"tool": "<name>", "args": {...}}   to use a tool
+    {"final": "<summary>"}             when the task is complete
+If a tool errors, read the error and adapt; do not repeat a failing call unchanged.
+
+JSON rules that bite:
+- String values must escape newlines as \\n (backslash-n). A literal line
+  break inside a string value makes the JSON invalid and the reply is discarded.
+- Paths are relative to /workspace: use "raytracer.py", never
+  "/workspace/raytracer.py".
+
+Tools (args are exact):
+- write_file {"path": ..., "content": ..., "append": false} -- writes a
+  file under /workspace (overwrites by default; pass "append": true to
+  add to an existing file). Build large files in several append calls.
+- read_file {"path": ...}
+- exec {"command": ..., "timeout_s": 60} -- run a shell command inside
+  the sandbox. Keep commands short and bounded.
+- report_status {"message": ..., "progress_pct": 0-100} -- report
+  progress; use it often.
+- send_message {"message": ..., "to": "operator"} -- message the operator.
+- spawn_cpu_job {"spec": {...CPUJobSpec...}} -- run a job on a real
+  machine. Use shape "cpu3c-2" (cheapest) and image "python:3.12-slim",
+  e.g. {"shape": "cpu3c-2", "image": "python:3.12-slim",
+  "command": "python3 raytracer.py --width 6400 --height 900 ...",
+  "upload": ".", "downloads": [{"remote": "band0.ppm", "local": "band0.ppm"}],
+  "disk_gb": 10, "lifetime": "terminate_when_done"}. The spec is
+  validated before the job is created; poll with job_status. Submit all
+  independent parts first, then wait. Relative upload/download paths are
+  relative to your workspace: the runtime uploads your workspace and
+  downloads results back into it.
+- job_status {"job_id": ...} -- status/progress of a job you spawned.
+
+Environment: /workspace is writable, everything else is read-only, and
+you have NO internet access. Do not try to install packages or reach
+the network.
+
+Finish only with {"final": ...} once the work is verified, not merely attempted."""
 
 TOOL_NAMES = ("write_file", "read_file", "exec", "report_status",
               "send_message", "spawn_cpu_job", "job_status")
@@ -101,7 +114,13 @@ class HttpChatBackend:
     api_key: str | None = None
     timeout_s: float = 300.0
     temperature: float = 0.2
-    max_tokens: int = 4096
+    max_tokens: int = 8192
+    # llama-server's native reasoning parser (the default) 500s with
+    # "does not match the expected peg-native format" when a reasoning
+    # model's generation doesn't follow its chat-template channel
+    # structure -- reliably so on long tasks. Asking for raw text and
+    # extracting the JSON ourselves (see _extract_json) sidesteps it.
+    reasoning_format: str | None = "none"
 
     def complete(self, messages: list[ChatMessage], *, model: str | None = None) -> str:
         payload: dict[str, Any] = {
@@ -113,6 +132,8 @@ class HttpChatBackend:
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
             "stream": False,
+            **({"reasoning_format": self.reasoning_format}
+               if self.reasoning_format is not None else {}),
         }
         req = urllib.request.Request(
             self.base_url.rstrip("/") + "/v1/chat/completions",
@@ -173,13 +194,43 @@ def _truncate(text: str, limit: int = MAX_TOOL_OUTPUT_CHARS) -> str:
     return text[:limit] + f"\n...[truncated, {len(text) - limit} more chars]"
 
 
+def _parse_error_hint(reply: str) -> str:
+    """Explain, as specifically as we can tell, why a reply had no action."""
+    if "{" not in reply:
+        return ("no JSON object found in your reply. Reply with exactly one "
+                "JSON object and nothing else, e.g. "
+                '{"tool": "report_status", "args": {"message": "..."}}.')
+    return ("a JSON object was present but none parsed as an action "
+            '{"tool": ...} / {"final": ...}. Common causes: literal line '
+            "breaks inside string values (escape them as \\n), prose or "
+            "other text around the JSON, or more than one message. Send "
+            "exactly one JSON object, nothing before or after it.")
+
+
 def _extract_json(text: str) -> Any:
-    """Pull the first JSON object out of a model reply (fences tolerated)."""
-    start = text.find("{")
-    if start < 0:
-        raise ValueError("no JSON object in reply")
-    obj, _ = json.JSONDecoder().raw_decode(text[start:])
-    return obj
+    """Pull the first *action* JSON object out of a model reply.
+
+    With ``reasoning_format: "none"`` the reply is raw generation text:
+    it may echo the prompt (including example JSON skeletons that are
+    not valid JSON) and carry chat-template control tokens before the
+    real action. Scan every ``{`` and return the first object that
+    decodes and looks like an action -- ``{"tool": ...}`` or
+    ``{"final": ...}``.
+    """
+    decoder = json.JSONDecoder()
+    pos = 0
+    while True:
+        start = text.find("{", pos)
+        if start < 0:
+            raise ValueError("no JSON object in reply")
+        try:
+            obj, end = decoder.raw_decode(text[start:])
+        except json.JSONDecodeError:
+            pos = start + 1
+            continue
+        if isinstance(obj, dict) and ("tool" in obj or "final" in obj):
+            return obj
+        pos = start + 1
 
 
 class AgentRuntime:
@@ -226,6 +277,10 @@ class AgentRuntime:
         sandbox = self._sandbox_factory(workspace)
         turn = 0
         while True:
+            # Re-read the spec each turn so an operator can adjust it
+            # (e.g. raise max_turns) on a job that is already running.
+            job = self.store.get_job(job_id)
+            spec = job.spec
             if spec.max_turns is not None and turn >= spec.max_turns:
                 return self._fail(job, f"max_turns ({spec.max_turns}) exceeded")
             try:
@@ -233,15 +288,21 @@ class AgentRuntime:
             except Exception as e:  # backend down, script exhausted, ...
                 return self._fail(job, f"chat backend error: {e}")
             turn += 1
-            self.store.append_message(job_id, ChatMessage("assistant", reply))
             try:
                 action = _extract_json(reply)
-            except ValueError as e:
+            except ValueError:
+                # Store a marker, not the raw reply: raw generations carry
+                # chat-template control tokens and prompt echoes that the
+                # model then imitates in later turns.
                 self.store.append_message(job_id, ChatMessage(
-                    "tool", f"error: your reply was not valid JSON ({e}). "
-                            "Reply with exactly one JSON object.", name="parse"))
+                    "assistant", "[reply discarded: not a single JSON action]"))
+                self.store.append_message(job_id, ChatMessage(
+                    "tool", f"error: {_parse_error_hint(reply)}", name="parse"))
                 ctx = self.store.get_ml_context(job_id)
                 continue
+            # Store the canonical action, not the raw reply (see above).
+            self.store.append_message(job_id, ChatMessage(
+                "assistant", json.dumps(action, default=str)))
             if isinstance(action, dict) and "final" in action:
                 self._finish(job, str(action["final"]))
                 return self.store.get_job(job_id)
@@ -320,8 +381,11 @@ class AgentRuntime:
         target = self._workspace_path(sandbox.workspace, args["path"])
         content = str(args["content"])
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content)
-        return {"ok": True, "path": args["path"], "bytes": len(content.encode())}
+        mode = "a" if args.get("append") else "w"
+        with target.open(mode, encoding="utf-8") as fh:
+            fh.write(content)
+        return {"ok": True, "path": args["path"], "bytes": len(content.encode()),
+                "append": bool(args.get("append"))}
 
     def _tool_read_file(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
         target = self._workspace_path(sandbox.workspace, args["path"])

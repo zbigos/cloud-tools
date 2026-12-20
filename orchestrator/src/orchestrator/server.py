@@ -285,9 +285,27 @@ class OrchestratorApp:
 
             def _on_phase(phase: str) -> None:
                 # A cancel may land while the executor is still streaming;
-                # terminal jobs must not move again.
-                if not self.store.get_job(job_id).is_terminal:
-                    self._transition(job_id, phase_map[phase])
+                # terminal jobs must not move again. podctl run can fail
+                # after creating the instance but before exec'ing the
+                # command (upload/SSH), so the stream may jump
+                # provisioning -> destroying: walk the canonical lifecycle
+                # instead of failing on an illegal jump.
+                job = self.store.get_job(job_id)
+                if job.is_terminal:
+                    return
+                order = [JobStatus.ALLOCATING, JobStatus.PROVISIONING,
+                         JobStatus.RUNNING, JobStatus.COLLECTING,
+                         JobStatus.DESTROYING]
+                target = phase_map[phase]
+                if target not in order:
+                    return
+                current = job.status
+                if current is JobStatus.QUEUED:
+                    self._transition(job_id, JobStatus.ALLOCATING)
+                    current = JobStatus.ALLOCATING
+                if current in order and order.index(current) < order.index(target):
+                    for step in order[order.index(current) + 1: order.index(target) + 1]:
+                        self._transition(job_id, step)
 
             def _on_instance(instance_id: str) -> None:
                 if not self.store.get_job(job_id).is_terminal:

@@ -1,0 +1,134 @@
+{
+  "presets": [
+    {
+      "key": "glimmer",
+      "repo": "meta-models/Muse-Glimmer-30B",
+      "vram_gb": 80,
+      "disk_gb": 60,
+      "served_name": "muse-glimmer",
+      "args": [
+        "--generation-config", "auto",
+        "--enable-auto-tool-choice",
+        "--tool-call-parser", "muse_glimmer",
+        "--reasoning-parser", "muse_glimmer"
+      ],
+      "note": "Meta Muse Glimmer 30B, BF16. 1x 80GB GPU."
+    },
+    {
+      "key": "glimmer-fp8",
+      "repo": "RedHatAI/Muse-Glimmer-30B-FP8-block",
+      "vram_gb": 48,
+      "disk_gb": 33,
+      "served_name": "muse-glimmer",
+      "args": [
+        "--generation-config", "auto",
+        "--enable-auto-tool-choice",
+        "--tool-call-parser", "muse_glimmer",
+        "--reasoning-parser", "muse_glimmer"
+      ],
+      "note": "Muse Glimmer 30B, FP8 (RedHat). Fits a 48GB GPU (L40S / A6000)."
+    },
+    {
+      "key": "glimmer-1.5",
+      "repo": "meta-models/Muse-Glimmer-1.5-30B-GGUF",
+      "vram_gb": 32,
+      "disk_gb": 20,
+      "served_name": "muse-glimmer-1.5",
+      "engine": "llama",
+      "image": "ghcr.io/ggml-org/llama.cpp:server-cuda",
+      "files": [
+        "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+        "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+        "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+      ],
+      "args": [
+        "-m", "{dir}/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+        "--mmproj", "{dir}/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+        "--image-max-tokens", "4096",
+        "--model-draft", "{dir}/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+        "--spec-type", "draft-dflash",
+        "--spec-draft-n-max", "15",
+        "-ngl", "999",
+        "-ngld", "999",
+        "-fa", "on",
+        "--kv-unified",
+        "--jinja",
+        "-c", "131072",
+        "--temp", "1.0",
+        "--top-p", "0.95",
+        "--top-k", "64"
+      ],
+      "cache_ram": 32768,
+      "note": "Muse Glimmer 1.5 30B, Q4_K GGUF + vision + DFlash drafter, llama.cpp, 128k ctx. --kv-unified so explicit --parallel slots share the full -c pool and prompt cache (engine only defaults to unified when slots are auto); --cache-ram 32 GiB (engine default 8 GiB evicted long prompts)."
+    },
+    {
+      "key": "glimmer-1.5-720kctx",
+      "extends": "glimmer-1.5",
+      "vram_gb": 48,
+      "served_name": "muse-glimmer-1.5-720kctx",
+      "shape": "gpu:NVIDIA L40S",
+      "context": 720896,
+      "parallel": 2,
+      "cache_ram": 32768,
+      "note": "Glimmer 1.5 on 1x L40S (48GB). 720,896-token unified pool, 2 slots sharing it (a 512k context fits in a slot; total bounded by the pool). KV ~31.7 KiB/token measured on this card; estimate = VRAM - 22 GiB fixed - 4 GiB headroom."
+    },
+    {
+      "key": "glimmer-1.5-1.8Mctx",
+      "extends": "glimmer-1.5",
+      "vram_gb": 80,
+      "served_name": "muse-glimmer-1.5-1.8Mctx",
+      "shape": "gpu:NVIDIA A100 80GB PCIe",
+      "context": 1785856,
+      "parallel": 4,
+      "cache_ram": 65536,
+      "note": "Glimmer 1.5 on 1x A100 80GB PCIe. 1,785,856-token unified pool, 4 slots sharing it. Estimated from the L40S KV rate: VRAM - 22 GiB fixed - 4 GiB headroom."
+    },
+    {
+      "key": "glimmer-1.5-8.7Mctx",
+      "extends": "glimmer-1.5",
+      "vram_gb": 288,
+      "served_name": "muse-glimmer-1.5-8.7Mctx",
+      "shape": "gpu:NVIDIA B300 SXM6 AC",
+      "context": 8658944,
+      "parallel": 4,
+      "cache_ram": 65536,
+      "note": "Glimmer 1.5 on 1x B300 SXM6 AC (288GB). 8,658,944-token unified pool, 4 slots sharing it. Estimated from the L40S KV rate: VRAM - 22 GiB fixed - 4 GiB headroom. B300 SXM6 PC is identical in the catalogue; override with --shape."
+    },
+    {
+      "key": "glimmer-1.5-18.2Mctx",
+      "extends": "glimmer-1.5",
+      "vram_gb": 576,
+      "served_name": "muse-glimmer-1.5-18.2Mctx",
+      "shape": "gpu:NVIDIA B300 SXM6 AC:2",
+      "context": 18186240,
+      "parallel": 8,
+      "cache_ram": 65536,
+      "note": "Glimmer 1.5 on 2x B300 SXM6 AC (576GB, one pod). 18,186,240-token unified pool, 8 slots sharing it. Experimental: multi-GPU KV/context extrapolation from the L40S rate, unvalidated at this size."
+    },
+    {
+      "key": "glimmer-1.5-37.2Mctx",
+      "extends": "glimmer-1.5",
+      "vram_gb": 1152,
+      "served_name": "muse-glimmer-1.5-37.2Mctx",
+      "shape": "gpu:NVIDIA B300 SXM6 AC:4",
+      "context": 37240832,
+      "parallel": 8,
+      "cache_ram": 131072,
+      "note": "Glimmer 1.5 on 4x B300 SXM6 AC (1152GB, one pod). 37,240,832-token unified pool, 8 slots sharing it. Experimental: multi-GPU KV/context extrapolation from the L40S rate, unvalidated at this size."
+    },
+    {
+      "key": "glm-5.2-fp8",
+      "repo": "zai-org/GLM-5.2-FP8",
+      "vram_gb": 1100,
+      "disk_gb": 760,
+      "served_name": "glm-5.2",
+      "args": [
+        "--kv-cache-dtype", "fp8",
+        "--enable-auto-tool-choice",
+        "--tool-call-parser", "glm47",
+        "--reasoning-parser", "glm45"
+      ],
+      "note": "GLM-5.2 744B-A40B FP8. 8x H200/B200 class; ~760GB on the volume."
+    }
+  ]
+}

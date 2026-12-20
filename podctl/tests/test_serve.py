@@ -209,6 +209,45 @@ def test_parallel_maps_per_engine():
         serve.preset_for("glimmer-1.5", parallel=0)
 
 
+def test_long_context_profiles_inherit_glimmer_15():
+    # key: (pinned shape, vram_gb, context, parallel, cache_ram MiB) -- max with
+    # 4 GiB headroom: context = floor((vram - 22 GiB fixed - 4 GiB) / 31.7 KiB/token, to 8192).
+    # B200 dropped; multi-GPU tiers are single pods with gpu:<id>:N, not separate nodes.
+    expected = {
+        "glimmer-1.5-720kctx": ("gpu:NVIDIA L40S", 48, 720896, 2, 32768),
+        "glimmer-1.5-1.8Mctx": ("gpu:NVIDIA A100 80GB PCIe", 80, 1785856, 4, 65536),
+        "glimmer-1.5-8.7Mctx": ("gpu:NVIDIA B300 SXM6 AC", 288, 8658944, 4, 65536),
+        "glimmer-1.5-18.2Mctx": ("gpu:NVIDIA B300 SXM6 AC:2", 576, 18186240, 8, 65536),
+        "glimmer-1.5-37.2Mctx": ("gpu:NVIDIA B300 SXM6 AC:4", 1152, 37240832, 8, 131072),
+    }
+    assert "glimmer-1.5-gigacontext" not in serve.PRESETS  # B200 dropped
+    base = serve.PRESETS["glimmer-1.5"]
+    assert "--kv-unified" in base.args  # explicit --parallel otherwise disables unified KV
+    assert base.args[base.args.index("--cache-ram") + 1] == "32768"
+    for key, (shape, vram_gb, context, parallel, cache_ram) in expected.items():
+        p = serve.PRESETS[key]
+        assert (p.shape, p.vram_gb) == (shape, vram_gb)
+        assert p.repo == base.repo and p.engine == "llama" and p.image == base.image and p.files == base.files
+        assert p.disk_gb == base.disk_gb and p.served_name == f"muse-glimmer-1.5-{key.removeprefix('glimmer-1.5-')}"
+        assert "--kv-unified" in p.args  # inherited: slots share the full -c pool, not a split
+        # baked-in flags come after the inherited args, so they override -c 131072
+        assert p.args[-6:] == ["--parallel", str(parallel), "-c", str(context), "--cache-ram", str(cache_ram)]
+        assert p.args.count("-c") == 2
+        # --context / --parallel still override the baked-in values
+        q = serve.preset_for(key, context=32768, parallel=2)
+        assert q.args[-4:] == ["--parallel", "2", "-c", "32768"]
+
+
+def test_resolve_shape_prefers_pinned_shape_under_auto():
+    p = StubProvider([gpu("A40", 48, "0.40"), gpu("H100", 80, "2.69")])
+    preset = serve.PRESETS["glimmer-1.5-720kctx"]
+    assert serve.resolve_shape(p, preset, "auto") == ("gpu:NVIDIA L40S", 1)  # pinned, not cheapest fit
+    assert serve.resolve_shape(p, preset, "gpu:NVIDIA H100:2") == ("gpu:NVIDIA H100:2", 2)  # explicit wins
+    assert serve.resolve_shape(p, serve.PRESETS["glimmer-1.5"], "auto") == ("gpu:A40", 1)  # unpinned: auto-pick
+    assert serve.resolve_shape(p, serve.PRESETS["glimmer-1.5-18.2Mctx"], "auto") == ("gpu:NVIDIA B300 SXM6 AC:2", 2)
+    assert serve.resolve_shape(p, serve.PRESETS["glimmer-1.5-37.2Mctx"], "auto") == ("gpu:NVIDIA B300 SXM6 AC:4", 4)
+
+
 def test_context_maps_per_engine():
     # last occurrence wins (the preset itself sets -c), so check the tail
     llama = serve.preset_for("glimmer-1.5", context=262144)

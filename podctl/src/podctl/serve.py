@@ -54,42 +54,96 @@ class ModelPreset:
     note: str = ""
     engine: str = "vllm"         # "vllm" or "llama" (llama-server)
     files: tuple[str, ...] = ()  # download only these files from the repo (default: everything)
+    shape: str | None = None     # pinned GPU shape, e.g. "gpu:NVIDIA L40S[:2]"; None = pick with --shape auto
 
 
-PRESETS: dict[str, ModelPreset] = {p.key: p for p in [
-    ModelPreset(
-        "glimmer", "meta-models/Muse-Glimmer-30B", vram_gb=80, disk_gb=60, served_name="muse-glimmer",
-        args=["--generation-config", "auto", "--enable-auto-tool-choice",
-                   "--tool-call-parser", "muse_glimmer", "--reasoning-parser", "muse_glimmer"],
-        note="Meta Muse Glimmer 30B, BF16. 1x 80GB GPU.",
-    ),
-    ModelPreset(
-        "glimmer-fp8", "RedHatAI/Muse-Glimmer-30B-FP8-block", vram_gb=48, disk_gb=33, served_name="muse-glimmer",
-        args=["--generation-config", "auto", "--enable-auto-tool-choice",
-                   "--tool-call-parser", "muse_glimmer", "--reasoning-parser", "muse_glimmer"],
-        note="Muse Glimmer 30B, FP8 (RedHat). Fits a 48GB GPU (L40S / A6000).",
-    ),
-    ModelPreset(
-        "glimmer-1.5", "meta-models/Muse-Glimmer-1.5-30B-GGUF", vram_gb=32, disk_gb=20,
-        served_name="muse-glimmer-1.5", engine="llama", image=LLAMACPP_IMAGE,
-        files=("Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
-               "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"),
-        # flags from Meta's GETTING_STARTED.md; sampling = Meta's recommended defaults
-        args=["-m", "{dir}/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
-              "--mmproj", "{dir}/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf", "--image-max-tokens", "4096",
-              "--model-draft", "{dir}/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
-              "--spec-type", "draft-dflash", "--spec-draft-n-max", "15",
-              "-ngl", "999", "-ngld", "999", "-fa", "on", "--jinja", "-c", "131072",
-              "--temp", "1.0", "--top-p", "0.95", "--top-k", "64"],
-        note="Muse Glimmer 1.5 30B, Q4_K GGUF + vision + DFlash drafter, llama.cpp, 128k ctx.",
-    ),
-    ModelPreset(
-        "glm-5.2-fp8", "zai-org/GLM-5.2-FP8", vram_gb=1100, disk_gb=760, served_name="glm-5.2",
-        args=["--kv-cache-dtype", "fp8", "--enable-auto-tool-choice",
-                   "--tool-call-parser", "glm47", "--reasoning-parser", "glm45"],
-        note="GLM-5.2 744B-A40B FP8. 8x H200/B200 class; ~760GB on the volume.",
-    ),
-]}
+# Presets live in presets.json (package data), not in code: edit that file to add a
+# profile. A preset may "extends" another key and override only what differs
+# (vram_gb, served_name, shape, context, parallel, cache_ram, ...); context,
+# parallel and cache_ram are baked into args the same way preset_for() appends
+# --context/--parallel.
+_PRESET_FIELDS = {"key", "repo", "vram_gb", "disk_gb", "served_name", "args", "image",
+                  "note", "engine", "files", "shape", "extends", "context", "parallel", "cache_ram"}
+
+
+def _apply_context_parallel(args: list[str], engine: str, parallel: int | None, context: int | None) -> list[str]:
+    """Append --parallel/--context flags (last occurrence wins in both engines)."""
+    if parallel is not None:
+        if parallel < 1:
+            raise ProviderError("--parallel must be >= 1")
+        args += ["--parallel", str(parallel)] if engine == "llama" else ["--max-num-seqs", str(parallel)]
+    if context is not None:
+        if context < 1:
+            raise ProviderError("--context must be >= 1")
+        args += ["-c", str(context)] if engine == "llama" else ["--max-model-len", str(context)]
+    return args
+
+
+def _load_presets() -> dict[str, ModelPreset]:
+    from importlib.resources import files
+    try:
+        raw = json.loads(files("podctl").joinpath("presets.json").read_text())
+        entries = raw["presets"]
+    except (OSError, ValueError, KeyError) as e:
+        raise ProviderError(f"cannot load presets.json: {e}") from e
+    by_key: dict[str, dict] = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or not entry.get("key"):
+            raise ProviderError(f"bad preset entry in presets.json: {entry!r}")
+        unknown = set(entry) - _PRESET_FIELDS
+        if unknown:
+            raise ProviderError(f"preset {entry['key']!r}: unknown field(s) {sorted(unknown)}")
+        if entry["key"] in by_key:
+            raise ProviderError(f"duplicate preset {entry['key']!r} in presets.json")
+        by_key[entry["key"]] = entry
+
+    resolved: dict[str, ModelPreset] = {}
+
+    def resolve(key: str, chain: tuple[str, ...] = ()) -> ModelPreset:
+        if key in resolved:
+            return resolved[key]
+        if key in chain:
+            raise ProviderError(f"preset extends cycle: {' -> '.join((*chain, key))}")
+        entry = by_key.get(key)
+        if entry is None:
+            raise ProviderError(f"preset {key!r} extends unknown preset {key!r}")
+        if "extends" in entry:
+            base = resolve(entry["extends"], (*chain, key))
+            merged: dict = {f: getattr(base, f) for f in
+                            ("repo", "vram_gb", "disk_gb", "served_name", "args", "image",
+                             "note", "engine", "files", "shape")}
+            merged.update({k: v for k, v in entry.items() if k not in ("key", "extends")})
+            if merged.get("args") is base.args:
+                merged["args"] = list(base.args)
+        else:
+            merged = {k: v for k, v in entry.items() if k != "key"}
+        if merged.get("engine", "vllm") not in ("vllm", "llama"):
+            raise ProviderError(f"preset {key!r}: engine must be 'vllm' or 'llama'")
+        for req in ("repo", "vram_gb", "disk_gb", "served_name"):
+            if merged.get(req) is None:
+                raise ProviderError(f"preset {key!r}: missing required field {req!r}")
+        args = _apply_context_parallel(list(merged.get("args", [])),
+                                       merged.get("engine", "vllm"),
+                                       parallel=merged.pop("parallel", None),
+                                       context=merged.pop("context", None))
+        if (cache_ram := merged.pop("cache_ram", None)) is not None:  # llama only; MiB of host RAM for prompt cache
+            if merged.get("engine") != "llama" or not isinstance(cache_ram, int) or cache_ram < 0:
+                raise ProviderError(f"preset {key!r}: cache_ram must be a non-negative int (llama only)")
+            args += ["--cache-ram", str(cache_ram)]
+        preset = ModelPreset(key=key, args=args, files=tuple(merged.get("files", ())),
+                             image=merged.get("image", VLLM_IMAGE), **{k: v for k, v in merged.items()
+                                                                        if k in ("repo", "vram_gb", "disk_gb",
+                                                                                 "served_name", "note",
+                                                                                 "engine", "shape")})
+        resolved[key] = preset
+        return preset
+
+    for key in by_key:
+        resolve(key)
+    return resolved
+
+
+PRESETS: dict[str, ModelPreset] = _load_presets()
 
 
 def preset_for(name: str, *, vram_gb: int | None = None, extra_args: list[str] | None = None,
@@ -114,15 +168,7 @@ def preset_for(name: str, *, vram_gb: int | None = None, extra_args: list[str] |
         p = ModelPreset(name, repo, vram_gb=vram_gb, disk_gb=0, served_name=repo.split("/")[-1].lower())
     else:
         raise ProviderError(f"unknown model {name!r}; presets: {', '.join(PRESETS)}, or hf:<org>/<repo>")
-    args = list(p.args)
-    if parallel is not None:
-        if parallel < 1:
-            raise ProviderError("--parallel must be >= 1")
-        args += ["--parallel", str(parallel)] if p.engine == "llama" else ["--max-num-seqs", str(parallel)]
-    if context is not None:
-        if context < 1:
-            raise ProviderError("--context must be >= 1")
-        args += ["-c", str(context)] if p.engine == "llama" else ["--max-model-len", str(context)]
+    args = _apply_context_parallel(list(p.args), p.engine, parallel, context)
     if vram_gb or extra_args or parallel is not None or context is not None:
         from dataclasses import replace
         p = replace(p, vram_gb=vram_gb or p.vram_gb, args=[*args, *(extra_args or [])])
@@ -154,6 +200,23 @@ def pick_gpu_shape(provider: Provider, vram_gb: int, max_price: Decimal | None =
 
 def gpu_shape_id(shape: Shape, count: int) -> str:
     return shape.id if count == 1 else f"{shape.id}:{count}"
+
+
+def _shape_count(shape_id: str) -> int:
+    return int(shape_id.rsplit(":", 1)[1]) if shape_id.count(":") >= 2 and shape_id.rsplit(":", 1)[1].isdigit() else 1
+
+
+def resolve_shape(provider: Provider, preset: ModelPreset, shape: str,
+                  max_price: Decimal | None = None) -> tuple[str, int]:
+    """(shape_id, gpu_count) for `model up`: an explicit --shape wins; with
+    `--shape auto`, a preset's pinned `shape` wins over picking; otherwise
+    pick the fewest, cheapest GPU(s) that fit preset.vram_gb."""
+    if shape != "auto":
+        return shape, _shape_count(shape)
+    if preset.shape:
+        return preset.shape, _shape_count(preset.shape)
+    s, n = pick_gpu_shape(provider, preset.vram_gb, max_price)
+    return gpu_shape_id(s, n), n
 
 
 # ---------------------------------------------------------- boot script ----

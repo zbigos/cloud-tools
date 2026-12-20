@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import sqlite3
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 
 DDL = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -55,6 +55,18 @@ CREATE TABLE IF NOT EXISTS artifacts (
     created_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS artifacts_job ON artifacts(job_id);
+CREATE TABLE IF NOT EXISTS notifications (
+    id            TEXT PRIMARY KEY,
+    job_id        TEXT REFERENCES jobs(id),
+    event         TEXT NOT NULL,
+    message       TEXT NOT NULL,
+    payload_json  TEXT NOT NULL DEFAULT '{}',
+    status        TEXT NOT NULL DEFAULT 'pending',  -- pending -> sent (all deliveries ok) | partial
+    deliveries_json TEXT NOT NULL DEFAULT '[]',
+    created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS notifications_job ON notifications(job_id);
+CREATE INDEX IF NOT EXISTS notifications_created ON notifications(created_at);
 CREATE TABLE IF NOT EXISTS pods (
     pod_key         TEXT PRIMARY KEY,
     model           TEXT NOT NULL,
@@ -81,11 +93,12 @@ CREATE TABLE IF NOT EXISTS ml_contexts (
 
 
 def init_db(conn: sqlite3.Connection) -> None:
-    """Create all tables idempotently, migrate v1 -> v2, stamp the version.
+    """Create all tables idempotently, migrate v1 -> v2 -> v3, stamp the version.
 
-    v2 adds the ``pods`` table and ``jobs.pod_key``. A v1 database gets the
-    new table from the DDL and the column via the migration below; specs
-    stored in ``spec_json`` are unchanged (ML specs never carried lifetime).
+    v2 adds the ``pods`` table and ``jobs.pod_key``; v3 adds ``notifications``.
+    Older databases get the new tables from the DDL and the ``pod_key``
+    column via the migration below; specs stored in ``spec_json`` are
+    unchanged (ML specs never carried lifetime).
     """
     conn.executescript(DDL)
     cols = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}

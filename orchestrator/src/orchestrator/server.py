@@ -34,6 +34,7 @@ from urllib.parse import parse_qs, urlparse
 from .catalog import MODELS, shape_rate_per_hr
 from .cpu import CPUJobSpec
 from .discover import ExternalPod, discover_pods
+from .notifications import Channel, Event, Router, Subscriber
 from .templates import render
 from .ml import MLJobSpec
 from .pods import Pod, PodSpec, PodStatus
@@ -82,6 +83,7 @@ class OrchestratorApp:
         self._discovery_ttl = discovery_ttl
         self._external_cache: tuple[float, list[ExternalPod]] = (0.0, [])
         self._lock = threading.Lock()
+        self.router = Router(store)
 
     # -- control flags (persisted in meta) -----------------------------------
     def scheduler_running(self) -> bool:
@@ -95,6 +97,29 @@ class OrchestratorApp:
 
     def set_auto_pod_creation(self, enabled: bool) -> None:
         self.store.set_setting(AUTO_POD_KEY, "1" if enabled else "0")
+
+    # -- notifications -----------------------------------------------------------
+    def _transition(self, job_id: str, status: JobStatus, **kw: Any) -> Job:
+        """Move a job and tell subscribers. All scheduler transitions go here."""
+        job = self.store.update_status(job_id, status, **kw)
+        self.router.emit(Event.JOB_STATUS, f"job {job.name or job_id} ({job.kind.value}) -> {status.value}",
+                         job_id=job.id, kind=job.kind,
+                         payload={"status": status.value, "progress_pct": job.progress_pct,
+                                  "pod_key": job.pod_key, "instance_id": job.instance_id})
+        return job
+
+    def notify_progress(self, job_id: str, progress_pct: float) -> Job:
+        job = self.store.set_progress(job_id, progress_pct)
+        self.router.emit(Event.JOB_PROGRESS,
+                         f"job {job.name or job_id} ({job.kind.value}) at {progress_pct:g}%",
+                         job_id=job.id, kind=job.kind, payload={"progress_pct": progress_pct})
+        return job
+
+    def _emit_job_queued(self, job: Job) -> Job:
+        self.router.emit(Event.JOB_QUEUED, f"job {job.name or job.id} ({job.kind.value}) queued",
+                         job_id=job.id, kind=job.kind,
+                         payload={"name": job.name, "pod_key": job.pod_key})
+        return job
 
     # -- tick ------------------------------------------------------------------
     def tick(self) -> None:
@@ -127,15 +152,18 @@ class OrchestratorApp:
                     self.store.assign_pod(job.id, pod.pod_key)
             # Assigned jobs advance queued -> provisioning -> running once the pod is up.
             if pod is not None:
-                self.store.update_status(job.id, JobStatus.PROVISIONING)
+                self._transition(job.id, JobStatus.PROVISIONING)
                 if pod.status is PodStatus.RUNNING:
-                    self.store.update_status(job.id, JobStatus.RUNNING)
+                    self._transition(job.id, JobStatus.RUNNING)
 
     def _provision_pods(self) -> None:
         for pod in self.store.list_pods(status=PodStatus.PROVISIONING):
             instance_id = self.backend.provision(pod)
             self.store.attach_pod_instance(pod.pod_key, instance_id, provider="dryrun")
             self.store.update_pod_status(pod.pod_key, PodStatus.RUNNING)
+            self.router.emit(Event.POD_PROVISIONED,
+                             f"pod {pod.pod_key} ({pod.model}) provisioned on {instance_id}",
+                             payload={"pod_key": pod.pod_key, "instance_id": instance_id})
 
     def _retire_pods(self) -> None:
         now = datetime.now(timezone.utc)
@@ -161,12 +189,14 @@ class OrchestratorApp:
         if pod.status is PodStatus.RUNNING:
             self.store.update_pod_status(pod_key, PodStatus.TERMINATING)
         self.store.update_pod_status(pod_key, PodStatus.TERMINATED)
+        self.router.emit(Event.POD_TERMINATED, f"pod {pod_key} ({pod.model}) terminated",
+                         payload={"pod_key": pod_key, "instance_id": pod.instance_id})
         for job in self.store.jobs_by_pod(pod_key):
             if not job.is_terminal:
                 if job.status is JobStatus.QUEUED:
-                    self.store.update_status(job.id, JobStatus.CANCELLED, error="pod terminated")
+                    self._transition(job.id, JobStatus.CANCELLED, error="pod terminated")
                 else:
-                    self.store.update_status(job.id, JobStatus.FAILED, error="pod terminated")
+                    self._transition(job.id, JobStatus.FAILED, error="pod terminated")
         return self.store.get_pod(pod_key)
 
     def kick_off_pod(self, *, model: str, shape: str, lifetime: LifetimeMode = LifetimeMode.TERMINATE_WHEN_DONE,
@@ -183,18 +213,25 @@ class OrchestratorApp:
             if job.spec.model == model and job.pod_key is None:  # type: ignore[attr-defined]
                 self.store.assign_pod(job.id, pod.pod_key)
                 assigned += 1
+        self.router.emit(Event.POD_CREATED,
+                         f"pod {pod.pod_key} ({model}, {shape}) created, {assigned} pending job(s) assigned",
+                         payload={"pod_key": pod.pod_key, "model": model, "shape": shape,
+                                  "assigned": assigned})
         return pod
 
     def create_ml_job(self, *, prompt: str, model: str, system_prompt: str | None = None,
                       max_turns: int | None = None) -> Job:
-        return self.store.create_job(
+        return self._emit_job_queued(self.store.create_job(
             MLJobSpec(prompt=prompt, model=model, system_prompt=system_prompt or None,
                       max_turns=max_turns),
-            owner_id=self.owner_id)
+            owner_id=self.owner_id))
 
     def create_cpu_job(self, *, shape: str, image: str, command: str) -> Job:
-        return self.store.create_job(
-            CPUJobSpec(shape=shape, image=image, command=command), owner_id=self.owner_id)
+        return self._emit_job_queued(self.store.create_job(
+            CPUJobSpec(shape=shape, image=image, command=command), owner_id=self.owner_id))
+
+    def cancel_job(self, job_id: str) -> Job:
+        return self._transition(job_id, JobStatus.CANCELLED)
 
     def external_pods(self) -> list[ExternalPod]:
         """Pods already running via podctl, cached for ``discovery_ttl``."""
@@ -232,6 +269,8 @@ class OrchestratorApp:
             "finished": [j for j in jobs if j["status"] in {"succeeded", "failed", "cancelled"}][-20:],
             "burn_per_hr": sum(p["rate_per_hr"] or 0 for p in pods
                                if p["status"] in ("provisioning", "running")),
+            "notifications": [n.to_dict() for n in self.store.list_notifications(limit=15)],
+            "subscribers": [s.to_dict() for s in self.router.subscribers()],
         }
 
 
@@ -372,6 +411,52 @@ def render_dashboard(app: OrchestratorApp) -> str:
     })
 
 
+def _deliveries_summary(deliveries: tuple[dict[str, Any], ...] | list[dict[str, Any]]) -> str:
+    if not deliveries:
+        return "—"
+    parts = []
+    for d in deliveries:
+        parts.append(f"{_esc(d.get('subscriber', '?'))}:{'ok' if d.get('ok') else 'failed'}")
+    return ", ".join(parts)
+
+
+def render_notifications(app: OrchestratorApp) -> str:
+    all_notifications = app.store.list_notifications(limit=50)
+    pending, sent = [], []
+    for n in all_notifications:
+        row = {"created_at": _fmt_dt(n.created_at), "event": _esc(n.event.value),
+               "message": _esc(n.message), "job_id": _esc(n.job_id or "—")}
+        if n.status == "sent":
+            sent.append(render("notification_row.html",
+                               {**row, "status": _esc(n.status)}))
+        else:
+            pending.append(render("pending_row.html", {
+                **row, "deliveries": _deliveries_summary(n.deliveries),
+                "retry_form": render("retry_form.html", {"notification_id": _esc(n.id)})}))
+    subs = []
+    for s in app.router.subscribers():
+        subs.append(render("subscriber_row.html", {
+            "name": _esc(s.name), "channel": _esc(s.channel.value), "target": _esc(s.target or "—"),
+            "events": _esc(", ".join(s.events) or "all"), "kinds": _esc(", ".join(s.kinds) or "both"),
+            "min_progress_pct": s.min_progress_pct, "enabled": "yes" if s.enabled else "no",
+            "actions": render("subscriber_action.html", {
+                "sub_id": _esc(s.id),
+                "toggle_value": "off" if s.enabled else "on",
+                "toggle_label": "Disable" if s.enabled else "Enable"}),
+        }))
+    return render("notifications.html", {
+        "pending_rows": "".join(pending) or _empty(6, "No pending notifications."),
+        "sent_rows": "".join(sent) or _empty(5, "Nothing sent yet."),
+        "subscriber_rows": "".join(subs) or _empty(8, "No subscribers yet."),
+        "event_checks": "".join(render("checkbox.html", {
+            "name": "events", "value": _esc(ev.value), "label": _esc(ev.value)})
+            for ev in Event),
+        "kind_checks": "".join(render("checkbox.html", {
+            "name": "kinds", "value": _esc(k.value), "label": _esc(k.value)})
+            for k in JobKind),
+    })
+
+
 def _error_page(message: str) -> bytes:
     return render("error.html", {"message": _esc(message)}).encode()
 
@@ -395,6 +480,15 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
         def do_GET(self) -> None:
             if urlparse(self.path).path == "/api/state":
                 self._send(json.dumps(app.state(), indent=2).encode(), "application/json")
+            elif urlparse(self.path).path == "/api/notifications":
+                query = parse_qs(urlparse(self.path).query)
+                jobs = app.store.list_notifications(
+                    job_id=query.get("job_id", [None])[0],
+                    limit=int(query.get("limit", ["50"])[0]))
+                self._send(json.dumps([n.to_dict() for n in jobs], indent=2).encode(),
+                           "application/json")
+            elif urlparse(self.path).path == "/notifications":
+                self._send(render_notifications(app).encode(), "text/html; charset=utf-8")
             elif urlparse(self.path).path == "/":
                 self._send(render_dashboard(app).encode(), "text/html; charset=utf-8")
             else:
@@ -403,9 +497,10 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:
             action = urlparse(self.path).path.removeprefix("/action/")
             length = int(self.headers.get("Content-Length") or 0)
-            form = {k: v[0] for k, v in parse_qs(self.rfile.read(length).decode()).items()}
+            parsed = parse_qs(self.rfile.read(length).decode())
+            form = {k: v[0] for k, v in parsed.items()}
             try:
-                self._dispatch(action, form)
+                self._dispatch(action, form, parsed)
             except (ValueError, JobError) as exc:
                 self._send(_error_page(str(exc)), "text/html; charset=utf-8", 400)
                 return
@@ -413,7 +508,8 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
             self.send_header("Location", "/")
             self.end_headers()
 
-        def _dispatch(self, action: str, form: dict[str, str]) -> None:
+        def _dispatch(self, action: str, form: dict[str, str],
+                      multi: dict[str, list[str]]) -> None:
             if action == "scheduler":
                 app.set_scheduler_running(form["value"] == "start")
             elif action == "auto_pod_creation":
@@ -427,7 +523,20 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
             elif action == "terminate-pod":
                 app.terminate_pod(form["pod_key"])
             elif action == "cancel-job":
-                app.store.update_status(form["job_id"], JobStatus.CANCELLED)
+                app.cancel_job(form["job_id"])
+            elif action == "add-subscriber":
+                app.router.add_subscriber(
+                    name=form["name"], channel=Channel(form["channel"]),
+                    target=form.get("target") or None,
+                    events=tuple(multi.get("events", ())),
+                    kinds=tuple(multi.get("kinds", ())),
+                    min_progress_pct=int(form.get("min_progress_pct") or 10))
+            elif action == "toggle-subscriber":
+                app.router.set_enabled(form["sub_id"], form["value"] == "on")
+            elif action == "delete-subscriber":
+                app.router.remove(form["sub_id"])
+            elif action == "retry-notification":
+                app.router.retry(form["notification_id"])
             elif action == "new-ml-job":
                 app.create_ml_job(
                     prompt=form["prompt"], model=form["model"],

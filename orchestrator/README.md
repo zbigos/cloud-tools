@@ -121,6 +121,35 @@ a scheduler thread plus a server-rendered HTML interface on
   model to it.
 - **Queue a new ML/CPU job** forms; `GET /api/state` returns the same view
   as JSON.
+- **`/notifications`** — a separate page: **Pending** notifications
+  (recorded but not fully delivered, with a Retry button) and **Sent**,
+  plus notification settings. `GET /api/notifications` returns them as JSON.
+
+## Notifications
+
+`orchestrator/notifications.py`: the scheduler and job creation emit
+`Event`s (`job_queued`, `job_status`, `job_progress`, `pod_created`,
+`pod_provisioned`, `pod_terminated`). Every event is recorded in the
+`notifications` table (schema v3), then fanned out by the `Router` to
+matching `Subscriber`s. Delivery is best-effort — a dead subscriber never
+breaks the scheduler; failed deliveries leave the notification `pending`
+(or `partial`) for retry.
+
+Subscribers are settings, persisted as JSON in `meta`:
+
+| channel | target | meaning |
+|---|---|---|
+| `webhook` | URL | HTTP POST of the notification JSON |
+| `chat` | file path | append one JSON line per notification — a chat session polls this file |
+| `log` | — | print to stdout |
+
+Each subscriber filters by event and job kind (empty = all) and throttles
+progress events to crossings of its `min_progress_pct` step (default 10%).
+There is no push channel into a Claude Code session itself; `chat`
+subscribers write to a pollable JSONL file, and the agent runtime (later)
+will wire live delivery. The experiment — a fast CPU job on the cheapest
+shape, watched via notifications — is deferred until the operator is at
+the computer.
 
 Provisioning goes through a `PodBackend`; the default `DryRunBackend`
 hands out synthetic `dryrun-…` instance ids and creates nothing real. A

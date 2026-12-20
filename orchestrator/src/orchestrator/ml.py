@@ -1,0 +1,143 @@
+"""ML-agent job definitions."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+from .schema import (
+    JobKind,
+    JobSpec,
+    _check_keys,
+    _from_list,
+    _jsonable,
+    _require_nonempty,
+    _require_positive,
+)
+
+
+@dataclass(frozen=True)
+class ChatMessage:
+    role: str  # system | user | assistant | tool
+    content: str
+    name: str | None = None
+    tool_call_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.role not in ("system", "user", "assistant", "tool"):
+            raise ValueError(f"ChatMessage.role must be system/user/assistant/tool, got {self.role!r}")
+        if not isinstance(self.content, str):
+            raise ValueError(f"ChatMessage.content must be a string, got {self.content!r}")
+
+    def to_dict(self) -> dict:
+        return _jsonable(self)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "ChatMessage":
+        _check_keys(data, {"role", "content", "name", "tool_call_id"}, {"role", "content"}, "ChatMessage")
+        return cls(role=data["role"], content=data["content"],
+                   name=data.get("name"), tool_call_id=data.get("tool_call_id"))
+
+
+@dataclass
+class MLContext:
+    """Everything needed to resume an ML job: conversation, summary, state.
+
+    The definition in :class:`MLJobSpec` carries the *initial* context; the
+    store keeps the *current* one in its own table and bumps ``version``
+    on every update, so a resumed run fetches the latest, not the original.
+    """
+    job_id: str | None = None
+    messages: list[ChatMessage] = field(default_factory=list)
+    summary: str | None = None
+    state: dict[str, Any] = field(default_factory=dict)
+    version: int = 0
+
+    def __post_init__(self) -> None:
+        if self.version < 0:
+            raise ValueError(f"version must be >= 0, got {self.version!r}")
+
+    @classmethod
+    def empty(cls, job_id: str | None = None) -> "MLContext":
+        return cls(job_id=job_id)
+
+    def to_dict(self) -> dict:
+        return _jsonable(self)
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict())
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "MLContext":
+        _check_keys(data, {"job_id", "messages", "summary", "state", "version"},
+                    set(), "MLContext")
+        return cls(job_id=data.get("job_id"),
+                   messages=_from_list(data.get("messages", []), ChatMessage, "messages"),
+                   summary=data.get("summary"),
+                   state=dict(data.get("state", {})),
+                   version=data.get("version", 0))
+
+    @classmethod
+    def from_json(cls, text: str) -> "MLContext":
+        return cls.from_dict(json.loads(text))
+
+
+@dataclass(frozen=True)
+class MLJobSpec(JobSpec):
+    """An agent job: a prompt for an ML model, plus how it may work.
+
+    The runner (later) serves ``model`` and drives an agent with
+    ``prompt`` / ``system_prompt``; ``allowed_tools`` declares what it may
+    use, e.g. ``("cpu_job",)`` to spawn CPU jobs as child jobs.
+    ``inputs`` are artifact ids (see the store) the job should receive.
+
+    This is just the agent spec. Several ML jobs may share one serving pod,
+    so there is no per-job cost cap and no lifetime here: pod assignment
+    and termination are properties of the :class:`~orchestrator.pods.Pod`
+    the orchestrator attaches the job to (see ``JobStore.assign_pod``).
+    """
+    prompt: str
+    model: str                       # serving preset / model name, e.g. "glimmer-1.5-1.8Mctx"
+    system_prompt: str | None = None
+    max_turns: int | None = None
+    allowed_tools: tuple[str, ...] = ()
+    inputs: tuple[str, ...] = ()     # artifact ids
+    output_dir: str | None = None    # host dir for the job's outputs
+    context: MLContext = field(default_factory=MLContext)
+
+    @property
+    def kind(self) -> JobKind:
+        return JobKind.ML
+
+    def __post_init__(self) -> None:
+        _require_nonempty(self.prompt, "prompt")
+        _require_nonempty(self.model, "model")
+        if self.max_turns is not None:
+            _require_positive(self.max_turns, "max_turns")
+
+    def to_dict(self) -> dict:
+        return _jsonable(self)
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict())
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "MLJobSpec":
+        _check_keys(data,
+                    {"prompt", "model", "system_prompt", "max_turns", "allowed_tools",
+                     "inputs", "output_dir", "context"},
+                    {"prompt", "model"}, "MLJobSpec")
+        return cls(
+            prompt=data["prompt"], model=data["model"],
+            system_prompt=data.get("system_prompt"),
+            max_turns=data.get("max_turns"),
+            allowed_tools=tuple(data.get("allowed_tools", [])),
+            inputs=tuple(data.get("inputs", [])),
+            output_dir=data.get("output_dir"),
+            context=MLContext.from_dict(data["context"]) if "context" in data else MLContext(),
+        )
+
+    @classmethod
+    def from_json(cls, text: str) -> "MLJobSpec":
+        return cls.from_dict(json.loads(text))

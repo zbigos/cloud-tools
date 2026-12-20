@@ -24,3 +24,7 @@ podctl run --shape cpu3c-2 -- 'nproc && python3 -c "print(42)"'
 ```
 
 See [`podctl/README.md`](podctl/README.md) for credentials, configuration, model serving and adding providers.
+
+## orchestrator
+
+[`orchestrator/`](orchestrator/) is a separate, stdlib-only package for job definitions and state: typed CPU/ML job schemas and a SQLite-backed `JobStore` (status, progress, instance, inputs/outputs, ownership tree, and resumable ML context). Schema and database only for now — the runner comes later.

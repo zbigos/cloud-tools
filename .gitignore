@@ -3,3 +3,11 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 *.pyc
+
+# orchestrator state: SQLite databases are data, never code
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+orchestrator/data/

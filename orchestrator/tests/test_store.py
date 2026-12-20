@@ -1,0 +1,119 @@
+import json
+import sqlite3
+
+import pytest
+
+from orchestrator import (
+    ArtifactKind, ChatMessage, CPUJobSpec, InvalidTransitionError, JobKind,
+    JobNotFoundError, JobStatus, MLContext, MLJobSpec, JobStore, default_db_path,
+)
+
+
+@pytest.fixture
+def store(tmp_path):
+    return JobStore(tmp_path / "jobs.db")
+
+
+def cpu_spec(**kw):
+    return CPUJobSpec(shape="cpu3c-8", image="python:3.12-slim", command="python job.py", **kw)
+
+
+def ml_spec(**kw):
+    return MLJobSpec(prompt="Do the thing.", model="glimmer-1.5-1.8Mctx",
+                     allowed_tools=("cpu_job",), **kw)
+
+
+def test_create_and_get_cpu_job(store):
+    job = store.create_job(cpu_spec(), owner_id="user:zbign", name="train")
+    assert job.kind is JobKind.CPU and job.status is JobStatus.QUEUED and job.progress_pct == 0.0
+    assert store.get_job(job.id) == job
+    with pytest.raises(JobNotFoundError):
+        store.get_job("nope")
+    with pytest.raises(JobNotFoundError):
+        store.create_job(cpu_spec(), owner_id="user:zbign", parent_job_id="ghost")
+
+
+def test_status_transitions_and_timestamps(store):
+    job = store.create_job(cpu_spec(), owner_id="user:zbign")
+    with pytest.raises(InvalidTransitionError):
+        store.update_status(job.id, JobStatus.RUNNING)  # queued -> running skips provisioning
+    job = store.update_status(job.id, JobStatus.PROVISIONING)
+    job = store.attach_instance(job.id, "inst-1", provider="runpod", shape="cpu3c-8")
+    assert job.instance_id == "inst-1" and job.started_at is not None and job.finished_at is None
+    job = store.update_status(job.id, JobStatus.SETUP)
+    job = store.set_progress(job.id, 40.0)
+    assert job.progress_pct == 40.0
+    job = store.update_status(job.id, JobStatus.RUNNING, progress_pct=60.0)
+    job = store.update_status(job.id, JobStatus.SUCCEEDED, progress_pct=100.0, exit_code=0)
+    assert job.is_terminal and job.finished_at is not None and job.exit_code == 0
+    with pytest.raises(InvalidTransitionError):
+        store.update_status(job.id, JobStatus.RUNNING)
+    with pytest.raises(InvalidTransitionError):
+        store.set_progress(job.id, 10.0)  # terminal: progress locked
+    with pytest.raises(ValueError):
+        store.set_progress(store.create_job(cpu_spec(), owner_id="u").id, 101.0)
+
+
+def test_ml_job_can_skip_setup_and_succeed_from_running(store):
+    job = store.create_job(ml_spec(), owner_id="user:zbign")
+    store.update_status(job.id, JobStatus.PROVISIONING)
+    store.update_status(job.id, JobStatus.RUNNING)
+    assert store.update_status(job.id, JobStatus.SUCCEEDED).status is JobStatus.SUCCEEDED
+
+
+def test_ownership_children_and_lineage(store):
+    ml = store.create_job(ml_spec(), owner_id="user:zbign", name="agent")
+    cpu = store.create_job(cpu_spec(), owner_id="user:zbign", parent_job_id=ml.id, name="worker")
+    assert store.children(ml.id) == [cpu]
+    assert [j.id for j in store.lineage(cpu.id)] == [ml.id, cpu.id]
+    assert store.list_jobs(owner_id="user:zbign", parent_job_id=ml.id) == [cpu]
+    assert store.list_jobs(kind=JobKind.ML) == [ml]
+
+
+def test_artifacts(store):
+    job = store.create_job(cpu_spec(), owner_id="user:zbign")
+    art = store.record_artifact(job.id, kind=ArtifactKind.LOG, name="setup.log",
+                                remote_path="/workspace/job/setup.log", size_bytes=42)
+    assert store.get_artifact(art.id) == art
+    assert store.list_artifacts(job.id, kind=ArtifactKind.LOG) == [art]
+    assert store.list_artifacts(job.id, kind=ArtifactKind.OUTPUT) == []
+    with pytest.raises(ValueError):
+        store.record_artifact(job.id, kind=ArtifactKind.OUTPUT, name="x")  # no path at all
+
+
+def test_ml_context_seeded_updated_and_appended(store):
+    job = store.create_job(ml_spec(context=MLContext(
+        messages=[ChatMessage(role="user", content="Do the thing.")])), owner_id="user:zbign")
+    ctx = store.get_ml_context(job.id)
+    assert ctx.version == 1 and ctx.messages[0].content == "Do the thing."
+    ctx = store.append_message(job.id, ChatMessage(role="assistant", content="On it."))
+    assert ctx.version == 2 and len(ctx.messages) == 2
+    ctx = store.set_ml_context(job.id, MLContext(job_id=job.id, messages=ctx.messages,
+                                                 summary="Working.", state={"turn": 2}))
+    assert ctx.version == 3 and ctx.summary == "Working." and ctx.state["turn"] == 2
+    # resume: a fresh store over the same file sees the latest context, not the spec's
+    again = JobStore(store.path)
+    assert again.get_ml_context(job.id).summary == "Working."
+    cpu = store.create_job(cpu_spec(), owner_id="user:zbign")
+    with pytest.raises(ValueError):
+        store.get_ml_context(cpu.id)
+
+
+def test_persistence_and_schema_version(tmp_path):
+    path = tmp_path / "jobs.db"
+    JobStore(path).create_job(cpu_spec(), owner_id="user:zbign")
+    reopened = JobStore(path)
+    assert reopened.schema_version() == "1"
+    assert len(reopened.list_jobs()) == 1
+    assert json.loads(reopened.get_job(reopened.list_jobs()[0].id).spec.to_json())["shape"] == "cpu3c-8"
+    with sqlite3.connect(path) as conn:  # the file really is sqlite, and WAL left sidecars only
+        assert conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall() \
+            == [("artifacts",), ("jobs",), ("meta",), ("ml_contexts",)]
+
+
+def test_default_db_path_honours_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("ORCHESTRATOR_DB", str(tmp_path / "custom.db"))
+    assert default_db_path() == tmp_path / "custom.db"
+    monkeypatch.delenv("ORCHESTRATOR_DB")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    assert default_db_path() == tmp_path / "xdg" / "orchestrator" / "jobs.db"

@@ -1,0 +1,17 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "orchestrator"
+version = "0.1.0"
+description = "Job schema and SQLite-backed state store for CPU and ML-agent jobs."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []  # stdlib only (sqlite3, dataclasses, json)
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/orchestrator"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -387,8 +387,11 @@ class JobStore:
         if job.pod_key is not None and job.pod_key != pod_key:
             raise ValueError(f"job {job_id} is already on pod {job.pod_key}")
         with self._connect() as conn:
-            conn.execute("UPDATE jobs SET pod_key=?, updated_at=? WHERE id=?",
-                         (pod_key, _iso(_now()), job_id))
+            # Adopted pods already have an instance: the job inherits it,
+            # so job rows and pod rows never disagree about the instance.
+            conn.execute(
+                "UPDATE jobs SET pod_key=?, instance_id=?, provider=?, updated_at=? WHERE id=?",
+                (pod_key, pod.instance_id, pod.provider, _iso(_now()), job_id))
             conn.commit()
         return self.get_job(job_id)
 

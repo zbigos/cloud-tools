@@ -274,6 +274,7 @@ def test_ml_job_adopts_running_external_pod_instead_of_creating(tmp_path):
     assert pods[0].lifetime is LifetimeMode.NO_TERMINATE
     job = app.store.list_jobs()[0]
     assert job.pod_key == pods[0].pod_key
+    assert job.instance_id == "real-pod-1"
     assert job.status is JobStatus.RUNNING
 
 

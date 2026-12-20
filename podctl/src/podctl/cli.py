@@ -447,8 +447,8 @@ def model_list(o: Ctx):
     """Model presets."""
     from .serve import PRESETS
     o.emit(list(PRESETS.values()), lambda: _table(
-        [[p.key, p.repo, p.engine, f"{p.vram_gb} GB", f"~{p.disk_gb} GB", p.note] for p in PRESETS.values()],
-        ["MODEL", "HF REPO", "ENGINE", "GPU MEM", "DISK", "NOTES"]))
+        [[p.key, p.repo, p.engine, p.shape or "auto", f"{p.vram_gb} GB", f"~{p.disk_gb} GB", p.note] for p in PRESETS.values()],
+        ["MODEL", "HF REPO", "ENGINE", "GPU SHAPE", "GPU MEM", "DISK", "NOTES"]))
 
 
 @model.command("up")
@@ -459,7 +459,8 @@ def model_list(o: Ctx):
 @click.option("--parallel", type=int,
               help="Concurrent sequences allowed (llama: --parallel, vLLM: --max-num-seqs). "
                    "Default: engine default. Slots share one GPU and one KV cache, so more than "
-                   "2-4 usually causes preemption/recompute thrash, not speed.")
+                   "2-4 usually causes preemption/recompute thrash, not speed. glimmer-1.5 presets "
+                   "set --kv-unified, so slots share the full --context pool instead of splitting it.")
 @click.option("--context", type=int,
               help="Context/KV-pool ceiling in tokens (llama: -c, vLLM: --max-model-len). "
                    "Default: preset value. A bigger pool fits more concurrent long contexts; "
@@ -483,6 +484,7 @@ def model_up(o: Ctx, name, shape, vram, parallel, context, engine_args, revision
 
         podctl model up glimmer
         podctl model up glimmer-1.5                 # llama.cpp + GGUF
+        podctl model up glimmer-1.5-1.8Mctx     # pinned GPU + baked-in -c / --parallel
         podctl model up glm-5.2-fp8 --shape "gpu:NVIDIA H200:8"
         podctl model up hf:Qwen/Qwen3-8B --vram 24
     """
@@ -491,12 +493,8 @@ def model_up(o: Ctx, name, shape, vram, parallel, context, engine_args, revision
     p = o.provider
     preset = serve.preset_for(name, vram_gb=vram, extra_args=list(engine_args),
                               parallel=parallel, context=context)
-    if shape == "auto":
-        s, n = serve.pick_gpu_shape(p, preset.vram_gb, Decimal(str(max_price)) if max_price else None)
-        shape_id = serve.gpu_shape_id(s, n)
-    else:
-        shape_id = shape
-        n = int(shape.rsplit(":", 1)[1]) if shape.count(":") >= 2 and shape.rsplit(":", 1)[1].isdigit() else 1
+    shape_id, n = serve.resolve_shape(p, preset, shape,
+                                      Decimal(str(max_price)) if max_price else None)
     priv, pub = _key_paths(o, ssh_key)
     vols = volume or tuple(o.setting("default_volumes", []))
     vols = [] if vols == ("none",) else [(v.split(":", 1)[0], v.split(":", 1)[1] if ":" in v else "/workspace") for v in vols]

@@ -97,7 +97,7 @@ pairs get reused.
 ## Serving models (vLLM or llama.cpp on GPU pods)
 
 ```bash
-podctl model list                       # presets: glimmer, glimmer-fp8, glimmer-1.5, glm-5.2-fp8 (+ hf:<org>/<repo>)
+podctl model list                       # presets: glimmer, glimmer-fp8, glimmer-1.5, glimmer-1.5-{720kctx,1.8Mctx,8.7Mctx,18.2Mctx,37.2Mctx}, glm-5.2-fp8 (+ hf:<org>/<repo>)
 podctl model up glimmer                 # cheapest available GPU that fits, single GPU preferred
 podctl model ask <id> "hello"           # one request, via ssh (no tunnel)
 podctl model tunnel <id>                # http://localhost:8000/v1 for any OpenAI client
@@ -122,6 +122,11 @@ RunPod's HTTPS proxy with a random API key stored in `~/.cache/podctl/serve.json
 Gated models: set `HF_TOKEN` or `podctl creds set huggingface --scope read`.
 No auto-stop unless you pass `--max-runtime` (see above).
 
+Presets live in `src/podctl/presets.json` (package data), not in code. A preset may
+`extends` another and override only `vram_gb`, `served_name`, `shape`, `context`,
+`parallel`, etc. `model up` uses a preset's pinned `shape` under `--shape auto`; an
+explicit `--shape` still wins.
+
 `glimmer-1.5` (Muse Glimmer 1.5 30B) runs on llama.cpp, since vLLM doesn't support it
 yet. It uses Meta's Q4_K GGUF with the vision projector and the DFlash draft model for
 speculative decoding, using the `llama-server` flags from Meta's getting-started guide, a
@@ -132,6 +137,23 @@ about 20 GB of disk and asks for a 32 GB GPU. Pass engine flags with `--engine-a
 `ghcr.io/ggml-org/llama.cpp:server-cuda` image, because Glimmer 1.5 vision support
 landed in llama.cpp master on 2026-12-18 and isn't in a tagged release yet. Video input
 also needs `ffmpeg` on the pod, and that image doesn't include it.
+
+All `glimmer-1.5` presets set `--kv-unified` and raise `--cache-ram` (32 GiB+,
+engine default 8 GiB): with an explicit `--parallel`, llama.cpp otherwise disables
+unified KV, splits `-c` per slot, and long prompts thrash the host-RAM prompt cache.
+With unified KV, slots share the full `-c` pool and the prompt cache. Long-context
+variants bake in `-c`, `--parallel` and `--cache-ram`, pinned to a shape (one pod;
+`18.2Mctx`/`37.2Mctx` are 2/4 GPUs in that pod, not separate nodes). The context is the
+largest value with 4 GiB headroom, at the measured KV cost of ~31.7 KiB/token and
+22 GiB fixed overhead: `glimmer-1.5-720kctx` (L40S 48 GB, 720,896, 2 slots),
+`glimmer-1.5-1.8Mctx` (A100 80 GB PCIe, 1,785,856, 4 slots),
+`glimmer-1.5-8.7Mctx` (B300 288 GB, 8,658,944, 4 slots),
+`glimmer-1.5-18.2Mctx` (2× B300, 18,186,240, 8 slots) and `glimmer-1.5-37.2Mctx`
+(4× B300, 37,240,832, 8 slots). Override with `--context` / `--parallel`. Only the
+L40S figure is measured; the rest are extrapolations of that KV rate, and the
+multi-GPU tiers are experimental. For rent-and-kill job runs, add
+`--max-runtime 30m` (provider-side auto-stop) and `podctl destroy <id>` when done;
+prompt cache is in host RAM, so it does not survive the pod.
 
 ## Library
 

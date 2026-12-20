@@ -103,6 +103,9 @@ Tools (args are exact):
   can read them with read_file. Poll with job_status. Nesting is capped
   (two ML generations below you at most).
 - job_status {"job_id": ...} -- status/progress of a job you spawned.
+  Do not poll every turn: between polls, wait with
+  exec {"command": "sleep 30", "timeout_s": 35} so children have time
+  to work and you do not burn your turns.
 
 Environment: /workspace is writable, everything else is read-only, and
 you have NO internet access. Do not try to install packages or reach

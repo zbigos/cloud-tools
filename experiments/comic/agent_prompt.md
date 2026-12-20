@@ -28,7 +28,15 @@ The child prompt for panel 1 says only this, in substance:
   (Karol Wojtyla). Invent an opening scene yourself -- who, where,
   what is happening. Do not wait for instructions beyond this.
 - The drawing rules below.
-- Write exactly one file: panel.svg. Do not spawn subagents.
+- Write exactly one file: panel.svg, in several write_file calls with
+  "append": true. The FIRST call must already contain real shapes,
+  never a placeholder. Example first call:
+
+      {"tool": "write_file", "args": {"path": "panel.svg", "content": "<svg viewBox=\\"0 0 800 600\\">\\n<rect x=\\"0\\" y=\\"0\\" width=\\"800\\" height=\\"400\\" fill=\\"#87CEEB\\"/>\\n<circle cx=\\"650\\" cy=\\"110\\" r=\\"55\\" fill=\\"#FFD54F\\"/>\\n"}}
+
+  Then append more shapes (ground, buildings, figures) in chunks of
+  at most ~1200 characters each, every newline escaped as \n.
+  Do not spawn subagents.
 - Finish with {"final": ...} that describes, precisely, what you
   drew -- the people, clothes, setting, colors -- and the state the
   story is left in, so the next artist can continue from it.

@@ -83,7 +83,11 @@ Tools (args are exact):
   validated before the job is created; poll with job_status. Submit all
   independent parts first, then wait. Relative upload/download paths are
   relative to your workspace: the runtime uploads your workspace and
-  downloads results back into it.
+  downloads results back into it. Have your workload print
+  "PROGRESS <pct>" lines (integer 0-100) to stdout as it advances: the
+  executor parses them, updates the job's progress, and notifies
+  subscribers. Best-effort -- a job without them stays at 0% until it
+  finishes.
 - job_status {"job_id": ...} -- status/progress of a job you spawned.
 
 Environment: /workspace is writable, everything else is read-only, and

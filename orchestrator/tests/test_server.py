@@ -74,17 +74,39 @@ def test_manual_kickoff_assigns_pending_and_scheduler_provisions(client):
     assert app.store.get_pod("glimmer-1.5-1.8Mctx:1").status.value == "terminated"
 
 
-def test_auto_pod_creation_only_when_allowed(client):
-    app, port = client
+def test_auto_pod_creation_only_when_allowed(tmp_path):
+    from orchestrator.discover import ExternalPod
+    app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), backend=DryRunBackend(),
+                          discover=lambda: [ExternalPod(
+                              instance_id="real-720k", name="podctl-glimmer-1.5-720kctx",
+                              status="running", shape="gpu:NVIDIA A40",
+                              model="glimmer-1.5-720kctx", cost_per_hr=0.59,
+                              provider="runpod")])
     job = app.store.create_job(
         MLJobSpec(prompt="p", model="glimmer-1.5-720kctx"), owner_id="user:zbign")
-    _req(port, "POST", "/action/scheduler", {"value": "start"})
+    app.set_scheduler_running(True)
     app.tick()  # auto off: nothing happens
     assert app.store.get_job(job.id).pod_key is None
-    _req(port, "POST", "/action/auto_pod_creation", {"value": "on"})
-    app.tick()
+    app.set_auto_pod_creation(True)
+    app.tick()  # adopts the running external pod; creates nothing
     assert app.store.get_job(job.id).pod_key == "glimmer-1.5-720kctx:1"
     assert app.store.get_job(job.id).status is JobStatus.RUNNING
+    assert app.store.get_pod("glimmer-1.5-720kctx:1").instance_id == "real-720k"
+
+
+def test_ml_job_waits_when_nothing_serves_its_model(tmp_path):
+    # No managed pod, no discovered instance: the job stays queued instead
+    # of getting a fabricated pod record. Instances exist independently.
+    app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), backend=DryRunBackend(),
+                          discover=lambda: [])
+    app.set_scheduler_running(True)
+    app.set_auto_pod_creation(True)
+    job = app.store.create_job(
+        MLJobSpec(prompt="p", model="glimmer-1.5-720kctx"), owner_id="user:zbign")
+    app.tick()
+    assert app.store.get_job(job.id).pod_key is None
+    assert app.store.get_job(job.id).status is JobStatus.QUEUED
+    assert app.store.list_pods() == []
 
 
 def test_no_terminate_pod_survives_job_completion(client):

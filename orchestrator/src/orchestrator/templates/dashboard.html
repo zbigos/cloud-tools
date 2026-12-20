@@ -38,9 +38,10 @@ Current burn: <b>${{burn}}/hr</b></p></header>
     <b>Automatic pod creation</b><br>
     <button type="submit" name="value" value="on" {{auto_on_disabled}}>Allow</button>
     <button type="submit" name="value" value="off" {{auto_off_disabled}}>Disallow</button>
-    <span class="note">When allowed, queued ML jobs get pods automatically (reusing a pod
-    with a free slot first) and queued CPU jobs are dispatched. When disallowed, jobs
-    stay queued; use "Kick off a pod" below for ML jobs.</span>
+    <span class="note">When allowed, queued ML jobs attach to a live pod serving their
+    model (a managed pod with a free slot first, else an already-running external one)
+    and queued CPU jobs are dispatched. When disallowed, jobs stay queued; use
+    "Kick off a pod" below for ML jobs.</span>
   </form>
 </section>
 {{dry_run_note}}

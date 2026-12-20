@@ -153,12 +153,16 @@ class OrchestratorApp:
             if pod is None:
                 if not self.auto_pod_creation():
                     continue
+                # Reuse beats provisioning: attach to a managed pod with a
+                # free slot, else adopt an already-running external one.
+                # Instances exist independently of the orchestrator, so if
+                # nothing serves this model the job simply waits queued --
+                # we never invent a pod record for an instance that does
+                # not exist. ML jobs have no spend of their own; spend is a
+                # property of the instance.
                 pod = self.store.find_pod_for(job.spec.model)  # type: ignore[attr-defined]
-                if pod is None and job.spec.model in MODELS:  # type: ignore[attr-defined]
-                    info = MODELS[job.spec.model]  # type: ignore[attr-defined]
-                    pod = self.store.create_pod(
-                        PodSpec(model=info.model, shape=info.shape, max_jobs=info.max_jobs),
-                        owner_id=self.owner_id)
+                if pod is None:
+                    pod = self._adopt_external_pod(job)
                 if pod is not None:
                     self.store.assign_pod(job.id, pod.pod_key)
             # Assigned jobs advance queued -> provisioning -> running once the pod is up.
@@ -166,6 +170,38 @@ class OrchestratorApp:
                 self._transition(job.id, JobStatus.PROVISIONING)
                 if pod.status is PodStatus.RUNNING:
                     self._transition(job.id, JobStatus.RUNNING)
+
+    def _adopt_external_pod(self, job: Job) -> Pod | None:
+        """Reuse an already-running external pod serving ``job.spec.model``.
+
+        If podctl already has a live instance serving this preset (e.g. the
+        pod this session runs on), adopt it as a ``NO_TERMINATE`` pod record
+        instead of inventing a new pod. The instance is real and already
+        paid for; creating a second pod record for it would be a lie. The
+        agent runtime reaches the model through its chat endpoint, not
+        through this record -- this is bookkeeping, made truthful.
+        """
+        if job.spec.model not in MODELS:
+            return None
+        info = MODELS[job.spec.model]
+        adopted = {p.instance_id for p in self.store.list_pods() if p.instance_id}
+        for ext in self.external_pods():
+            if ext.status != "running" or ext.model != job.spec.model \
+                    or ext.instance_id in adopted:
+                continue
+            pod = self.store.create_pod(
+                PodSpec(model=info.model, shape=ext.shape or info.shape,
+                        lifetime=LifetimeMode.NO_TERMINATE, max_jobs=info.max_jobs),
+                owner_id=self.owner_id)
+            self.store.attach_pod_instance(pod.pod_key, ext.instance_id,
+                                           provider=ext.provider or "runpod")
+            self.store.update_pod_status(pod.pod_key, PodStatus.RUNNING)
+            self.router.emit(Event.POD_PROVISIONED,
+                             f"pod {pod.pod_key} adopted existing instance {ext.instance_id} ({ext.model})",
+                             payload={"pod_key": pod.pod_key, "instance_id": ext.instance_id,
+                                      "adopted": True})
+            return pod
+        return None
 
     def _provision_pods(self) -> None:
         for pod in self.store.list_pods(status=PodStatus.PROVISIONING):

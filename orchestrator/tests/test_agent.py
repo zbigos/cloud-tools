@@ -166,8 +166,12 @@ def test_agent_resumes_from_existing_context(tmp_path):
 
 
 def test_scheduler_runs_ml_job_with_agent_runtime(tmp_path):
+    from orchestrator.discover import ExternalPod
     app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), backend=DryRunBackend(),
-                          discover=lambda: [])
+                          discover=lambda: [ExternalPod(
+                              instance_id="real-1", name="podctl-glimmer-1.5",
+                              status="running", shape="gpu:NVIDIA A40",
+                              model="glimmer-1.5", cost_per_hr=0.59, provider="runpod")])
     app.agent_runtime = AgentRuntime(
         app.store, app.router,
         backend=ScriptedBackend([json.dumps({"final": "agent did it"})]),
@@ -247,9 +251,39 @@ def test_http_backend_retries_5xx(monkeypatch):
     assert len(attempts) == 2
 
 
-def test_scheduler_without_runtime_leaves_ml_jobs_running(tmp_path):
+def test_ml_job_adopts_running_external_pod_instead_of_creating(tmp_path):
+    from orchestrator.discover import ExternalPod
+    from orchestrator.pods import PodStatus
+    from orchestrator.schema import LifetimeMode
+
     app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), backend=DryRunBackend(),
-                          discover=lambda: [])
+                          discover=lambda: [ExternalPod(
+                              instance_id="real-pod-1", name="podctl-glimmer-1.5-720kctx",
+                              status="running", shape="gpu:NVIDIA A40",
+                              model="glimmer-1.5-720kctx", cost_per_hr=0.59,
+                              provider="runpod")])
+    app.set_scheduler_running(True)
+    app.set_auto_pod_creation(True)
+    app.store.create_job(MLJobSpec(prompt="answer", model="glimmer-1.5-720kctx"),
+                         owner_id="operator")
+    app.tick()
+    pods = app.store.list_pods()
+    assert len(pods) == 1
+    assert pods[0].instance_id == "real-pod-1"
+    assert pods[0].status is PodStatus.RUNNING
+    assert pods[0].lifetime is LifetimeMode.NO_TERMINATE
+    job = app.store.list_jobs()[0]
+    assert job.pod_key == pods[0].pod_key
+    assert job.status is JobStatus.RUNNING
+
+
+def test_scheduler_without_runtime_leaves_ml_jobs_running(tmp_path):
+    from orchestrator.discover import ExternalPod
+    app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), backend=DryRunBackend(),
+                          discover=lambda: [ExternalPod(
+                              instance_id="real-1", name="podctl-glimmer-1.5",
+                              status="running", shape="gpu:NVIDIA A40",
+                              model="glimmer-1.5", cost_per_hr=0.59, provider="runpod")])
     app.set_scheduler_running(True)
     app.set_auto_pod_creation(True)
     app.store.create_job(MLJobSpec(prompt="answer", model="glimmer-1.5"), owner_id="operator")

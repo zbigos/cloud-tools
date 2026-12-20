@@ -98,6 +98,34 @@ store.append_message(agent.id, ChatMessage(role="assistant", content="Spawning a
 print(store.get_ml_context(agent.id).version)  # 2
 ```
 
+## Daemon
+
+`orchestrator` (or `python -m orchestrator`) runs a stdlib-only daemon:
+a scheduler thread plus a server-rendered HTML interface on
+`http://127.0.0.1:8080` (flags: `--db`, `--host`, `--port`, `--tick`,
+`--owner`, `--podctl`, `--no-discovery`). No JavaScript, no framework.
+
+- **Pods (external)** — pods already running via podctl, discovered
+  read-only (`podctl --json ls` + serve state), with provider-reported rates.
+- **Pods** — orchestrator-managed pods: model, shape, status, lifetime, live/total jobs, instance,
+  age, $/hr and cost-so-far (from `catalog.py`'s shape rates, scaled by
+  the `:N` GPU count; unknown shapes show no cost), plus a Terminate button.
+- **Pending / Active / Recently finished** — queued, in-flight (with
+  progress), and terminal jobs, with Cancel buttons.
+- **Controls** — Start/Stop the scheduler and Allow/Disallow automatic
+  pod creation (both persisted in `meta`). With auto-creation allowed,
+  queued ML jobs get pods automatically, reusing a pod with a free slot
+  first; with it disallowed, queue specs first (e.g. from the chat agent
+  on a long-lived `NO_TERMINATE` pod) and then **Kick off a pod** by hand
+  (model, shape, lifetime, capacity) to assign all pending jobs for that
+  model to it.
+- **Queue a new ML/CPU job** forms; `GET /api/state` returns the same view
+  as JSON.
+
+Provisioning goes through a `PodBackend`; the default `DryRunBackend`
+hands out synthetic `dryrun-…` instance ids and creates nothing real. A
+RunPod backend (provisioning via podctl) is the next step, with the runner.
+
 ## Tests
 
 ```bash

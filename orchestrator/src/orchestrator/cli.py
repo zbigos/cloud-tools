@@ -1,0 +1,52 @@
+"""``orchestrator`` command: run the daemon (scheduler + web UI).
+
+Usage::
+
+    orchestrator [--db PATH] [--host 127.0.0.1] [--port 8080] [--tick 5]
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+from .discover import discover_pods
+from .server import OrchestratorApp, make_server
+from .store import JobStore, default_db_path
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="orchestrator", description=__doc__)
+    parser.add_argument("--db", default=None, help="SQLite path (default: $ORCHESTRATOR_DB or "
+                        "$XDG_DATA_HOME/orchestrator/jobs.db)")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--tick", type=float, default=5.0, help="scheduler tick, seconds")
+    parser.add_argument("--owner", default="operator", help="owner_id for jobs/pods created via the UI")
+    parser.add_argument("--podctl", default="podctl", help="podctl binary for external-pod discovery")
+    parser.add_argument("--no-discovery", action="store_true", help="Do not shell out to podctl for discovery")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    store = JobStore(args.db) if args.db else JobStore()
+    discover = (lambda: []) if args.no_discovery else (
+        lambda: discover_pods(podctl_bin=args.podctl))
+    app = OrchestratorApp(store, owner_id=args.owner, tick_seconds=args.tick, discover=discover)
+    server = make_server(app, args.host, args.port)
+    print(f"orchestrator on http://{args.host}:{server.server_address[1]} "
+          f"(db: {store.path}, scheduler {'running' if app.scheduler_running() else 'stopped'})",
+          flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server._stop.set()  # type: ignore[attr-defined]
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

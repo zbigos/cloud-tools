@@ -1,0 +1,455 @@
+"""The orchestrator daemon: a scheduler tick plus a plain-HTML control UI.
+
+Stdlib only (``http.server``). The daemon *sits and chills*: it reads the
+:class:`JobStore`, and on each tick (when the scheduler is started) assigns
+queued ML jobs to pods, provisions pods through a :class:`PodBackend`, and
+retires pods whose lifetime has run out. The default backend is dry-run —
+it hands out synthetic instance ids and creates nothing real; a RunPod
+backend arrives with the runner. The web UI is server-rendered HTML with
+plain POST forms: no JavaScript, no framework.
+
+Control surface, all via forms on ``/``:
+
+- start/stop the scheduler (persisted in the ``meta`` table),
+- allow/disallow *automatic* pod creation for queued ML jobs,
+- kick off a pod by hand (model, shape, lifetime, capacity) and assign
+  every pending job for that model to it,
+- terminate a pod, cancel a job, queue a new ML or CPU job.
+
+``GET /api/state`` returns the same view as JSON.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import threading
+import time
+from typing import Callable
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Protocol
+from urllib.parse import parse_qs, urlparse
+
+from .catalog import MODELS, shape_rate_per_hr
+from .cpu import CPUJobSpec
+from .discover import ExternalPod, discover_pods
+from .templates import render
+from .ml import MLJobSpec
+from .pods import Pod, PodSpec, PodStatus
+from .schema import Job, JobKind, JobStatus, LifetimeMode
+from .store import JobError, JobStore
+
+SCHEDULER_KEY = "scheduler_running"
+AUTO_POD_KEY = "auto_pod_creation"
+ACTIVE_STATUSES = (JobStatus.PROVISIONING, JobStatus.SETUP, JobStatus.RUNNING,
+                   JobStatus.COLLECTING, JobStatus.DESTROYING)
+
+
+# ---------------------------------------------------------------- backend --
+
+class PodBackend(Protocol):
+    def provision(self, pod: Pod) -> str:
+        """Create the pod's instance and return its instance id."""
+        ...
+
+    def destroy(self, pod: Pod) -> None:
+        ...
+
+
+class DryRunBackend:
+    """Creates nothing. Pods get synthetic ids so the state machine runs."""
+
+    def provision(self, pod: Pod) -> str:
+        return f"dryrun-{pod.pod_key}"
+
+    def destroy(self, pod: Pod) -> None:
+        pass
+
+
+# ------------------------------------------------------------------- app ---
+
+class OrchestratorApp:
+    def __init__(self, store: JobStore, *, backend: PodBackend | None = None,
+                 owner_id: str = "operator", tick_seconds: float = 5.0,
+                 discover: Callable[[], list[ExternalPod]] | None = None,
+                 discovery_ttl: float = 30.0) -> None:
+        self.store = store
+        self.backend: PodBackend = backend if backend is not None else DryRunBackend()
+        self.owner_id = owner_id
+        self.tick_seconds = tick_seconds
+        self._discover = discover if discover is not None else discover_pods
+        self._discovery_ttl = discovery_ttl
+        self._external_cache: tuple[float, list[ExternalPod]] = (0.0, [])
+        self._lock = threading.Lock()
+
+    # -- control flags (persisted in meta) -----------------------------------
+    def scheduler_running(self) -> bool:
+        return self.store.get_setting(SCHEDULER_KEY, "0") == "1"
+
+    def set_scheduler_running(self, running: bool) -> None:
+        self.store.set_setting(SCHEDULER_KEY, "1" if running else "0")
+
+    def auto_pod_creation(self) -> bool:
+        return self.store.get_setting(AUTO_POD_KEY, "0") == "1"
+
+    def set_auto_pod_creation(self, enabled: bool) -> None:
+        self.store.set_setting(AUTO_POD_KEY, "1" if enabled else "0")
+
+    # -- tick ------------------------------------------------------------------
+    def tick(self) -> None:
+        """One scheduler pass. No-op while the scheduler is stopped."""
+        with self._lock:
+            if not self.scheduler_running():
+                return
+            self._provision_pods()
+            self._assign_queued_ml_jobs()
+            self._provision_pods()  # catch pods created by assignment in the same tick
+            self._assign_queued_ml_jobs()  # and advance their jobs to running
+            self._retire_pods()
+
+    def _assign_queued_ml_jobs(self) -> None:
+        # Queued jobs may need a pod; provisioning jobs just need their pod to be up.
+        jobs = (self.store.list_jobs(kind=JobKind.ML, status=JobStatus.QUEUED)
+                + self.store.list_jobs(kind=JobKind.ML, status=JobStatus.PROVISIONING))
+        for job in jobs:
+            pod = self.store.get_pod(job.pod_key) if job.pod_key else None
+            if pod is None:
+                if not self.auto_pod_creation():
+                    continue
+                pod = self.store.find_pod_for(job.spec.model)  # type: ignore[attr-defined]
+                if pod is None and job.spec.model in MODELS:  # type: ignore[attr-defined]
+                    info = MODELS[job.spec.model]  # type: ignore[attr-defined]
+                    pod = self.store.create_pod(
+                        PodSpec(model=info.model, shape=info.shape, max_jobs=info.max_jobs),
+                        owner_id=self.owner_id)
+                if pod is not None:
+                    self.store.assign_pod(job.id, pod.pod_key)
+            # Assigned jobs advance queued -> provisioning -> running once the pod is up.
+            if pod is not None:
+                self.store.update_status(job.id, JobStatus.PROVISIONING)
+                if pod.status is PodStatus.RUNNING:
+                    self.store.update_status(job.id, JobStatus.RUNNING)
+
+    def _provision_pods(self) -> None:
+        for pod in self.store.list_pods(status=PodStatus.PROVISIONING):
+            instance_id = self.backend.provision(pod)
+            self.store.attach_pod_instance(pod.pod_key, instance_id, provider="dryrun")
+            self.store.update_pod_status(pod.pod_key, PodStatus.RUNNING)
+
+    def _retire_pods(self) -> None:
+        now = datetime.now(timezone.utc)
+        for pod in self.store.list_pods(status=PodStatus.RUNNING):
+            age_s = (now - pod.created_at).total_seconds()
+            if pod.lifetime is LifetimeMode.TERMINATE_TIME_BOUND and pod.lifetime_bound_s \
+                    and age_s >= pod.lifetime_bound_s:
+                self.terminate_pod(pod.pod_key)
+            elif pod.lifetime is LifetimeMode.TERMINATE_WHEN_DONE:
+                jobs = self.store.jobs_by_pod(pod.pod_key)
+                if jobs and all(j.is_terminal for j in jobs):
+                    self.terminate_pod(pod.pod_key)
+
+    # -- operator actions --------------------------------------------------------
+    def terminate_pod(self, pod_key: str) -> Pod:
+        pod = self.store.get_pod(pod_key)
+        if pod.status is PodStatus.TERMINATED:
+            return pod
+        try:
+            self.backend.destroy(pod)
+        except Exception:
+            pass  # state must move even if the backend is grumpy
+        if pod.status is PodStatus.RUNNING:
+            self.store.update_pod_status(pod_key, PodStatus.TERMINATING)
+        self.store.update_pod_status(pod_key, PodStatus.TERMINATED)
+        for job in self.store.jobs_by_pod(pod_key):
+            if not job.is_terminal:
+                if job.status is JobStatus.QUEUED:
+                    self.store.update_status(job.id, JobStatus.CANCELLED, error="pod terminated")
+                else:
+                    self.store.update_status(job.id, JobStatus.FAILED, error="pod terminated")
+        return self.store.get_pod(pod_key)
+
+    def kick_off_pod(self, *, model: str, shape: str, lifetime: LifetimeMode = LifetimeMode.TERMINATE_WHEN_DONE,
+                     lifetime_bound_s: int | None = None, max_jobs: int = 4) -> Pod:
+        """Create a pod by hand and assign pending jobs for ``model`` to it."""
+        pod = self.store.create_pod(
+            PodSpec(model=model, shape=shape, lifetime=lifetime,
+                    lifetime_bound_s=lifetime_bound_s, max_jobs=max_jobs),
+            owner_id=self.owner_id)
+        assigned = 0
+        for job in self.store.list_jobs(kind=JobKind.ML, status=JobStatus.QUEUED):
+            if assigned >= max_jobs:
+                break
+            if job.spec.model == model and job.pod_key is None:  # type: ignore[attr-defined]
+                self.store.assign_pod(job.id, pod.pod_key)
+                assigned += 1
+        return pod
+
+    def create_ml_job(self, *, prompt: str, model: str, system_prompt: str | None = None,
+                      max_turns: int | None = None) -> Job:
+        return self.store.create_job(
+            MLJobSpec(prompt=prompt, model=model, system_prompt=system_prompt or None,
+                      max_turns=max_turns),
+            owner_id=self.owner_id)
+
+    def create_cpu_job(self, *, shape: str, image: str, command: str) -> Job:
+        return self.store.create_job(
+            CPUJobSpec(shape=shape, image=image, command=command), owner_id=self.owner_id)
+
+    def external_pods(self) -> list[ExternalPod]:
+        """Pods already running via podctl, cached for ``discovery_ttl``."""
+        now = time.monotonic()
+        if now - self._external_cache[0] >= self._discovery_ttl:
+            try:
+                self._external_cache = (now, self._discover())
+            except Exception:
+                self._external_cache = (now, [])
+        return self._external_cache[1]
+
+    # -- view --------------------------------------------------------------------
+    def state(self) -> dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        pods = []
+        for pod in self.store.list_pods():
+            rate = shape_rate_per_hr(pod.shape)
+            pods.append({**pod.to_dict(), "jobs_live": len(
+                [j for j in self.store.jobs_by_pod(pod.pod_key) if not j.is_terminal]),
+                "jobs_total": len(self.store.jobs_by_pod(pod.pod_key)),
+                "rate_per_hr": rate, "cost": _pod_cost(pod, rate, now)})
+        jobs = [j.to_dict() for j in self.store.list_jobs()]
+        return {
+            "scheduler_running": self.scheduler_running(),
+            "auto_pod_creation": self.auto_pod_creation(),
+            "dry_run": isinstance(self.backend, DryRunBackend),
+            "pods": pods,
+            # Orchestrator-managed pods also appear in podctl's list once
+            # provisioned: show them once, as managed. Only the rest are
+            # external (unmanaged).
+            "external_pods": [p.to_dict() for p in self.external_pods()
+                              if p.instance_id not in {q["instance_id"] for q in pods if q.get("instance_id")}],
+            "pending": [j for j in jobs if j["status"] == JobStatus.QUEUED.value],
+            "active": [j for j in jobs if j["status"] in {s.value for s in ACTIVE_STATUSES}],
+            "finished": [j for j in jobs if j["status"] in {"succeeded", "failed", "cancelled"}][-20:],
+            "burn_per_hr": sum(p["rate_per_hr"] or 0 for p in pods
+                               if p["status"] in ("provisioning", "running")),
+        }
+
+
+def _pod_cost(pod: Pod, rate: float | None, now: datetime) -> float | None:
+    if rate is None:
+        return None
+    end = pod.terminated_at or now
+    return round(rate * max(0.0, (end - pod.created_at).total_seconds()) / 3600, 4)
+
+
+def _external_cost(created_at: Any, rate: float | None, now: datetime) -> float | None:
+    if rate is None or not created_at:
+        return None
+    try:
+        start = datetime.fromisoformat(created_at)
+    except (TypeError, ValueError):
+        return None
+    return round(rate * max(0.0, (now - start).total_seconds()) / 3600, 4)
+
+
+# ------------------------------------------------------------- rendering ----
+# All markup lives in templates/*.html; this section only formats values
+# and composes rows. See templates.py for the {{ placeholder }} engine.
+
+def _esc(value: Any) -> str:
+    return html.escape("" if value is None else str(value))
+
+
+def _bar(pct: Any) -> str:
+    """Old-school ASCII progress bar: ten cells, no colour."""
+    try:
+        filled = max(0, min(10, round(float(pct) / 10)))
+    except (TypeError, ValueError):
+        filled = 0
+    return "[" + "█" * filled + "░" * (10 - filled) + "]"
+
+
+def _fmt_dt(dt: Any) -> str:
+    return _esc(dt) if dt else "—"
+
+
+def _age(dt: Any) -> str:
+    if not dt:
+        return "—"
+    if isinstance(dt, str):
+        try:
+            dt = datetime.fromisoformat(dt)
+        except ValueError:
+            return _esc(dt)
+    try:
+        seconds = (datetime.now(timezone.utc) - dt).total_seconds()
+    except TypeError:
+        return _esc(dt)
+    if seconds < 60:
+        return f"{int(seconds)}s"
+    if seconds < 3600:
+        return f"{int(seconds // 60)}m {int(seconds % 60)}s"
+    return f"{int(seconds // 3600)}h {int((seconds % 3600) // 60)}m"
+
+
+def _rate(rate: float | None) -> str:
+    return f"${rate:g}/hr" if rate else "unknown"
+
+
+def _money(cost: float | None) -> str:
+    return f"${cost:.4f}" if cost is not None else "—"
+
+
+def _empty(cols: int, message: str) -> str:
+    return render("empty_row.html", {"cols": cols, "message": _esc(message)})
+
+
+def _job_row(job: dict, *, with_cancel: bool) -> str:
+    spec = job.get("spec", {})
+    return render("job_row.html", {
+        "name": _esc(job.get("name")), "kind": _esc(job["kind"]),
+        "detail": _esc(spec.get("model") or spec.get("shape") or ""),
+        "status": _esc(job["status"]),
+        "target": _esc(job.get("pod_key") or job.get("instance_id") or "—"),
+        "bar": _bar(job.get("progress_pct", 0)),
+        "progress_pct": _esc(job.get("progress_pct", 0)),
+        "age": _age(job.get("created_at")),
+        "cancel_form": render("cancel_form.html", {"job_id": _esc(job["id"])}) if with_cancel else "",
+    })
+
+
+def render_dashboard(app: OrchestratorApp) -> str:
+    state = app.state()
+    # One table: orchestrator-managed pods first, then external ones
+    # (deduped by instance id in state()), marked (unmanaged).
+    now = datetime.now(timezone.utc)
+    rows = []
+    for p in state["pods"]:
+        rows.append(render("pod_row.html", {
+            "pod_key": _esc(p["pod_key"]), "model": _esc(p["model"]),
+            "shape": _esc(p["shape"]), "status": _esc(p["status"]),
+            "lifetime": _esc(p["lifetime"]), "jobs": f"{p['jobs_live']}/{p['jobs_total']}",
+            "instance_id": _esc(p.get("instance_id") or "—"), "age": _age(p.get("created_at")),
+            "rate": _rate(p["rate_per_hr"]), "cost": _money(p["cost"]),
+            "action": "" if p["status"] == "terminated" else render(
+                "terminate_form.html", {"pod_key": _esc(p["pod_key"])}),
+        }))
+    for p in state["external_pods"]:
+        rows.append(render("external_pod_row.html", {
+            "instance_id": _esc(p["instance_id"]), "model": _esc(p.get("model") or "—"),
+            "shape": _esc(p["shape"]), "status": _esc(p["status"]),
+            "age": _age(p.get("created_at")), "rate": _rate(p.get("cost_per_hr")),
+            "cost": _money(_external_cost(p.get("created_at"), p.get("cost_per_hr"), now)),
+        }))
+    pending = "".join(_job_row(j, with_cancel=True) for j in state["pending"]) or _empty(8, "Nothing pending.")
+    active = "".join(_job_row(j, with_cancel=True) for j in state["active"]) or _empty(8, "Nothing active.")
+    finished = "".join(render("finished_row.html", {
+        "name": _esc(j.get("name")), "kind": _esc(j["kind"]), "status": _esc(j["status"]),
+        "finished_at": _fmt_dt(j.get("finished_at")), "error": _esc(j.get("error") or ""),
+    }) for j in state["finished"]) or _empty(5, "Nothing finished yet.")
+
+    model_opts = "".join(render("option.html", {"value": _esc(m), "label": _esc(m)}) for m in MODELS)
+    seen_shapes: list[str] = []
+    for info in MODELS.values():
+        if info.shape not in seen_shapes:
+            seen_shapes.append(info.shape)
+    shape_opts = "".join(render("option.html", {"value": _esc(s), "label": _esc(s)}) for s in seen_shapes)
+    sched, auto = state["scheduler_running"], state["auto_pod_creation"]
+    return render("dashboard.html", {
+        "scheduler_state": "RUNNING" if sched else "STOPPED",
+        "auto_state": "ALLOWED" if auto else "DISALLOWED",
+        "burn": f"{state['burn_per_hr']:g}",
+        "sched_start_disabled": "disabled" if sched else "",
+        "sched_stop_disabled": "" if sched else "disabled",
+        "auto_on_disabled": "disabled" if auto else "",
+        "auto_off_disabled": "" if auto else "disabled",
+        "dry_run_note": render("note.html", {
+            "message": "Dry-run backend: pods receive synthetic instance ids; "
+                       "no real instances are created."}) if state["dry_run"] else "",
+        "pod_rows": "".join(rows) or _empty(11, "No pods."),
+        "pending_rows": pending, "active_rows": active, "finished_rows": finished,
+        "model_opts": model_opts, "shape_opts": shape_opts,
+    })
+
+
+def _error_page(message: str) -> bytes:
+    return render("error.html", {"message": _esc(message)}).encode()
+
+
+# ------------------------------------------------------------------ HTTP ---
+
+def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "Orchestrator/0.1"
+
+        def log_message(self, *args: Any) -> None:  # keep the console quiet
+            pass
+
+        def _send(self, body: bytes, content_type: str, status: int = 200) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            if urlparse(self.path).path == "/api/state":
+                self._send(json.dumps(app.state(), indent=2).encode(), "application/json")
+            elif urlparse(self.path).path == "/":
+                self._send(render_dashboard(app).encode(), "text/html; charset=utf-8")
+            else:
+                self._send(b"not found", "text/plain", 404)
+
+        def do_POST(self) -> None:
+            action = urlparse(self.path).path.removeprefix("/action/")
+            length = int(self.headers.get("Content-Length") or 0)
+            form = {k: v[0] for k, v in parse_qs(self.rfile.read(length).decode()).items()}
+            try:
+                self._dispatch(action, form)
+            except (ValueError, JobError) as exc:
+                self._send(_error_page(str(exc)), "text/html; charset=utf-8", 400)
+                return
+            self.send_response(303)
+            self.send_header("Location", "/")
+            self.end_headers()
+
+        def _dispatch(self, action: str, form: dict[str, str]) -> None:
+            if action == "scheduler":
+                app.set_scheduler_running(form["value"] == "start")
+            elif action == "auto_pod_creation":
+                app.set_auto_pod_creation(form["value"] == "on")
+            elif action == "kickoff-pod":
+                app.kick_off_pod(
+                    model=form["model"], shape=form["shape"],
+                    lifetime=LifetimeMode(form["lifetime"]),
+                    lifetime_bound_s=int(form["lifetime_bound_s"]) if form.get("lifetime_bound_s") else None,
+                    max_jobs=int(form.get("max_jobs") or 4))
+            elif action == "terminate-pod":
+                app.terminate_pod(form["pod_key"])
+            elif action == "cancel-job":
+                app.store.update_status(form["job_id"], JobStatus.CANCELLED)
+            elif action == "new-ml-job":
+                app.create_ml_job(
+                    prompt=form["prompt"], model=form["model"],
+                    system_prompt=form.get("system_prompt") or None,
+                    max_turns=int(form["max_turns"]) if form.get("max_turns") else None)
+            elif action == "new-cpu-job":
+                app.create_cpu_job(shape=form["shape"], image=form["image"], command=form["command"])
+            else:
+                raise ValueError(f"unknown action {action!r}")
+
+    return Handler
+
+
+def make_server(app: OrchestratorApp, host: str = "127.0.0.1", port: int = 8080) -> ThreadingHTTPServer:
+    server = ThreadingHTTPServer((host, port), make_handler(app))
+    server.app = app  # type: ignore[attr-defined]
+    server._stop = threading.Event()  # type: ignore[attr-defined]
+
+    def _scheduler_loop() -> None:
+        while not server._stop.wait(app.tick_seconds):  # type: ignore[attr-defined]
+            app.tick()
+
+    server._scheduler_thread = threading.Thread(target=_scheduler_loop, daemon=True)  # type: ignore[attr-defined]
+    server._scheduler_thread.start()  # type: ignore[attr-defined]
+    return server

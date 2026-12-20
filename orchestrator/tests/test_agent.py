@@ -345,6 +345,117 @@ def test_ml_job_adopts_running_external_pod_instead_of_creating(tmp_path):
     assert job.status is JobStatus.RUNNING
 
 
+def test_spawn_ml_job_creates_child_with_parent_linkage(tmp_path):
+    replies = [
+        json.dumps({"tool": "spawn_ml_job",
+                    "args": {"name": "panel-1",
+                             "spec": {"prompt": "draw panel 1", "model": "glimmer-1.5",
+                                      "max_turns": 5}}}),
+        json.dumps({"final": "delegated"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    job = _ml_job(store)
+    done = runtime.run(job.id)
+
+    assert done.status is JobStatus.SUCCEEDED
+    children = store.children(job.id)
+    assert len(children) == 1
+    child = children[0]
+    assert child.kind is JobKind.ML
+    assert child.parent_job_id == job.id
+    assert child.name == "panel-1"
+    assert child.spec.prompt == "draw panel 1"
+    assert child.spec.max_turns == 5
+
+
+def test_spawn_ml_job_rejects_invalid_spec(tmp_path):
+    replies = [
+        json.dumps({"tool": "spawn_ml_job",
+                    "args": {"spec": {"prompt": "no model here"}}}),
+        json.dumps({"final": "handled"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    job = _ml_job(store)
+    runtime.run(job.id)
+
+    assert store.children(job.id) == []
+    tool_msgs = [m.content for m in store.get_ml_context(job.id).messages
+                 if m.role == "tool" and m.name == "spawn_ml_job"]
+    assert "invalid MLJobSpec" in tool_msgs[0]
+
+
+def test_spawn_ml_job_depth_cap(tmp_path):
+    # root (0) -> child (1) -> grandchild (2): the grandchild may not spawn.
+    store = JobStore(tmp_path / "jobs.db")
+    root = store.create_job(MLJobSpec(prompt="root", model="glimmer-1.5"),
+                            owner_id="operator")
+    child = store.create_job(MLJobSpec(prompt="child", model="glimmer-1.5"),
+                             owner_id="operator", parent_job_id=root.id)
+    grandchild = store.create_job(MLJobSpec(prompt="grandchild", model="glimmer-1.5"),
+                                  owner_id="operator", parent_job_id=child.id)
+    backend = ScriptedBackend([
+        json.dumps({"tool": "spawn_ml_job",
+                    "args": {"spec": {"prompt": "too deep", "model": "glimmer-1.5"}}}),
+        json.dumps({"final": "stopped"}),
+    ])
+    runtime = AgentRuntime(
+        store, Router(store), backend=backend,
+        transition=lambda jid, st, **kw: store.update_status(jid, st, **kw),
+        notify_progress=lambda jid, pct: store.set_progress(jid, pct),
+        sandbox_factory=FakeSandbox, agents_root=tmp_path / "agents")
+    runtime.run(grandchild.id)
+
+    assert store.children(grandchild.id) == []
+    tool_msgs = [m.content for m in store.get_ml_context(grandchild.id).messages
+                 if m.role == "tool" and m.name == "spawn_ml_job"]
+    assert "depth cap" in tool_msgs[0]
+
+
+def test_spawn_ml_job_gated_by_allowed_tools(tmp_path):
+    replies = [
+        json.dumps({"tool": "spawn_ml_job",
+                    "args": {"spec": {"prompt": "x", "model": "glimmer-1.5"}}}),
+        json.dumps({"final": "ok"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    job = _ml_job(store, allowed_tools=("exec", "write_file"))
+    runtime.run(job.id)
+
+    assert store.children(job.id) == []
+    tool_msgs = [m.content for m in store.get_ml_context(job.id).messages
+                 if m.role == "tool" and m.name == "spawn_ml_job"]
+    assert "not allowed" in tool_msgs[0]
+
+
+def test_child_outputs_collected_into_parent_workspace(tmp_path):
+    store = JobStore(tmp_path / "jobs.db")
+    parent = store.create_job(MLJobSpec(prompt="edit", model="glimmer-1.5"),
+                              owner_id="operator")
+    child = store.create_job(MLJobSpec(prompt="draw panel 1", model="glimmer-1.5"),
+                             owner_id="operator", parent_job_id=parent.id)
+    backend = ScriptedBackend([
+        json.dumps({"tool": "write_file",
+                    "args": {"path": "panel.svg",
+                             "content": "<svg viewBox=\"0 0 800 600\"></svg>\n"}}),
+        json.dumps({"final": "panel drawn"}),
+    ])
+    runtime = AgentRuntime(
+        store, Router(store), backend=backend,
+        transition=lambda jid, st, **kw: store.update_status(jid, st, **kw),
+        notify_progress=lambda jid, pct: store.set_progress(jid, pct),
+        sandbox_factory=FakeSandbox, agents_root=tmp_path / "agents")
+    runtime.run(child.id)
+
+    collected = tmp_path / "agents" / parent.id / "workspace" / "children" / child.id / "panel.svg"
+    assert collected.read_text() == '<svg viewBox="0 0 800 600"></svg>\n'
+
+
+def test_default_prompt_documents_spawn_ml_job():
+    from orchestrator.agent import DEFAULT_SYSTEM_PROMPT
+    assert "spawn_ml_job" in DEFAULT_SYSTEM_PROMPT
+    assert "children/<job_id>" in DEFAULT_SYSTEM_PROMPT
+
+
 def test_scheduler_without_runtime_leaves_ml_jobs_running(tmp_path):
     from orchestrator.discover import ExternalPod
     app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), backend=DryRunBackend(),

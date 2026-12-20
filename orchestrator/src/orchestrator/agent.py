@@ -18,6 +18,9 @@ through tools, not sockets:
 - ``spawn_cpu_job`` -- a validated :class:`~orchestrator.cpu.CPUJobSpec`
   JSON, created as a child job of the ML job (the scheduler dispatches it
   through the normal CPU path);
+- ``spawn_ml_job`` -- a validated :class:`~orchestrator.ml.MLJobSpec`
+  JSON, created as a child ML job (the scheduler dispatches it like any
+  other ML job, on a pod serving its ``model``);
 - ``job_status`` -- poll one of this job's children.
 
 Every turn is persisted to the job's versioned ML context, so a crashed or
@@ -31,6 +34,7 @@ demos.
 from __future__ import annotations
 
 import json
+import shutil
 import time
 import urllib.error
 from dataclasses import replace
@@ -42,7 +46,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .cpu import CPUJobSpec
-from .ml import ChatMessage
+from .ml import MLJobSpec, ChatMessage
 from .notifications import Event, Router
 from .sandbox import BwrapSandbox, ExecResult, Sandbox, sandbox_available
 from .schema import Job, JobKind, JobStatus
@@ -88,6 +92,16 @@ Tools (args are exact):
   executor parses them, updates the job's progress, and notifies
   subscribers. Best-effort -- a job without them stays at 0% until it
   finishes.
+- spawn_ml_job {"spec": {...MLJobSpec...}, "name": "..."} -- delegate a
+  sub-task to another agent. The spec needs at least {"prompt": ...,
+  "model": ...} (the serving preset, e.g. "glimmer-1.5-720kctx"); set
+  "max_turns" to bound the child. The child gets its OWN isolated
+  workspace and this same tool set, so put everything it needs -- the
+  goal, the context so far, the exact output file to write -- in its
+  prompt; it cannot see your files. When the child finishes successfully,
+  its workspace files are copied into your "children/<job_id>/" and you
+  can read them with read_file. Poll with job_status. Nesting is capped
+  (two ML generations below you at most).
 - job_status {"job_id": ...} -- status/progress of a job you spawned.
 
 Environment: /workspace is writable, everything else is read-only, and
@@ -97,9 +111,13 @@ the network.
 Finish only with {"final": ...} once the work is verified, not merely attempted."""
 
 TOOL_NAMES = ("write_file", "read_file", "exec", "report_status",
-              "send_message", "spawn_cpu_job", "job_status")
+              "send_message", "spawn_cpu_job", "spawn_ml_job", "job_status")
 # MLJobSpec.allowed_tools may use the older short name for spawning.
-TOOL_ALIASES = {"cpu_job": "spawn_cpu_job"}
+TOOL_ALIASES = {"cpu_job": "spawn_cpu_job", "ml_job": "spawn_ml_job"}
+
+# How many ML generations below a root job may spawn further ML jobs:
+# root -> child -> grandchild is allowed; the grandchild may not spawn.
+MAX_ML_SPAWN_DEPTH = 2
 
 
 # ---------------------------------------------------------------- backends --
@@ -349,8 +367,44 @@ class AgentRuntime:
         ctx = self.store.get_ml_context(job.id)
         ctx.summary = summary
         self.store.set_ml_context(job.id, ctx)
+        self._collect_child_outputs(job)
         if not job.is_terminal:
             self._transition(job.id, JobStatus.SUCCEEDED)
+
+    def _collect_child_outputs(self, job: Job) -> None:
+        """Copy a finished child's workspace into its parent's workspace.
+
+        Children run in isolated workspaces the parent cannot see, so on
+        success their files land in the parent's ``children/<job_id>/``
+        where the parent can read_file them (e.g. a panel SVG to stitch).
+        Best-effort: a collection failure must not fail a job that just
+        succeeded. Only the child's own files are copied -- its own
+        ``children/`` subdirs hold its children's outputs, not its own.
+        """
+        if not job.parent_job_id:
+            return
+        try:
+            parent = self.store.get_job(job.parent_job_id)
+        except Exception:
+            return
+        if parent.kind is not JobKind.ML:
+            return
+        src = self.agents_root / job.id / "workspace"
+        dst = self.agents_root / parent.id / "workspace" / "children" / job.id
+        if not src.is_dir():
+            return
+        try:
+            for path in sorted(src.rglob("*")):
+                if not path.is_file():
+                    continue
+                rel = path.relative_to(src)
+                if rel.parts and rel.parts[0] == "children":
+                    continue
+                target = dst / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, target)
+        except OSError:
+            return
 
     def _allowed(self, job: Job, tool: str) -> bool:
         allowed = job.spec.allowed_tools
@@ -458,6 +512,41 @@ class AgentRuntime:
                 for d in cpu_spec.downloads))
         child = self.store.create_job(cpu_spec, owner_id=job.owner_id,
                                       parent_job_id=job.id)
+        return {"ok": True, "job_id": child.id, "name": child.name,
+                "status": child.status.value}
+
+    def _ml_depth(self, job: Job) -> int:
+        """Count ML ancestors: a root job has depth 0, its ML child 1."""
+        depth = 0
+        seen = {job.id}
+        current = job
+        while current.parent_job_id and current.parent_job_id not in seen:
+            seen.add(current.parent_job_id)
+            try:
+                parent = self.store.get_job(current.parent_job_id)
+            except Exception:
+                break
+            if parent.kind is JobKind.ML:
+                depth += 1
+            current = parent
+        return depth
+
+    def _tool_spawn_ml_job(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
+        spec_dict = args.get("spec")
+        if not isinstance(spec_dict, dict):
+            return {"error": "spawn_ml_job requires args.spec, an MLJobSpec JSON object"}
+        try:
+            ml_spec = MLJobSpec.from_dict(spec_dict)
+        except Exception as e:
+            return {"error": f"invalid MLJobSpec: {e}"}
+        if self._ml_depth(job) >= MAX_ML_SPAWN_DEPTH:
+            return {"error": f"ML spawn depth cap reached ({MAX_ML_SPAWN_DEPTH}); "
+                             "this job may not spawn further ML jobs"}
+        # The child has its own isolated workspace, so there is nothing to
+        # stage; the parent's prompt is the only channel to it.
+        child = self.store.create_job(ml_spec, owner_id=job.owner_id,
+                                      parent_job_id=job.id,
+                                      name=args.get("name"))
         return {"ok": True, "job_id": child.id, "name": child.name,
                 "status": child.status.value}
 

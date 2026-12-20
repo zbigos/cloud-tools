@@ -31,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Protocol
 from urllib.parse import parse_qs, urlparse
 
+from .agent import AgentRuntime
 from .catalog import MODELS, shape_rate_per_hr
 from .cpu import CPUJobSpec
 from .discover import ExternalPod, discover_pods
@@ -76,7 +77,8 @@ class OrchestratorApp:
                  owner_id: str = "operator", tick_seconds: float = 5.0,
                  discover: Callable[[], list[ExternalPod]] | None = None,
                  discovery_ttl: float = 30.0,
-                 cpu_executor: PodctlExecutor | None = None) -> None:
+                 cpu_executor: PodctlExecutor | None = None,
+                 agent_runtime: AgentRuntime | None = None) -> None:
         self.store = store
         self.backend: PodBackend = backend if backend is not None else DryRunBackend()
         self.owner_id = owner_id
@@ -87,8 +89,10 @@ class OrchestratorApp:
         self._lock = threading.Lock()
         self.router = Router(store)
         self.cpu_executor = cpu_executor
+        self.agent_runtime = agent_runtime
         self._cpu_workers: set[str] = set()
         self._cpu_runs: dict[str, RunHandle] = {}  # live executor handles, by job id
+        self._ml_workers: set[str] = set()          # agent jobs with a live runtime thread
 
     # -- control flags (persisted in meta) -----------------------------------
     def scheduler_running(self) -> bool:
@@ -138,6 +142,7 @@ class OrchestratorApp:
             self._assign_queued_ml_jobs()  # and advance their jobs to running
             self._retire_pods()
             self._start_cpu_jobs()
+            self._start_ml_jobs()
 
     def _assign_queued_ml_jobs(self) -> None:
         # Queued jobs may need a pod; provisioning jobs just need their pod to be up.
@@ -197,6 +202,41 @@ class OrchestratorApp:
                 continue
             self._cpu_workers.add(job.id)
             threading.Thread(target=self._run_cpu_job, args=(job.id,), daemon=True).start()
+
+    def _start_ml_jobs(self) -> None:
+        """Launch an agent-runtime worker per RUNNING ML job (if configured).
+
+        No-op without an ``agent_runtime``: ML jobs still advance
+        queued -> provisioning -> running, they just have no agent driving
+        them yet. The runtime works in a sealed local sandbox, so starting
+        it needs no instance; gating is only the scheduler flag (checked in
+        :meth:`tick`). CPU jobs the agent spawns are gated separately by
+        ``auto_pod_creation`` in :meth:`_start_cpu_jobs`.
+        """
+        if self.agent_runtime is None:
+            return
+        for job in self.store.list_jobs(kind=JobKind.ML, status=JobStatus.RUNNING):
+            if job.id in self._ml_workers:
+                continue
+            self._ml_workers.add(job.id)
+            threading.Thread(target=self._run_ml_job, args=(job.id,), daemon=True).start()
+
+    def _run_ml_job(self, job_id: str) -> None:
+        try:
+            assert self.agent_runtime is not None
+            self.agent_runtime.run(job_id)
+        except Exception as e:
+            # The runtime marks its own failures; this is the last resort
+            # for exceptions raised before it could take over.
+            try:
+                job = self.store.get_job(job_id)
+                if not job.is_terminal:
+                    self._transition(job_id, JobStatus.FAILED,
+                                     error=f"agent runtime crashed: {e}")
+            except Exception:
+                pass
+        finally:
+            self._ml_workers.discard(job_id)
 
     def _run_cpu_job(self, job_id: str) -> None:
         try:
@@ -334,6 +374,16 @@ class OrchestratorApp:
                 "jobs_total": len(self.store.jobs_by_pod(pod.pod_key)),
                 "rate_per_hr": rate, "cost": _pod_cost(pod, rate, now)})
         jobs = [j.to_dict() for j in self.store.list_jobs()]
+        # ML jobs with a peek into what the agent is doing: turn count and
+        # the latest status report it filed (see agent.py).
+        agents = []
+        for j in jobs:
+            if j["kind"] != JobKind.ML.value:
+                continue
+            ctx = self.store.get_ml_context(j["id"])
+            reports = ctx.state.get("status_reports") or []
+            agents.append({**j, "turns": len(ctx.messages),
+                           "last_report": reports[-1]["message"] if reports else "—"})
         return {
             "scheduler_running": self.scheduler_running(),
             "auto_pod_creation": self.auto_pod_creation(),
@@ -350,6 +400,7 @@ class OrchestratorApp:
             "pending": [j for j in jobs if j["status"] == JobStatus.QUEUED.value],
             "active": [j for j in jobs if j["status"] in {s.value for s in ACTIVE_STATUSES}],
             "finished": [j for j in jobs if j["status"] in {"succeeded", "failed", "cancelled"}][-20:],
+            "agents": agents[-20:],
             "burn_per_hr": sum(p["rate_per_hr"] or 0 for p in pods
                                if p["status"] in ("provisioning", "running")),
             "notifications": [n.to_dict() for n in self.store.list_notifications(limit=15)],
@@ -465,6 +516,12 @@ def render_dashboard(app: OrchestratorApp) -> str:
         }))
     pending = "".join(_job_row(j, with_cancel=True) for j in state["pending"]) or _empty(8, "Nothing pending.")
     active = "".join(_job_row(j, with_cancel=True) for j in state["active"]) or _empty(8, "Nothing active.")
+    agent_rows = "".join(render("agent_row.html", {
+        "name": _esc(j.get("name")), "model": _esc(j.get("spec", {}).get("model") or "—"),
+        "status": _esc(j["status"]), "turns": _esc(j.get("turns", 0)),
+        "last_report": _esc(j.get("last_report") or "—"),
+        "updated_at": _age(j.get("updated_at")),
+    }) for j in state["agents"]) or _empty(6, "No ML jobs.")
     finished = "".join(render("finished_row.html", {
         "name": _esc(j.get("name")), "kind": _esc(j["kind"]), "status": _esc(j["status"]),
         "finished_at": _fmt_dt(j.get("finished_at")), "error": _esc(j.get("error") or ""),
@@ -490,6 +547,7 @@ def render_dashboard(app: OrchestratorApp) -> str:
                        "no real instances are created."}) if state["dry_run"] else "",
         "pod_rows": "".join(rows) or _empty(11, "No pods."),
         "pending_rows": pending, "active_rows": active, "finished_rows": finished,
+        "agent_rows": agent_rows,
         "model_opts": model_opts, "shape_opts": shape_opts,
     })
 

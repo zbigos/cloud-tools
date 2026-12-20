@@ -1,0 +1,197 @@
+import json
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from orchestrator import JobStore
+from orchestrator.agent import AgentRuntime, ScriptedBackend
+from orchestrator.ml import MLJobSpec
+from orchestrator.notifications import Router
+from orchestrator.sandbox import ExecResult
+from orchestrator.schema import JobKind, JobStatus
+from orchestrator.server import DryRunBackend, OrchestratorApp
+
+
+class FakeSandbox:
+    """Runs commands locally in the workspace dir; confinement is tested
+    separately against the real bwrap backend."""
+
+    def __init__(self, workspace):
+        self.workspace = Path(workspace)
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        self.commands = []
+
+    def exec(self, command, *, timeout_s=60.0):
+        self.commands.append(command)
+        try:
+            proc = subprocess.run(["sh", "-c", command], cwd=self.workspace,
+                                  capture_output=True, text=True, timeout=timeout_s)
+            return ExecResult(proc.returncode, proc.stdout, proc.stderr)
+        except subprocess.TimeoutExpired as e:
+            return ExecResult(-1, e.stdout or "", e.stderr or "", timed_out=True)
+
+
+def _runtime(tmp_path, replies, **kw):
+    store = JobStore(tmp_path / "jobs.db")
+    backend = ScriptedBackend(replies)
+    runtime = AgentRuntime(
+        store, Router(store), backend=backend,
+        transition=lambda jid, st, **kw: store.update_status(jid, st, **kw),
+        notify_progress=lambda jid, pct: store.set_progress(jid, pct),
+        sandbox_factory=FakeSandbox, agents_root=tmp_path / "agents", **kw)
+    return store, backend, runtime
+
+
+def _ml_job(store, **kw):
+    return store.create_job(MLJobSpec(prompt="do a thing", model="glimmer-1.5", **kw),
+                            owner_id="operator")
+
+
+def test_agent_writes_exec_reports_and_finishes(tmp_path):
+    replies = [
+        json.dumps({"tool": "report_status",
+                    "args": {"message": "starting work", "progress_pct": 10}}),
+        json.dumps({"tool": "write_file",
+                    "args": {"path": "hello.py", "content": "print('hi from sandbox')\n"}}),
+        json.dumps({"tool": "exec", "args": {"command": "python3 hello.py"}}),
+        json.dumps({"final": "rendered and verified"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    job = _ml_job(store)
+    done = runtime.run(job.id)
+
+    assert done.status is JobStatus.SUCCEEDED
+    assert (tmp_path / "agents" / job.id / "workspace" / "hello.py").exists()
+    ctx = store.get_ml_context(job.id)
+    assert ctx.summary == "rendered and verified"
+    assert ctx.state["status_reports"][0]["message"] == "starting work"
+    assert done.progress_pct == 10
+    events = [n.event for n in store.list_notifications(limit=20)]
+    assert "agent_status" in events
+    # system + user seeded, then one assistant/tool pair per turn
+    assert [m.role for m in ctx.messages[:2]] == ["system", "user"]
+    assert backend.calls[0][1].content == "do a thing"
+
+
+def test_agent_spawns_cpu_job_as_child(tmp_path):
+    spec = {"shape": "cpu3c-2", "image": "python:3.12-slim",
+            "command": "python3 raytracer.py --width 320 --height 180",
+            "upload": ".", "downloads": [{"remote": "out.ppm", "local": "out.ppm"}]}
+    replies = [
+        json.dumps({"tool": "spawn_cpu_job", "args": {"spec": spec}}),
+        # job_status needs the id the spawn returned; script a follow-up via a
+        # second backend run is overkill -- instead finish and inspect below.
+        json.dumps({"final": "spawned"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    job = _ml_job(store)
+    done = runtime.run(job.id)
+
+    assert done.status is JobStatus.SUCCEEDED
+    children = [j for j in store.list_jobs() if j.parent_job_id == job.id]
+    assert len(children) == 1
+    assert children[0].kind.value == "cpu"
+    assert children[0].spec.command == spec["command"]
+    # the tool result carried the child id back to the model
+    tool_msgs = [m for m in store.get_ml_context(job.id).messages if m.role == "tool"]
+    assert children[0].id in tool_msgs[0].content
+
+
+def test_agent_invalid_cpu_spec_gets_error_and_recovers(tmp_path):
+    replies = [
+        json.dumps({"tool": "spawn_cpu_job", "args": {"spec": {"shape": "cpu3c-2"}}}),
+        json.dumps({"final": "fixed the spec, done"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    done = runtime.run(_ml_job(store).id)
+    assert done.status is JobStatus.SUCCEEDED
+    assert store.list_jobs(kind=JobKind.CPU) == []
+
+
+def test_agent_invalid_json_gets_error_and_recovers(tmp_path):
+    store, backend, runtime = _runtime(tmp_path, ["not json at all",
+                                                  json.dumps({"final": "ok"})])
+    done = runtime.run(_ml_job(store).id)
+    assert done.status is JobStatus.SUCCEEDED
+    roles = [m.role for m in store.get_ml_context(done.id).messages]
+    assert roles.count("tool") == 1  # the parse-error feedback
+
+
+def test_agent_disallowed_tool_is_rejected(tmp_path):
+    replies = [
+        json.dumps({"tool": "write_file", "args": {"path": "nope.txt", "content": "x"}}),
+        json.dumps({"final": "accepted the restriction"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    job = _ml_job(store, allowed_tools=("exec",))
+    assert runtime.run(job.id).status is JobStatus.SUCCEEDED
+    assert not (tmp_path / "agents" / job.id / "workspace" / "nope.txt").exists()
+
+
+def test_agent_path_escape_is_rejected(tmp_path):
+    replies = [
+        json.dumps({"tool": "write_file", "args": {"path": "../evil.txt", "content": "x"}}),
+        json.dumps({"final": "stayed inside"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    done = runtime.run(_ml_job(store).id)
+    assert done.status is JobStatus.SUCCEEDED
+    assert not (tmp_path / "agents" / done.id / "evil.txt").exists()
+
+
+def test_agent_max_turns_fails(tmp_path):
+    replies = [json.dumps({"tool": "exec", "args": {"command": "true"}})] * 3
+    store, backend, runtime = _runtime(tmp_path, replies)
+    job = _ml_job(store, max_turns=2)
+    done = runtime.run(job.id)
+    assert done.status is JobStatus.FAILED
+    assert "max_turns" in (done.error or "")
+
+
+def test_agent_resumes_from_existing_context(tmp_path):
+    store = JobStore(tmp_path / "jobs.db")
+    from orchestrator.ml import ChatMessage
+    job = _ml_job(store)
+    store.append_message(job.id, ChatMessage("system", "custom system"))
+    store.append_message(job.id, ChatMessage("user", "custom prompt"))
+    backend = ScriptedBackend([json.dumps({"final": "resumed"})])
+    runtime = AgentRuntime(store, Router(store), backend=backend,
+                           sandbox_factory=FakeSandbox, agents_root=tmp_path / "agents")
+    assert runtime.run(job.id).status is JobStatus.SUCCEEDED
+    # no re-seeding: the backend saw exactly the two pre-existing messages
+    assert len(backend.calls[0]) == 2
+    assert backend.calls[0][0].content == "custom system"
+
+
+def test_scheduler_runs_ml_job_with_agent_runtime(tmp_path):
+    app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), backend=DryRunBackend(),
+                          discover=lambda: [])
+    app.agent_runtime = AgentRuntime(
+        app.store, app.router,
+        backend=ScriptedBackend([json.dumps({"final": "agent did it"})]),
+        transition=app._transition, notify_progress=app.notify_progress,
+        sandbox_factory=FakeSandbox, agents_root=tmp_path / "agents")
+    app.set_scheduler_running(True)
+    app.set_auto_pod_creation(True)
+    app.store.create_job(MLJobSpec(prompt="answer", model="glimmer-1.5"), owner_id="operator")
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        app.tick()
+        job = app.store.list_jobs()[0]
+        if job.status is JobStatus.SUCCEEDED:
+            break
+        time.sleep(0.05)
+    assert app.store.list_jobs()[0].status is JobStatus.SUCCEEDED
+    assert app.state()["agents"][0]["turns"] >= 3
+
+
+def test_scheduler_without_runtime_leaves_ml_jobs_running(tmp_path):
+    app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), backend=DryRunBackend(),
+                          discover=lambda: [])
+    app.set_scheduler_running(True)
+    app.set_auto_pod_creation(True)
+    app.store.create_job(MLJobSpec(prompt="answer", model="glimmer-1.5"), owner_id="operator")
+    app.tick()
+    assert app.store.list_jobs()[0].status is JobStatus.RUNNING

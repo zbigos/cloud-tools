@@ -146,14 +146,46 @@ Subscribers are settings, persisted as JSON in `meta`:
 Each subscriber filters by event and job kind (empty = all) and throttles
 progress events to crossings of its `min_progress_pct` step (default 10%).
 There is no push channel into a Claude Code session itself; `chat`
-subscribers write to a pollable JSONL file, and the agent runtime (later)
-will wire live delivery. The experiment — a fast CPU job on the cheapest
-shape, watched via notifications — is deferred until the operator is at
-the computer.
+subscribers write to a pollable JSONL file. Agent status reports and
+messages arrive as `agent_status` / `agent_message` events (see below).
 
 Provisioning goes through a `PodBackend`; the default `DryRunBackend`
 hands out synthetic `dryrun-…` instance ids and creates nothing real. A
 RunPod backend (provisioning via podctl) is the next step, with the runner.
+
+## ML-agent runtime
+
+`orchestrator/agent.py` runs ML jobs. The scheduler advances a queued ML
+job to `running` once its pod is up; if the daemon has an agent runtime,
+a worker thread drives it. The runtime loops over a chat backend and
+dispatches the single JSON action the model emits each turn:
+`{"tool": "<name>", "args": {...}}` or `{"final": "..."}`. Every turn is
+persisted to the job's versioned ML context, so a run can resume from its
+last persisted message.
+
+**Sandbox** (`orchestrator/sandbox.py`): the agent's only writable place
+is its workspace (`--agents-dir/<job_id>/workspace`, bind-mounted at
+`/workspace`); the rest of the filesystem is read-only and there is **no
+network** — bubblewrap user/mount/pid/net namespaces. A hypervisor
+backend can implement the same `Sandbox` protocol later. `bwrap` must be
+on PATH.
+
+**Tools**: `write_file`, `read_file`, `exec` (in the sandbox, with
+timeout), `report_status` (status reports for the UI + `agent_status`
+notifications, optional `progress_pct`), `send_message` (to the operator,
+`agent_message`), `spawn_cpu_job` (a validated `CPUJobSpec` JSON, created
+as a child job of the ML job), and `job_status` (poll one of its children).
+`MLJobSpec.allowed_tools` restricts which tools a job may use.
+
+**Backends**: `HttpChatBackend` talks OpenAI-compatible chat completions
+(enable with `--agent-http http://127.0.0.1:8088`, e.g. from
+`podctl model tunnel <pod> --local-port 8088`); `ScriptedBackend` replays
+canned replies for tests and the local demo in
+`experiments/raytracer/agent_demo.py` (real bwrap, no pods, no spend).
+
+The dashboard's **Agents** table shows each ML job's turn count and its
+latest status report. Provisioning is still `DryRunBackend`: the model
+endpoint comes from the tunnel, not from an orchestrator-provisioned pod.
 
 ## Tests
 

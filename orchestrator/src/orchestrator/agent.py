@@ -1,0 +1,372 @@
+"""The ML-agent runtime: drive a model against a sealed sandbox.
+
+An ML job is run by :class:`AgentRuntime`, which loops over a
+:class:`ChatBackend` (the model) and dispatches the single JSON action the
+model emits each turn:
+
+``{"tool": "exec", "args": {...}}`` or ``{"final": "..."}``
+
+The model never touches the host directly. File reads/writes and commands
+happen inside a :class:`~orchestrator.sandbox.Sandbox` (bubblewrap by
+default: workspace-only writable, no network). Orchestrator contact goes
+through tools, not sockets:
+
+- ``report_status`` -- a status report for the orchestrator UI and the
+  notification layer (optionally with a ``progress_pct``);
+- ``send_message`` -- a message to the operator, delivered as a
+  notification;
+- ``spawn_cpu_job`` -- a validated :class:`~orchestrator.cpu.CPUJobSpec`
+  JSON, created as a child job of the ML job (the scheduler dispatches it
+  through the normal CPU path);
+- ``job_status`` -- poll one of this job's children.
+
+Every turn is persisted to the job's versioned ML context, so a crashed or
+cancelled run can be resumed from the last persisted message instead of
+starting over. The runtime is backend-agnostic: ``HttpChatBackend`` talks
+OpenAI-compatible chat completions (llama-server via ``podctl model
+tunnel``), ``ScriptedBackend`` replays canned replies for tests and local
+demos.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Protocol
+
+from .cpu import CPUJobSpec
+from .ml import ChatMessage
+from .notifications import Event, Router
+from .sandbox import BwrapSandbox, ExecResult, Sandbox, sandbox_available
+from .schema import Job, JobKind, JobStatus
+from .store import JobStore
+
+MAX_TOOL_OUTPUT_CHARS = 8000
+
+DEFAULT_SYSTEM_PROMPT = """You are an autonomous agent working inside a sealed local sandbox.
+
+Rules:
+- Your only writable location is /workspace (a directory). The rest of the
+  filesystem is read-only and you have NO internet access. Do not try to
+  install packages or reach the network.
+- You act only by replying with exactly one JSON object per turn:
+    {"tool": "<name>", "args": {...}}   to use a tool, or
+    {"final": "<summary>"}             when the task is complete.
+  No prose outside the JSON object. If a tool errors, read the error and
+  adapt; do not repeat a failing call unchanged.
+- Report progress often with report_status (include progress_pct 0-100
+  when you have a sense of how far along you are). Use send_message for
+  anything the operator should see directly.
+- Use write_file / read_file for files, exec for commands. Keep commands
+  short and bounded; give exec a timeout_s when it might take a while.
+- To run work on a real machine, use spawn_cpu_job with a CPUJobSpec JSON:
+    {"shape": "cpu3c-2", "image": "python:3.12-slim",
+     "command": "python3 raytracer.py --width 6400 --height 900 ...",
+     "upload": ".", "downloads": [{"remote": "band0.ppm", "local": "band0.ppm"}],
+     "disk_gb": 10, "lifetime": "terminate_when_done"}
+  "cpu3c-2" is the cheapest shape. The spec is validated before the job is
+  created; poll its progress with job_status. The job runs after you
+  submit it, so submit all independent parts, then wait.
+- Finish only with {"final": ...} once the work is verified, not merely
+  attempted."""
+
+TOOL_NAMES = ("write_file", "read_file", "exec", "report_status",
+              "send_message", "spawn_cpu_job", "job_status")
+# MLJobSpec.allowed_tools may use the older short name for spawning.
+TOOL_ALIASES = {"cpu_job": "spawn_cpu_job"}
+
+
+# ---------------------------------------------------------------- backends --
+
+class ChatBackend(Protocol):
+    def complete(self, messages: list[ChatMessage], *, model: str | None = None) -> str:
+        """Return the model's raw reply text for the given conversation."""
+        ...
+
+
+@dataclass
+class HttpChatBackend:
+    """OpenAI-compatible chat completions (llama-server, vLLM, ...)."""
+
+    base_url: str            # e.g. http://127.0.0.1:8088 (podctl model tunnel)
+    api_key: str | None = None
+    timeout_s: float = 300.0
+    temperature: float = 0.2
+    max_tokens: int = 4096
+
+    def complete(self, messages: list[ChatMessage], *, model: str | None = None) -> str:
+        payload: dict[str, Any] = {
+            "model": model or "glimmer-1.5",
+            "messages": [{"role": m.role, "content": m.content} for m in messages],
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+            "stream": False,
+        }
+        req = urllib.request.Request(
+            self.base_url.rstrip("/") + "/v1/chat/completions",
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json",
+                     **({"Authorization": f"Bearer {self.api_key}"} if self.api_key else {})},
+            method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+                body = json.loads(resp.read().decode())
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace")[:500]
+            raise RuntimeError(f"chat backend HTTP {e.code}: {detail}") from e
+        except urllib.error.URLError as e:
+            raise RuntimeError(f"chat backend unreachable at {self.base_url}: {e.reason}") from e
+        try:
+            return str(body["choices"][0]["message"]["content"])
+        except (KeyError, IndexError, TypeError) as e:
+            raise RuntimeError(f"unexpected chat backend response: {str(body)[:300]!r}") from e
+
+
+@dataclass
+class ScriptedBackend:
+    """Replays canned replies in order; for tests and local demos."""
+
+    replies: list[str]
+    calls: list[list[ChatMessage]] = field(default_factory=list)
+    _index: int = field(default=0, repr=False)
+
+    def complete(self, messages: list[ChatMessage], *, model: str | None = None) -> str:
+        self.calls.append(list(messages))
+        if self._index >= len(self.replies):
+            raise RuntimeError("ScriptedBackend: no more canned replies")
+        reply = self.replies[self._index]
+        self._index += 1
+        return reply
+
+
+# ------------------------------------------------------------------- runtime --
+
+def _truncate(text: str, limit: int = MAX_TOOL_OUTPUT_CHARS) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n...[truncated, {len(text) - limit} more chars]"
+
+
+def _extract_json(text: str) -> Any:
+    """Pull the first JSON object out of a model reply (fences tolerated)."""
+    start = text.find("{")
+    if start < 0:
+        raise ValueError("no JSON object in reply")
+    obj, _ = json.JSONDecoder().raw_decode(text[start:])
+    return obj
+
+
+class AgentRuntime:
+    """Runs one ML job: model turns <-> sandbox tools <-> orchestrator."""
+
+    def __init__(self, store: JobStore, router: Router, *, backend: ChatBackend,
+                 transition: Callable[..., Job] | None = None,
+                 notify_progress: Callable[[str, float], Job] | None = None,
+                 sandbox_factory: Callable[[Path], Sandbox] | None = None,
+                 agents_root: Path | str | None = None,
+                 default_timeout_s: float = 60.0) -> None:
+        self.store = store
+        self.router = router
+        self.backend = backend
+        # Status moves go through the app when available so notifications fire;
+        # tests pass a thin store-only wrapper.
+        self._transition = transition or (lambda jid, st, **kw: store.update_status(jid, st, **kw))
+        self._notify_progress = notify_progress or (
+            lambda jid, pct: store.set_progress(jid, pct))
+        self._sandbox_factory = sandbox_factory or BwrapSandbox
+        if agents_root is None:
+            agents_root = Path.home() / ".local" / "share" / "orchestrator" / "agents"
+        self.agents_root = Path(agents_root)
+        self.default_timeout_s = default_timeout_s
+
+    # -- main loop -----------------------------------------------------------
+
+    def run(self, job_id: str) -> Job:
+        job = self.store.get_job(job_id)
+        if job.kind is not JobKind.ML:
+            raise ValueError(f"job {job_id} is a {job.kind.value} job; only ML jobs run here")
+        job = self._ensure_running(job)
+        spec = job.spec
+        ctx = self.store.get_ml_context(job_id)
+        if not ctx.messages:
+            if spec.system_prompt:
+                self.store.append_message(job_id, ChatMessage("system", spec.system_prompt))
+            else:
+                self.store.append_message(job_id, ChatMessage("system", DEFAULT_SYSTEM_PROMPT))
+            self.store.append_message(job_id, ChatMessage("user", spec.prompt))
+            ctx = self.store.get_ml_context(job_id)
+
+        workspace = self.agents_root / job_id / "workspace"
+        sandbox = self._sandbox_factory(workspace)
+        turn = 0
+        while True:
+            if spec.max_turns is not None and turn >= spec.max_turns:
+                return self._fail(job, f"max_turns ({spec.max_turns}) exceeded")
+            try:
+                reply = self.backend.complete(ctx.messages, model=spec.model)
+            except Exception as e:  # backend down, script exhausted, ...
+                return self._fail(job, f"chat backend error: {e}")
+            turn += 1
+            self.store.append_message(job_id, ChatMessage("assistant", reply))
+            try:
+                action = _extract_json(reply)
+            except ValueError as e:
+                self.store.append_message(job_id, ChatMessage(
+                    "tool", f"error: your reply was not valid JSON ({e}). "
+                            "Reply with exactly one JSON object.", name="parse"))
+                ctx = self.store.get_ml_context(job_id)
+                continue
+            if isinstance(action, dict) and "final" in action:
+                self._finish(job, str(action["final"]))
+                return self.store.get_job(job_id)
+            if isinstance(action, dict) and "tool" in action:
+                result = self._dispatch(job, sandbox, str(action.get("tool", "")),
+                                        action.get("args") if isinstance(action.get("args"), dict) else {})
+                self.store.append_message(job_id, ChatMessage(
+                    "tool", _truncate(json.dumps(result, default=str)),
+                    name=str(action.get("tool", ""))))
+            else:
+                self.store.append_message(job_id, ChatMessage(
+                    "tool", 'error: expected {"tool": ..., "args": {...}} or {"final": ...}',
+                    name="parse"))
+            ctx = self.store.get_ml_context(job_id)
+
+    # -- helpers -------------------------------------------------------------
+
+    def _ensure_running(self, job: Job) -> Job:
+        """Advance a queued/provisioning job to RUNNING along legal edges.
+
+        The scheduler normally does this when a pod is up; doing it here
+        too makes ``run()`` safe to call directly (tests, resume scripts).
+        """
+        advance = {JobStatus.QUEUED: JobStatus.PROVISIONING,
+                   JobStatus.PROVISIONING: JobStatus.RUNNING,
+                   JobStatus.ALLOCATING: JobStatus.PROVISIONING}
+        while job.status in advance:
+            job = self._transition(job.id, advance[job.status])
+        return job
+
+    def _fail(self, job: Job, error: str) -> Job:
+        ctx = self.store.get_ml_context(job.id)
+        ctx.summary = f"FAILED: {error}"
+        self.store.set_ml_context(job.id, ctx)
+        if not job.is_terminal:
+            self._transition(job.id, JobStatus.FAILED, error=error)
+        return self.store.get_job(job.id)
+
+    def _finish(self, job: Job, summary: str) -> None:
+        ctx = self.store.get_ml_context(job.id)
+        ctx.summary = summary
+        self.store.set_ml_context(job.id, ctx)
+        if not job.is_terminal:
+            self._transition(job.id, JobStatus.SUCCEEDED)
+
+    def _allowed(self, job: Job, tool: str) -> bool:
+        allowed = job.spec.allowed_tools
+        if not allowed:
+            return tool in TOOL_NAMES
+        return tool in allowed or TOOL_ALIASES.get(tool) in allowed or tool in TOOL_ALIASES
+
+    def _workspace_path(self, workspace: Path, rel: str) -> Path:
+        if not isinstance(rel, str) or not rel.strip():
+            raise ValueError("path must be a non-empty string")
+        if Path(rel).is_absolute():
+            raise ValueError("path must be relative to /workspace")
+        target = (workspace / rel).resolve()
+        if target != workspace.resolve() and workspace.resolve() not in target.parents:
+            raise ValueError(f"path escapes /workspace: {rel!r}")
+        return target
+
+    # -- tools ---------------------------------------------------------------
+
+    def _dispatch(self, job: Job, sandbox: Sandbox, tool: str, args: dict) -> dict:
+        if not self._allowed(job, tool):
+            return {"error": f"tool {tool!r} is not allowed for this job"}
+        handler = getattr(self, f"_tool_{tool}", None)
+        if handler is None:
+            return {"error": f"unknown tool {tool!r}; available: {', '.join(TOOL_NAMES)}"}
+        try:
+            return handler(job, sandbox, args)
+        except Exception as e:
+            return {"error": f"{type(e).__name__}: {e}"}
+
+    def _tool_write_file(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
+        target = self._workspace_path(sandbox.workspace, args["path"])
+        content = str(args["content"])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+        return {"ok": True, "path": args["path"], "bytes": len(content.encode())}
+
+    def _tool_read_file(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
+        target = self._workspace_path(sandbox.workspace, args["path"])
+        if not target.is_file():
+            return {"error": f"no such file: {args['path']}"}
+        return {"path": args["path"], "content": _truncate(target.read_text(errors="replace"))}
+
+    def _tool_exec(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
+        result: ExecResult = sandbox.exec(str(args["command"]),
+                                          timeout_s=float(args.get("timeout_s", self.default_timeout_s)))
+        return {"returncode": result.returncode, "timed_out": result.timed_out,
+                "stdout": _truncate(result.stdout), "stderr": _truncate(result.stderr)}
+
+    def _tool_report_status(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
+        message = str(args.get("message", "")).strip()
+        if not message:
+            return {"error": "report_status requires a non-empty 'message'"}
+        progress = args.get("progress_pct")
+        ctx = self.store.get_ml_context(job.id)
+        reports = list(ctx.state.get("status_reports", []))
+        reports.append({"at": datetime.now(timezone.utc).isoformat(),
+                        "turn": len(ctx.messages), "message": message,
+                        "progress_pct": progress})
+        ctx.state["status_reports"] = reports[-50:]
+        self.store.set_ml_context(job.id, ctx)
+        self.router.emit(Event.AGENT_STATUS,
+                         f"agent {job.name or job.id}: {message}",
+                         job_id=job.id, kind=JobKind.ML,
+                         payload={"message": message, "progress_pct": progress})
+        if progress is not None:
+            try:
+                self._notify_progress(job.id, float(progress))
+            except Exception as e:  # a bad progress value must not kill the turn
+                return {"error": f"invalid progress_pct: {e}"}
+        return {"ok": True, "recorded": len(reports)}
+
+    def _tool_send_message(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
+        message = str(args.get("message", "")).strip()
+        if not message:
+            return {"error": "send_message requires a non-empty 'message'"}
+        to = str(args.get("to", "operator"))
+        self.router.emit(Event.AGENT_MESSAGE,
+                         f"agent {job.name or job.id} -> {to}: {message}",
+                         job_id=job.id, kind=JobKind.ML,
+                         payload={"to": to, "message": message})
+        return {"ok": True, "to": to}
+
+    def _tool_spawn_cpu_job(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
+        spec_dict = args.get("spec")
+        if not isinstance(spec_dict, dict):
+            return {"error": "spawn_cpu_job requires args.spec, a CPUJobSpec JSON object"}
+        try:
+            cpu_spec = CPUJobSpec.from_dict(spec_dict)
+        except Exception as e:
+            return {"error": f"invalid CPUJobSpec: {e}"}
+        child = self.store.create_job(cpu_spec, owner_id=job.owner_id,
+                                      parent_job_id=job.id)
+        return {"ok": True, "job_id": child.id, "name": child.name,
+                "status": child.status.value}
+
+    def _tool_job_status(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
+        child_id = str(args.get("job_id", ""))
+        child = self.store.get_job(child_id)  # JobNotFoundError -> dispatch error
+        if child.parent_job_id != job.id:
+            return {"error": f"job {child_id} is not a child of this agent job"}
+        return {"job_id": child.id, "name": child.name, "kind": child.kind.value,
+                "status": child.status.value, "progress_pct": child.progress_pct,
+                "instance_id": child.instance_id, "error": child.error}

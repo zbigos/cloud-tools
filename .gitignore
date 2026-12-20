@@ -11,3 +11,8 @@ __pycache__/
 *.sqlite
 *.sqlite3
 orchestrator/data/
+
+# raytracer render artifacts (regenerable, tens of MB)
+experiments/raytracer/output/
+experiments/raytracer/full.ppm/
+experiments/raytracer/*.ppm

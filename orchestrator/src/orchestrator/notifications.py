@@ -1,7 +1,6 @@
 """Notification routing: job/pod events -> subscribers.
 
-The agent runtime does not exist yet, so this module is the whole
-notification layer for now: an :class:`Event` describes *what happened*
+This is the whole notification layer: an :class:`Event` describes *what happened*
 (a job was queued, changed status, made progress, a pod was provisioned
 or terminated), a :class:`Subscriber` describes *who gets told* (a webhook
 URL, a chat JSONL file a chat session polls, or stdout), and the
@@ -38,6 +37,8 @@ class Event(str, enum.Enum):
     POD_CREATED = "pod_created"
     POD_PROVISIONED = "pod_provisioned"
     POD_TERMINATED = "pod_terminated"
+    AGENT_STATUS = "agent_status"    # an ML agent reported progress
+    AGENT_MESSAGE = "agent_message"  # an ML agent sent a message to the operator
 
 
 class Channel(str, enum.Enum):

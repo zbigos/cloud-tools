@@ -456,6 +456,10 @@ def model_list(o: Ctx):
 @click.option("--shape", default="auto", show_default=True,
               help="GPU shape (gpu:<id>[:count]) or 'auto' = cheapest available that fits.")
 @click.option("--vram", type=int, help="Override total GPU GB needed (required for hf:<repo>).")
+@click.option("--parallel", type=int,
+              help="Concurrent sequences allowed (llama: --parallel, vLLM: --max-num-seqs). "
+                   "Default: engine default. Slots share one GPU and one KV cache, so more than "
+                   "2-4 usually causes preemption/recompute thrash, not speed.")
 @click.option("--engine-arg", "--vllm-arg", "engine_args", multiple=True,
               help="Extra arg for the preset's engine, vLLM or llama-server (repeatable), "
                    "e.g. --engine-arg=--max-model-len=32768 or --engine-arg=-c --engine-arg=32768")
@@ -469,7 +473,7 @@ def model_list(o: Ctx):
 @click.option("--ssh-key", type=click.Path(path_type=Path))
 @click.option("-y", "--yes", is_flag=True)
 @click.pass_obj
-def model_up(o: Ctx, name, shape, vram, engine_args, revision, volume, public, max_runtime, max_price,
+def model_up(o: Ctx, name, shape, vram, parallel, engine_args, revision, volume, public, max_runtime, max_price,
              no_follow, ssh_key, yes):
     """Start a fresh GPU pod that downloads NAME to the volume (once) and serves it.
 
@@ -481,7 +485,7 @@ def model_up(o: Ctx, name, shape, vram, engine_args, revision, volume, public, m
     from . import serve
     from .workload import SSHTarget, wait_for_ssh
     p = o.provider
-    preset = serve.preset_for(name, vram_gb=vram, extra_args=list(engine_args))
+    preset = serve.preset_for(name, vram_gb=vram, extra_args=list(engine_args), parallel=parallel)
     if shape == "auto":
         s, n = serve.pick_gpu_shape(p, preset.vram_gb, Decimal(str(max_price)) if max_price else None)
         shape_id = serve.gpu_shape_id(s, n)

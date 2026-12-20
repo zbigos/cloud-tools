@@ -92,11 +92,16 @@ PRESETS: dict[str, ModelPreset] = {p.key: p for p in [
 ]}
 
 
-def preset_for(name: str, *, vram_gb: int | None = None, extra_args: list[str] | None = None) -> ModelPreset:
+def preset_for(name: str, *, vram_gb: int | None = None, extra_args: list[str] | None = None,
+               parallel: int | None = None) -> ModelPreset:
     """A preset key, or ``hf:<org>/<repo>`` for anything else vLLM can serve.
 
     Extra args go to the preset's engine (vLLM or llama-server) after the
-    preset's own, so repeating a flag such as ``-c`` overrides it."""
+    preset's own, so repeating a flag such as ``-c`` overrides it.
+    ``parallel`` is concurrent sequences (``--parallel`` for llama-server,
+    ``--max-num-seqs`` for vLLM); slots share one GPU and one KV cache, so
+    cranking it up causes preemption/recompute thrash rather than speed.
+    It is inserted before ``extra_args`` so an explicit engine arg still wins."""
     if name in PRESETS:
         p = PRESETS[name]
     elif name.startswith("hf:"):
@@ -106,9 +111,14 @@ def preset_for(name: str, *, vram_gb: int | None = None, extra_args: list[str] |
         p = ModelPreset(name, repo, vram_gb=vram_gb, disk_gb=0, served_name=repo.split("/")[-1].lower())
     else:
         raise ProviderError(f"unknown model {name!r}; presets: {', '.join(PRESETS)}, or hf:<org>/<repo>")
-    if vram_gb or extra_args:
+    args = list(p.args)
+    if parallel is not None:
+        if parallel < 1:
+            raise ProviderError("--parallel must be >= 1")
+        args += ["--parallel", str(parallel)] if p.engine == "llama" else ["--max-num-seqs", str(parallel)]
+    if vram_gb or extra_args or parallel is not None:
         from dataclasses import replace
-        p = replace(p, vram_gb=vram_gb or p.vram_gb, args=[*p.args, *(extra_args or [])])
+        p = replace(p, vram_gb=vram_gb or p.vram_gb, args=[*args, *(extra_args or [])])
     return p
 
 

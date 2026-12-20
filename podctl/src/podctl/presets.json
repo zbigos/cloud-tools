@@ -53,11 +53,12 @@
         "-fa", "on",
         "--kv-unified",
         "--jinja",
-        "-c", "131072",
         "--temp", "1.0",
         "--top-p", "0.95",
         "--top-k", "64"
       ],
+      "context": 131072,
+      "parallel": 2,
       "cache_ram": 32768,
       "note": "Muse Glimmer 1.5 30B, Q4_K GGUF + vision + DFlash drafter, llama.cpp, 128k ctx. --kv-unified so explicit --parallel slots share the full -c pool and prompt cache (engine only defaults to unified when slots are auto); --cache-ram 32 GiB (engine default 8 GiB evicted long prompts)."
     },

@@ -55,27 +55,52 @@ class ModelPreset:
     engine: str = "vllm"         # "vllm" or "llama" (llama-server)
     files: tuple[str, ...] = ()  # download only these files from the repo (default: everything)
     shape: str | None = None     # pinned GPU shape, e.g. "gpu:NVIDIA L40S[:2]"; None = pick with --shape auto
+    context: int | None = None   # baked into args as -c / --max-model-len; kept so children can inherit it
+    parallel: int | None = None  # baked into args as --parallel / --max-num-seqs
+    cache_ram: int | None = None  # llama only; baked into args as --cache-ram (MiB)
 
 
 # Presets live in presets.json (package data), not in code: edit that file to add a
 # profile. A preset may "extends" another key and override only what differs
 # (vram_gb, served_name, shape, context, parallel, cache_ram, ...); context,
-# parallel and cache_ram are baked into args the same way preset_for() appends
-# --context/--parallel.
+# parallel and cache_ram are single-sourced structured fields, baked into args
+# exactly once (see _apply_context_parallel).
 _PRESET_FIELDS = {"key", "repo", "vram_gb", "disk_gb", "served_name", "args", "image",
                   "note", "engine", "files", "shape", "extends", "context", "parallel", "cache_ram"}
 
 
+def _strip_flag(args: list[str], flag: str) -> list[str]:
+    """Drop every occurrence of ``flag`` (``--flag value`` and ``--flag=value`` forms)."""
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == flag:
+            i += 2  # flag and its value
+        elif tok.startswith(f"{flag}="):
+            i += 1
+        else:
+            out.append(tok)
+            i += 1
+    return out
+
+
 def _apply_context_parallel(args: list[str], engine: str, parallel: int | None, context: int | None) -> list[str]:
-    """Append --parallel/--context flags (last occurrence wins in both engines)."""
+    """Replace any baked-in --parallel/--context flag with the given values.
+
+    Each flag appears exactly once afterwards: a preset's own sizing (from its
+    ``parallel``/``context`` fields) is replaced, not duplicated, by an
+    explicit override. ``extra_args`` still come later and can override again."""
     if parallel is not None:
         if parallel < 1:
             raise ProviderError("--parallel must be >= 1")
-        args += ["--parallel", str(parallel)] if engine == "llama" else ["--max-num-seqs", str(parallel)]
+        flag = "--parallel" if engine == "llama" else "--max-num-seqs"
+        args = _strip_flag(args, flag) + [flag, str(parallel)]
     if context is not None:
         if context < 1:
             raise ProviderError("--context must be >= 1")
-        args += ["-c", str(context)] if engine == "llama" else ["--max-model-len", str(context)]
+        flag = "-c" if engine == "llama" else "--max-model-len"
+        args = _strip_flag(args, flag) + [flag, str(context)]
     return args
 
 
@@ -109,9 +134,12 @@ def _load_presets() -> dict[str, ModelPreset]:
             raise ProviderError(f"preset {key!r} extends unknown preset {key!r}")
         if "extends" in entry:
             base = resolve(entry["extends"], (*chain, key))
+            # context/parallel/cache_ram are inherited too: a child that omits
+            # one keeps the parent's instead of silently dropping it.
             merged: dict = {f: getattr(base, f) for f in
                             ("repo", "vram_gb", "disk_gb", "served_name", "args", "image",
-                             "note", "engine", "files", "shape")}
+                             "note", "engine", "files", "shape",
+                             "context", "parallel", "cache_ram")}
             merged.update({k: v for k, v in entry.items() if k not in ("key", "extends")})
             if merged.get("args") is base.args:
                 merged["args"] = list(base.args)
@@ -122,19 +150,21 @@ def _load_presets() -> dict[str, ModelPreset]:
         for req in ("repo", "vram_gb", "disk_gb", "served_name"):
             if merged.get(req) is None:
                 raise ProviderError(f"preset {key!r}: missing required field {req!r}")
+        context = merged.pop("context", None)
+        parallel = merged.pop("parallel", None)
+        cache_ram = merged.pop("cache_ram", None)
         args = _apply_context_parallel(list(merged.get("args", [])),
                                        merged.get("engine", "vllm"),
-                                       parallel=merged.pop("parallel", None),
-                                       context=merged.pop("context", None))
-        if (cache_ram := merged.pop("cache_ram", None)) is not None:  # llama only; MiB of host RAM for prompt cache
+                                       parallel=parallel, context=context)
+        if cache_ram is not None:  # llama only; MiB of host RAM for prompt cache
             if merged.get("engine") != "llama" or not isinstance(cache_ram, int) or cache_ram < 0:
                 raise ProviderError(f"preset {key!r}: cache_ram must be a non-negative int (llama only)")
-            args += ["--cache-ram", str(cache_ram)]
+            args = _strip_flag(args, "--cache-ram") + ["--cache-ram", str(cache_ram)]
         preset = ModelPreset(key=key, args=args, files=tuple(merged.get("files", ())),
-                             image=merged.get("image", VLLM_IMAGE), **{k: v for k, v in merged.items()
-                                                                        if k in ("repo", "vram_gb", "disk_gb",
-                                                                                 "served_name", "note",
-                                                                                 "engine", "shape")})
+                             image=merged.get("image", VLLM_IMAGE),
+                             context=context, parallel=parallel, cache_ram=cache_ram,
+                             **{k: v for k, v in merged.items()
+                                if k in ("repo", "vram_gb", "disk_gb", "served_name", "note", "engine", "shape")})
         resolved[key] = preset
         return preset
 

@@ -132,6 +132,7 @@ class OrchestratorApp:
             self._provision_pods()  # catch pods created by assignment in the same tick
             self._assign_queued_ml_jobs()  # and advance their jobs to running
             self._retire_pods()
+            self._start_cpu_jobs()
 
     def _assign_queued_ml_jobs(self) -> None:
         # Queued jobs may need a pod; provisioning jobs just need their pod to be up.
@@ -176,6 +177,37 @@ class OrchestratorApp:
                 jobs = self.store.jobs_by_pod(pod.pod_key)
                 if jobs and all(j.is_terminal for j in jobs):
                     self.terminate_pod(pod.pod_key)
+
+    def _start_cpu_jobs(self) -> None:
+        """Launch a worker thread per queued CPU job (only if an executor is set)."""
+        if self.cpu_executor is None:
+            return
+        for job in self.store.list_jobs(kind=JobKind.CPU, status=JobStatus.QUEUED):
+            if job.id in self._cpu_workers:
+                continue
+            self._cpu_workers.add(job.id)
+            threading.Thread(target=self._run_cpu_job, args=(job.id,), daemon=True).start()
+
+    def _run_cpu_job(self, job_id: str) -> None:
+        try:
+            job = self.store.get_job(job_id)
+            phase_map = {
+                "provisioning": JobStatus.PROVISIONING, "running": JobStatus.RUNNING,
+                "collecting": JobStatus.COLLECTING, "destroying": JobStatus.DESTROYING,
+            }
+            try:
+                rc = self.cpu_executor.execute(job.spec, on_phase=lambda phase: self._transition(
+                    job_id, phase_map[phase]))
+            except Exception as exc:
+                self._transition(job_id, JobStatus.FAILED, error=str(exc))
+                return
+            if rc == 0:
+                self._transition(job_id, JobStatus.SUCCEEDED)
+            else:
+                self._transition(job_id, JobStatus.FAILED, error=f"podctl run exited {rc}",
+                                 exit_code=rc)
+        finally:
+            self._cpu_workers.discard(job_id)
 
     # -- operator actions --------------------------------------------------------
     def terminate_pod(self, pod_key: str) -> Pod:

@@ -1,8 +1,9 @@
+import threading
 import time
 from pathlib import Path
 
 from orchestrator.cpu import CPUJobSpec, DownloadSpec
-from orchestrator.executor import PodctlExecutor, build_run_argv
+from orchestrator.executor import PodctlExecutor, RunHandle, build_run_argv
 from orchestrator.schema import JobStatus, LifetimeMode
 
 
@@ -35,9 +36,9 @@ class FakeExecutor:
         self.rc = rc
         self.calls = []
 
-    def execute(self, spec, *, on_phase, on_instance=None, on_progress=None):
+    def execute(self, spec, *, on_phase, on_instance=None, on_progress=None, on_started=None):
         self.calls.append(spec.command)
-        for phase in ("provisioning", "running", "collecting", "destroying"):
+        for phase in ("allocating", "provisioning", "running", "collecting", "destroying"):
             on_phase(phase)
         return self.rc
 
@@ -99,7 +100,9 @@ def test_capacity_rejection_retried(monkeypatch):
     rc = PodctlExecutor().execute(_spec(), on_phase=phases.append, on_instance=instances.append)
     assert rc == 0 and calls["n"] == 2
     assert instances == ["abc123"]
-    assert phases == ["provisioning", "provisioning", "running", "collecting", "destroying"]
+    # One allocating across both attempts (no instance yet), then the
+    # full sequence once the second attempt creates one.
+    assert phases == ["allocating", "provisioning", "running", "collecting", "destroying"]
 
 
 def test_streaming_reports_instance_phases_and_progress_as_they_happen(monkeypatch):
@@ -118,7 +121,7 @@ def test_streaming_reports_instance_phases_and_progress_as_they_happen(monkeypat
                                   on_instance=instances.append, on_progress=progress.append)
     assert rc == 0
     assert instances == ["xyz789"]
-    assert phases == ["provisioning", "running", "collecting", "destroying"]
+    assert phases == ["allocating", "provisioning", "running", "collecting", "destroying"]
     assert progress == [10, 50]
 
 
@@ -143,6 +146,82 @@ def test_cpu_jobs_wait_for_auto_pod_creation(tmp_path):
         time.sleep(0.05)
     assert app.store.list_jobs()[0].status is JobStatus.SUCCEEDED
     assert fake.calls == ["python3 job.py"]
+
+
+class BlockingExecutor:
+    """Registers a fake handle, then blocks until abort() is called."""
+
+    def __init__(self):
+        self.aborted = threading.Event()
+        self.handle = None
+
+    def execute(self, spec, *, on_phase, on_instance=None, on_progress=None, on_started=None):
+        event = self.aborted
+
+        class FakeHandle:
+            def abort(self):
+                event.set()
+
+        self.handle = FakeHandle()
+        if on_started:
+            on_started(self.handle)
+        on_phase("allocating")
+        on_phase("provisioning")
+        if on_instance:
+            on_instance("pod123")
+        on_phase("running")
+        self.aborted.wait(timeout=10)  # abort() unblocks; then simulate a dead run
+        return 1
+
+
+def test_cancel_aborts_live_cpu_run_and_stays_cancelled(tmp_path):
+    from orchestrator import JobStore
+    from orchestrator.server import OrchestratorApp
+
+    fake = BlockingExecutor()
+    app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), cpu_executor=fake)
+    app.set_scheduler_running(True)
+    app.set_auto_pod_creation(True)
+    job = app.create_cpu_job(shape="cpu3c-2", image="python:3.12-slim", command="python3 job.py")
+    deadline = time.time() + 5
+    while time.time() < deadline and app.store.get_job(job.id).status is not JobStatus.RUNNING:
+        app.tick()
+        time.sleep(0.05)
+    assert app.store.get_job(job.id).status is JobStatus.RUNNING
+    assert app.cancel_job(job.id).status is JobStatus.CANCELLED
+    assert fake.aborted.wait(timeout=5)  # abort reached the executor, not just the DB
+    deadline = time.time() + 5
+    while time.time() < deadline and job.id in app._cpu_runs:
+        time.sleep(0.05)
+    # The worker's failed exit must not resurrect the job as failed.
+    assert app.store.get_job(job.id).status is JobStatus.CANCELLED
+
+
+def test_run_handle_abort_destroys_pod_and_kills_process(monkeypatch):
+    import signal as _signal
+    import subprocess as _sp
+    from orchestrator import executor as ex
+
+    destroyed, killed = [], []
+
+    class FakeProc:
+        pid = 4242
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(ex.subprocess, "run",
+                        lambda argv, **kw: destroyed.append(argv))
+    monkeypatch.setattr(ex.os, "killpg", lambda pid, sig: killed.append((pid, sig)))
+    handle = RunHandle(PodctlExecutor(podctl_bin="podctl"))
+    handle.instance_id = "pod123"
+    handle._proc = FakeProc()
+    handle.abort()
+    assert destroyed == [["podctl", "destroy", "pod123", "-y"]]
+    assert killed == [(4242, _signal.SIGTERM)]
 
 
 def test_failed_executor_marks_job_failed(tmp_path):

@@ -34,8 +34,9 @@ The child prompt for panel 1 says only this, in substance:
 
       {"tool": "write_file", "args": {"path": "panel.svg", "content": "<svg viewBox=\\"0 0 800 600\\">\\n<rect x=\\"0\\" y=\\"0\\" width=\\"800\\" height=\\"400\\" fill=\\"#87CEEB\\"/>\\n<circle cx=\\"650\\" cy=\\"110\\" r=\\"55\\" fill=\\"#FFD54F\\"/>\\n"}}
 
-  Then append more shapes (ground, buildings, figures) in chunks of
-  at most ~1200 characters each, every newline escaped as \n.
+  Then append more shapes (ground, buildings, figures) in a few
+  shapes per chunk, escaping newlines as \n. (The runtime tolerates
+  unescaped newlines now, but escaped is still cleaner.)
   Do not spawn subagents.
 - Finish with {"final": ...} that describes, precisely, what you
   drew -- the people, clothes, setting, colors -- and the state the

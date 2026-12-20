@@ -31,9 +31,10 @@ looks genuinely nice — this is the showpiece, not a smoke test. Aim for:
 Performance is the constraint: the final frame is 6400x3600 in 16 bands
 of 225 rows on 2-core boxes. Measure a low-res render first and extrapolate
 the band time; if the full fancy settings would take more than ~15 minutes
-per band, scale back in this order: supersampling 2x2 -> 1x1, DOF samples
-down, reflection depth 2. Do not drop shadows or the scene itself. Report
-the measured timing in your status reports.
+per band, scale back in this order: resolution first (6400x3600 -> 4800x2700
+-> 3200x1800, keeping 16 bands), then supersampling 2x2 -> 1x1, then DOF
+samples down, then reflection depth 2. Do not drop shadows or the scene
+itself. Report the measured timing in your status reports.
 
 Output: binary PPM (P6), plus a `--png` mode if you can manage it with
 `struct` + `zlib` only.

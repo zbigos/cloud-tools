@@ -74,17 +74,83 @@ def test_manual_kickoff_assigns_pending_and_scheduler_provisions(client):
     assert app.store.get_pod("glimmer-1.5-1.8Mctx:1").status.value == "terminated"
 
 
-def test_auto_pod_creation_only_when_allowed(client):
-    app, port = client
+def test_auto_pod_creation_only_when_allowed(tmp_path):
+    from orchestrator.discover import ExternalPod
+    app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), backend=DryRunBackend(),
+                          discover=lambda: [ExternalPod(
+                              instance_id="real-720k", name="podctl-glimmer-1.5-720kctx",
+                              status="running", shape="gpu:NVIDIA A40",
+                              model="glimmer-1.5-720kctx", cost_per_hr=0.59,
+                              provider="runpod")])
     job = app.store.create_job(
         MLJobSpec(prompt="p", model="glimmer-1.5-720kctx"), owner_id="user:zbign")
-    _req(port, "POST", "/action/scheduler", {"value": "start"})
+    app.set_scheduler_running(True)
     app.tick()  # auto off: nothing happens
     assert app.store.get_job(job.id).pod_key is None
-    _req(port, "POST", "/action/auto_pod_creation", {"value": "on"})
-    app.tick()
+    app.set_auto_pod_creation(True)
+    app.tick()  # adopts the running external pod; creates nothing
     assert app.store.get_job(job.id).pod_key == "glimmer-1.5-720kctx:1"
     assert app.store.get_job(job.id).status is JobStatus.RUNNING
+    assert app.store.get_pod("glimmer-1.5-720kctx:1").instance_id == "real-720k"
+
+
+def test_ml_job_waits_when_nothing_serves_its_model(tmp_path):
+    # No managed pod, no discovered instance: the job stays queued instead
+    # of getting a fabricated pod record. Instances exist independently.
+    app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), backend=DryRunBackend(),
+                          discover=lambda: [])
+    app.set_scheduler_running(True)
+    app.set_auto_pod_creation(True)
+    job = app.store.create_job(
+        MLJobSpec(prompt="p", model="glimmer-1.5-720kctx"), owner_id="user:zbign")
+    app.tick()
+    assert app.store.get_job(job.id).pod_key is None
+    assert app.store.get_job(job.id).status is JobStatus.QUEUED
+    assert app.store.list_pods() == []
+
+
+def test_ml_job_inspection_page_shows_input_trajectory_output(client):
+    app, port = client
+    from orchestrator.ml import ChatMessage
+    job = app.store.create_job(
+        MLJobSpec(prompt="What animal?", model="glimmer-1.5",
+                  system_prompt="be brief", max_turns=4),
+        owner_id="user:zbign", name="animal-inspect")
+    app.store.append_message(job.id, ChatMessage("system", "be brief"))
+    app.store.append_message(job.id, ChatMessage("user", "What animal?"))
+    app.store.append_message(job.id, ChatMessage(
+        "assistant", '{"tool": "report_status", "args": {"message": "thinking"}}'))
+    app.store.append_message(job.id, ChatMessage(
+        "tool", '{"ok": true}', name="report_status"))
+    ctx = app.store.get_ml_context(job.id)
+    ctx.state["status_reports"] = [{"at": "2026-12-20T10:00:00+00:00",
+                                    "progress_pct": 50, "message": "thinking"}]
+    ctx.summary = "I'd be a fox."
+    app.store.set_ml_context(job.id, ctx)
+
+    status, body = _req(port, "GET", f"/job/{job.id}")
+    assert status == 200
+    text = body.decode()
+    for expected in ("What animal?", "be brief", "thinking",
+                     "I&#x27;d be a fox.",  # html.escape of the apostrophe
+                     "Trajectory", "Input", "Output", "animal-inspect"):
+        assert expected in text, expected
+    status, body = _req(port, "GET", f"/api/job/{job.id}")
+    assert status == 200
+    payload = json.loads(body)
+    assert payload["job"]["name"] == "animal-inspect"
+    assert payload["context"]["summary"] == "I'd be a fox."
+    assert len(payload["context"]["messages"]) == 4
+
+
+def test_ml_job_inspection_page_404s_for_unknown_or_cpu(client):
+    app, port = client
+    assert _req(port, "GET", "/job/does-not-exist")[0] == 404
+    from orchestrator.cpu import CPUJobSpec
+    cpu_job = app.store.create_job(
+        CPUJobSpec(shape="cpu3c-2", image="python:3.12-slim", command="true"),
+        owner_id="user:zbign")
+    assert _req(port, "GET", f"/job/{cpu_job.id}")[0] == 404
 
 
 def test_no_terminate_pod_survives_job_completion(client):
@@ -151,3 +217,44 @@ def test_pod_cost_uses_shape_rate(client):
     entry = next(p for p in state["pods"] if p["pod_key"] == pod.pod_key)
     assert entry["rate_per_hr"] == 9.29
     assert entry["cost"] is not None and entry["cost"] < 0.01  # just created
+
+
+def test_terminated_pods_hidden_from_state_and_dashboard(client):
+    from orchestrator.pods import PodStatus
+    app, _ = client
+    pod = app.store.create_pod(
+        __import__("orchestrator").PodSpec(model="glimmer-1.5-720kctx",
+                                            shape="gpu:NVIDIA L40S"),
+        owner_id="user:zbign")
+    app.store.attach_pod_instance(pod.pod_key, "dryrun-x", provider="dryrun")
+    app.store.update_pod_status(pod.pod_key, PodStatus.TERMINATED)
+    assert all(p["pod_key"] != pod.pod_key for p in app.state()["pods"])
+    assert pod.pod_key not in render_dashboard(app)
+    # The record itself is kept in the DB for history.
+    assert app.store.get_pod(pod.pod_key).status is PodStatus.TERMINATED
+
+
+def test_managed_pod_priced_from_live_instance(tmp_path):
+    # An adopted pod on an A40 bills $0.59/hr from when the instance
+    # started, not from the catalogue (no A40 rate) or adoption time.
+    from datetime import datetime, timedelta, timezone
+    from orchestrator.discover import ExternalPod
+    started = datetime.now(timezone.utc) - timedelta(hours=2)
+    app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), discover=lambda: [
+        ExternalPod(instance_id="inst-9", name="podctl-glimmer-1.5-720kctx",
+                    status="running", shape="gpu:NVIDIA A40",
+                    model="glimmer-1.5-720kctx", cost_per_hr=0.59,
+                    provider="runpod", created_at=started)])
+    pod = app.store.create_pod(
+        __import__("orchestrator").PodSpec(model="glimmer-1.5-720kctx",
+                                            shape="gpu:NVIDIA A40"),
+        owner_id="user:zbign")
+    app.store.attach_pod_instance(pod.pod_key, "inst-9", provider="runpod")
+    entry = next(p for p in app.state()["pods"] if p["pod_key"] == pod.pod_key)
+    assert entry["rate_per_hr"] == 0.59
+    assert 1.0 < entry["cost"] < 1.2  # ~2 hours at $0.59/hr
+
+
+def test_shape_rate_includes_a40():
+    from orchestrator.catalog import shape_rate_per_hr
+    assert shape_rate_per_hr("gpu:NVIDIA A40") == 0.59

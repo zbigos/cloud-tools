@@ -1,16 +1,18 @@
-"""Orchestrator: job schema and SQLite-backed state store.
-
-For now this is deliberately only the schema + database. The runner
-(create -> setup -> runtime -> collect -> destroy, and the ML-agent loop)
-comes later and will sit on top of :class:`JobStore`.
+"""Orchestrator: job schema, SQLite-backed state store, daemon, agent runtime.
 
 Specs live in their own modules: :mod:`orchestrator.cpu` and
 :mod:`orchestrator.ml`, both subclassing the :class:`JobSpec` ABC in
-:mod:`orchestrator.schema`.
+:mod:`orchestrator.schema`. The daemon (:mod:`orchestrator.server`) runs
+the scheduler + web UI; CPU jobs run via ``podctl run``
+(:mod:`orchestrator.executor`) and ML jobs via the agent runtime
+(:mod:`orchestrator.agent`) inside sealed sandboxes
+(:mod:`orchestrator.sandbox`).
 """
 
+from .agent import AgentRuntime, HttpChatBackend, ScriptedBackend
 from .cpu import CPUJobSpec, DownloadSpec
 from .db_schema import SCHEMA_VERSION
+from .sandbox import BwrapSandbox, ExecResult, Sandbox, sandbox_available
 from .ml import ChatMessage, MLContext, MLJobSpec
 from .pods import POD_TRANSITIONS, Pod, PodSpec, PodStatus
 from .schema import (
@@ -35,10 +37,12 @@ from .store import (
 )
 
 __all__ = [
-    "ALLOWED_TRANSITIONS", "Artifact", "ArtifactKind", "ArtifactNotFoundError",
-    "CPUJobSpec", "ChatMessage", "DownloadSpec", "InvalidTransitionError",
+    "ALLOWED_TRANSITIONS", "AgentRuntime", "Artifact", "ArtifactKind",
+    "ArtifactNotFoundError", "BwrapSandbox", "CPUJobSpec", "ChatMessage",
+    "DownloadSpec", "ExecResult", "HttpChatBackend", "InvalidTransitionError",
     "Job", "JobError", "JobKind", "JobNotFoundError", "JobSpec", "JobStatus",
     "JobStore", "LifetimeMode", "MLContext", "MLJobSpec", "POD_TRANSITIONS",
-    "Pod", "PodSpec", "PodStatus", "SCHEMA_VERSION", "TERMINAL_STATUSES",
-    "default_db_path", "spec_from_dict",
+    "Pod", "PodSpec", "PodStatus", "SCHEMA_VERSION", "Sandbox",
+    "ScriptedBackend", "TERMINAL_STATUSES", "default_db_path",
+    "sandbox_available", "spec_from_dict",
 ]

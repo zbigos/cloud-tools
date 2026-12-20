@@ -306,6 +306,47 @@ class JobStore:
             conn.commit()
         return self.get_job(job_id)
 
+    def reopen(self, job_id: str) -> Job:
+        """Resume a terminal ML job (e.g. one that hit ``max_turns``).
+
+        ML jobs keep their context and workspace on disk, so a failed run
+        can be picked up again: the agent runtime resumes from the saved
+        messages instead of starting over. Only ML jobs may be reopened,
+        and only from a terminal status; the scheduler relaunches it on
+        its next tick.
+        """
+        job = self.get_job(job_id)
+        if job.kind is not JobKind.ML:
+            raise ValueError(f"job {job_id} is a {job.kind.value} job; only ML jobs can be reopened")
+        if not job.is_terminal:
+            raise ValueError(f"job {job_id} is {job.status.value}, not terminal; nothing to reopen")
+        with self._connect() as conn:
+            conn.execute("UPDATE jobs SET status=?, error=NULL, finished_at=NULL, "
+                         "updated_at=? WHERE id=?",
+                         (JobStatus.RUNNING.value, _iso(_now()), job_id))
+            conn.commit()
+        return self.get_job(job_id)
+
+    def set_max_turns(self, job_id: str, max_turns: int | None) -> Job:
+        """Change an ML job's turn budget (``None`` = unlimited).
+
+        The agent runtime re-reads the spec each turn, so this takes
+        effect on a job that is already running.
+        """
+        import dataclasses
+
+        from .ml import MLJobSpec
+
+        job = self.get_job(job_id)
+        if not isinstance(job.spec, MLJobSpec):
+            raise ValueError(f"job {job_id} is a {job.kind.value} job; max_turns is ML-only")
+        updated = dataclasses.replace(job.spec, max_turns=max_turns)
+        with self._connect() as conn:
+            conn.execute("UPDATE jobs SET spec_json=?, updated_at=? WHERE id=?",
+                         (updated.to_json(), _iso(_now()), job_id))
+            conn.commit()
+        return self.get_job(job_id)
+
     def attach_instance(self, job_id: str, instance_id: str, *,
                         provider: str, shape: str | None = None) -> Job:
         job = self.get_job(job_id)
@@ -387,8 +428,11 @@ class JobStore:
         if job.pod_key is not None and job.pod_key != pod_key:
             raise ValueError(f"job {job_id} is already on pod {job.pod_key}")
         with self._connect() as conn:
-            conn.execute("UPDATE jobs SET pod_key=?, updated_at=? WHERE id=?",
-                         (pod_key, _iso(_now()), job_id))
+            # Adopted pods already have an instance: the job inherits it,
+            # so job rows and pod rows never disagree about the instance.
+            conn.execute(
+                "UPDATE jobs SET pod_key=?, instance_id=?, provider=?, updated_at=? WHERE id=?",
+                (pod_key, pod.instance_id, pod.provider, _iso(_now()), job_id))
             conn.commit()
         return self.get_job(job_id)
 

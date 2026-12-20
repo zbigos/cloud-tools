@@ -31,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Protocol
 from urllib.parse import parse_qs, urlparse
 
+from .agent import AgentRuntime
 from .catalog import MODELS, shape_rate_per_hr
 from .cpu import CPUJobSpec
 from .discover import ExternalPod, discover_pods
@@ -76,7 +77,8 @@ class OrchestratorApp:
                  owner_id: str = "operator", tick_seconds: float = 5.0,
                  discover: Callable[[], list[ExternalPod]] | None = None,
                  discovery_ttl: float = 30.0,
-                 cpu_executor: PodctlExecutor | None = None) -> None:
+                 cpu_executor: PodctlExecutor | None = None,
+                 agent_runtime: AgentRuntime | None = None) -> None:
         self.store = store
         self.backend: PodBackend = backend if backend is not None else DryRunBackend()
         self.owner_id = owner_id
@@ -87,8 +89,10 @@ class OrchestratorApp:
         self._lock = threading.Lock()
         self.router = Router(store)
         self.cpu_executor = cpu_executor
+        self.agent_runtime = agent_runtime
         self._cpu_workers: set[str] = set()
         self._cpu_runs: dict[str, RunHandle] = {}  # live executor handles, by job id
+        self._ml_workers: set[str] = set()          # agent jobs with a live runtime thread
 
     # -- control flags (persisted in meta) -----------------------------------
     def scheduler_running(self) -> bool:
@@ -138,6 +142,7 @@ class OrchestratorApp:
             self._assign_queued_ml_jobs()  # and advance their jobs to running
             self._retire_pods()
             self._start_cpu_jobs()
+            self._start_ml_jobs()
 
     def _assign_queued_ml_jobs(self) -> None:
         # Queued jobs may need a pod; provisioning jobs just need their pod to be up.
@@ -148,12 +153,16 @@ class OrchestratorApp:
             if pod is None:
                 if not self.auto_pod_creation():
                     continue
+                # Reuse beats provisioning: attach to a managed pod with a
+                # free slot, else adopt an already-running external one.
+                # Instances exist independently of the orchestrator, so if
+                # nothing serves this model the job simply waits queued --
+                # we never invent a pod record for an instance that does
+                # not exist. ML jobs have no spend of their own; spend is a
+                # property of the instance.
                 pod = self.store.find_pod_for(job.spec.model)  # type: ignore[attr-defined]
-                if pod is None and job.spec.model in MODELS:  # type: ignore[attr-defined]
-                    info = MODELS[job.spec.model]  # type: ignore[attr-defined]
-                    pod = self.store.create_pod(
-                        PodSpec(model=info.model, shape=info.shape, max_jobs=info.max_jobs),
-                        owner_id=self.owner_id)
+                if pod is None:
+                    pod = self._adopt_external_pod(job)
                 if pod is not None:
                     self.store.assign_pod(job.id, pod.pod_key)
             # Assigned jobs advance queued -> provisioning -> running once the pod is up.
@@ -161,6 +170,38 @@ class OrchestratorApp:
                 self._transition(job.id, JobStatus.PROVISIONING)
                 if pod.status is PodStatus.RUNNING:
                     self._transition(job.id, JobStatus.RUNNING)
+
+    def _adopt_external_pod(self, job: Job) -> Pod | None:
+        """Reuse an already-running external pod serving ``job.spec.model``.
+
+        If podctl already has a live instance serving this preset (e.g. the
+        pod this session runs on), adopt it as a ``NO_TERMINATE`` pod record
+        instead of inventing a new pod. The instance is real and already
+        paid for; creating a second pod record for it would be a lie. The
+        agent runtime reaches the model through its chat endpoint, not
+        through this record -- this is bookkeeping, made truthful.
+        """
+        if job.spec.model not in MODELS:
+            return None
+        info = MODELS[job.spec.model]
+        adopted = {p.instance_id for p in self.store.list_pods() if p.instance_id}
+        for ext in self.external_pods():
+            if ext.status != "running" or ext.model != job.spec.model \
+                    or ext.instance_id in adopted:
+                continue
+            pod = self.store.create_pod(
+                PodSpec(model=info.model, shape=ext.shape or info.shape,
+                        lifetime=LifetimeMode.NO_TERMINATE, max_jobs=info.max_jobs),
+                owner_id=self.owner_id)
+            self.store.attach_pod_instance(pod.pod_key, ext.instance_id,
+                                           provider=ext.provider or "runpod")
+            self.store.update_pod_status(pod.pod_key, PodStatus.RUNNING)
+            self.router.emit(Event.POD_PROVISIONED,
+                             f"pod {pod.pod_key} adopted existing instance {ext.instance_id} ({ext.model})",
+                             payload={"pod_key": pod.pod_key, "instance_id": ext.instance_id,
+                                      "adopted": True})
+            return pod
+        return None
 
     def _provision_pods(self) -> None:
         for pod in self.store.list_pods(status=PodStatus.PROVISIONING):
@@ -198,6 +239,41 @@ class OrchestratorApp:
             self._cpu_workers.add(job.id)
             threading.Thread(target=self._run_cpu_job, args=(job.id,), daemon=True).start()
 
+    def _start_ml_jobs(self) -> None:
+        """Launch an agent-runtime worker per RUNNING ML job (if configured).
+
+        No-op without an ``agent_runtime``: ML jobs still advance
+        queued -> provisioning -> running, they just have no agent driving
+        them yet. The runtime works in a sealed local sandbox, so starting
+        it needs no instance; gating is only the scheduler flag (checked in
+        :meth:`tick`). CPU jobs the agent spawns are gated separately by
+        ``auto_pod_creation`` in :meth:`_start_cpu_jobs`.
+        """
+        if self.agent_runtime is None:
+            return
+        for job in self.store.list_jobs(kind=JobKind.ML, status=JobStatus.RUNNING):
+            if job.id in self._ml_workers:
+                continue
+            self._ml_workers.add(job.id)
+            threading.Thread(target=self._run_ml_job, args=(job.id,), daemon=True).start()
+
+    def _run_ml_job(self, job_id: str) -> None:
+        try:
+            assert self.agent_runtime is not None
+            self.agent_runtime.run(job_id)
+        except Exception as e:
+            # The runtime marks its own failures; this is the last resort
+            # for exceptions raised before it could take over.
+            try:
+                job = self.store.get_job(job_id)
+                if not job.is_terminal:
+                    self._transition(job_id, JobStatus.FAILED,
+                                     error=f"agent runtime crashed: {e}")
+            except Exception:
+                pass
+        finally:
+            self._ml_workers.discard(job_id)
+
     def _run_cpu_job(self, job_id: str) -> None:
         try:
             job = self.store.get_job(job_id)
@@ -209,9 +285,27 @@ class OrchestratorApp:
 
             def _on_phase(phase: str) -> None:
                 # A cancel may land while the executor is still streaming;
-                # terminal jobs must not move again.
-                if not self.store.get_job(job_id).is_terminal:
-                    self._transition(job_id, phase_map[phase])
+                # terminal jobs must not move again. podctl run can fail
+                # after creating the instance but before exec'ing the
+                # command (upload/SSH), so the stream may jump
+                # provisioning -> destroying: walk the canonical lifecycle
+                # instead of failing on an illegal jump.
+                job = self.store.get_job(job_id)
+                if job.is_terminal:
+                    return
+                order = [JobStatus.ALLOCATING, JobStatus.PROVISIONING,
+                         JobStatus.RUNNING, JobStatus.COLLECTING,
+                         JobStatus.DESTROYING]
+                target = phase_map[phase]
+                if target not in order:
+                    return
+                current = job.status
+                if current is JobStatus.QUEUED:
+                    self._transition(job_id, JobStatus.ALLOCATING)
+                    current = JobStatus.ALLOCATING
+                if current in order and order.index(current) < order.index(target):
+                    for step in order[order.index(current) + 1: order.index(target) + 1]:
+                        self._transition(job_id, step)
 
             def _on_instance(instance_id: str) -> None:
                 if not self.store.get_job(job_id).is_terminal:
@@ -326,14 +420,37 @@ class OrchestratorApp:
     # -- view --------------------------------------------------------------------
     def state(self) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
+        externals = self.external_pods()
+        by_instance = {p.instance_id: p for p in externals}
         pods = []
         for pod in self.store.list_pods():
-            rate = shape_rate_per_hr(pod.shape)
+            # Terminated pods are history, not current state: the dashboard
+            # and API show only live pods (the rows stay in the DB).
+            if pod.status is PodStatus.TERMINATED:
+                continue
+            # A pod bound to a live instance is priced from podctl's
+            # provider-reported rate and the instance's real start time,
+            # not from the catalogue estimate or the adoption time.
+            ext = by_instance.get(pod.instance_id or "")
+            rate = (ext.cost_per_hr if ext and ext.cost_per_hr is not None
+                    else shape_rate_per_hr(pod.shape))
             pods.append({**pod.to_dict(), "jobs_live": len(
                 [j for j in self.store.jobs_by_pod(pod.pod_key) if not j.is_terminal]),
                 "jobs_total": len(self.store.jobs_by_pod(pod.pod_key)),
-                "rate_per_hr": rate, "cost": _pod_cost(pod, rate, now)})
+                "rate_per_hr": rate,
+                "cost": _pod_cost(pod, rate, now,
+                                  started_at=ext.created_at if ext else None)})
         jobs = [j.to_dict() for j in self.store.list_jobs()]
+        # ML jobs with a peek into what the agent is doing: turn count and
+        # the latest status report it filed (see agent.py).
+        agents = []
+        for j in jobs:
+            if j["kind"] != JobKind.ML.value:
+                continue
+            ctx = self.store.get_ml_context(j["id"])
+            reports = ctx.state.get("status_reports") or []
+            agents.append({**j, "turns": len(ctx.messages),
+                           "last_report": reports[-1]["message"] if reports else "—"})
         return {
             "scheduler_running": self.scheduler_running(),
             "auto_pod_creation": self.auto_pod_creation(),
@@ -344,12 +461,13 @@ class OrchestratorApp:
             # external (unmanaged).
             # Managed pods (ML) and CPU jobs both appear in podctl's list once
             # provisioned: show them once, as managed. Only the rest are external.
-            "external_pods": [p.to_dict() for p in self.external_pods()
+            "external_pods": [p.to_dict() for p in externals
                               if p.instance_id not in {q["instance_id"] for q in pods if q.get("instance_id")}
                               and p.instance_id not in {j.get("instance_id") for j in jobs if j.get("instance_id")}],
             "pending": [j for j in jobs if j["status"] == JobStatus.QUEUED.value],
             "active": [j for j in jobs if j["status"] in {s.value for s in ACTIVE_STATUSES}],
             "finished": [j for j in jobs if j["status"] in {"succeeded", "failed", "cancelled"}][-20:],
+            "agents": agents[-20:],
             "burn_per_hr": sum(p["rate_per_hr"] or 0 for p in pods
                                if p["status"] in ("provisioning", "running")),
             "notifications": [n.to_dict() for n in self.store.list_notifications(limit=15)],
@@ -357,11 +475,13 @@ class OrchestratorApp:
         }
 
 
-def _pod_cost(pod: Pod, rate: float | None, now: datetime) -> float | None:
+def _pod_cost(pod: Pod, rate: float | None, now: datetime,
+              started_at: datetime | None = None) -> float | None:
     if rate is None:
         return None
     end = pod.terminated_at or now
-    return round(rate * max(0.0, (end - pod.created_at).total_seconds()) / 3600, 4)
+    start = started_at or pod.created_at
+    return round(rate * max(0.0, (end - start).total_seconds()) / 3600, 4)
 
 
 def _external_cost(created_at: Any, rate: float | None, now: datetime) -> float | None:
@@ -465,6 +585,13 @@ def render_dashboard(app: OrchestratorApp) -> str:
         }))
     pending = "".join(_job_row(j, with_cancel=True) for j in state["pending"]) or _empty(8, "Nothing pending.")
     active = "".join(_job_row(j, with_cancel=True) for j in state["active"]) or _empty(8, "Nothing active.")
+    agent_rows = "".join(render("agent_row.html", {
+        "name_link": f'<a href="/job/{_esc(j["id"])}">{_esc(j.get("name"))}</a>',
+        "model": _esc(j.get("spec", {}).get("model") or "—"),
+        "status": _esc(j["status"]), "turns": _esc(j.get("turns", 0)),
+        "last_report": _esc(j.get("last_report") or "—"),
+        "updated_at": _age(j.get("updated_at")),
+    }) for j in state["agents"]) or _empty(6, "No ML jobs.")
     finished = "".join(render("finished_row.html", {
         "name": _esc(j.get("name")), "kind": _esc(j["kind"]), "status": _esc(j["status"]),
         "finished_at": _fmt_dt(j.get("finished_at")), "error": _esc(j.get("error") or ""),
@@ -490,7 +617,55 @@ def render_dashboard(app: OrchestratorApp) -> str:
                        "no real instances are created."}) if state["dry_run"] else "",
         "pod_rows": "".join(rows) or _empty(11, "No pods."),
         "pending_rows": pending, "active_rows": active, "finished_rows": finished,
+        "agent_rows": agent_rows,
         "model_opts": model_opts, "shape_opts": shape_opts,
+    })
+
+
+def render_ml_job(app: OrchestratorApp, job_id: str) -> str:
+    """One ML job, inspected: input, trajectory, output.
+
+    Raises ``JobError`` for an unknown id and ``ValueError`` for a non-ML
+    job; the handler turns both into a 404 page.
+    """
+    job = app.store.get_job(job_id)
+    if job.kind is not JobKind.ML:
+        raise ValueError(f"job {job_id} is a {job.kind.value} job, not an ML job")
+    spec = job.spec
+    ctx = app.store.get_ml_context(job_id)
+    message_rows = "".join(render("message_row.html", {
+        "index": i + 1, "role": _esc(m.role),
+        "tool_name": f" ({_esc(m.name)})" if m.name else "",
+        "content": _esc(m.content),
+    }) for i, m in enumerate(ctx.messages)) or _empty(3, "No messages yet.")
+    report_rows = "".join(render("report_row.html", {
+        "at": _age(r.get("at")), "progress_pct": _esc(r.get("progress_pct") or "—"),
+        "message": _esc(r.get("message", "")),
+    }) for r in ctx.state.get("status_reports", [])) or _empty(3, "No status reports yet.")
+    children = [j for j in app.store.list_jobs() if j.parent_job_id == job_id]
+    child_rows = "".join(render("child_row.html", {
+        "name": _esc(j.name), "kind": _esc(j.kind.value), "status": _esc(j.status.value),
+        "progress_pct": _esc(j.progress_pct), "instance_id": _esc(j.instance_id or "—"),
+        "error": _esc(j.error or ""),
+    }) for j in children) or _empty(6, "No child jobs.")
+    workspace = (f"{app.agent_runtime.agents_root / job_id / 'workspace'}"
+                 if app.agent_runtime else "— (no agent runtime configured)")
+    return render("ml_job.html", {
+        "id": _esc(job.id), "id_short": _esc(job.id[:8]), "name": _esc(job.name),
+        "status": _esc(job.status.value), "model": _esc(spec.model),
+        "pod_key": _esc(job.pod_key or "—"), "instance_id": _esc(job.instance_id or "—"),
+        "owner_id": _esc(job.owner_id), "created_at": _fmt_dt(job.created_at),
+        "updated_at": _fmt_dt(job.updated_at), "bar": _bar(job.progress_pct),
+        "progress_pct": _esc(job.progress_pct),
+        "prompt": _esc(spec.prompt), "system_prompt": _esc(spec.system_prompt or "—"),
+        "max_turns": _esc(spec.max_turns or "—"),
+        "allowed_tools": _esc(", ".join(spec.allowed_tools) or "all"),
+        "inputs": _esc(", ".join(spec.inputs) or "—"), "output_dir": _esc(spec.output_dir or "—"),
+        "workspace": _esc(workspace),
+        "turn_count": len(ctx.messages), "version": ctx.version,
+        "message_rows": message_rows,
+        "summary": _esc(ctx.summary or "—"),
+        "report_rows": report_rows, "child_rows": child_rows,
     })
 
 
@@ -572,6 +747,26 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
                            "application/json")
             elif urlparse(self.path).path == "/notifications":
                 self._send(render_notifications(app).encode(), "text/html; charset=utf-8")
+            elif urlparse(self.path).path.startswith("/job/"):
+                try:
+                    body = render_ml_job(app, urlparse(self.path).path.removeprefix("/job/"))
+                except (JobError, ValueError) as exc:
+                    self._send(_error_page(str(exc)), "text/html; charset=utf-8", 404)
+                else:
+                    self._send(body.encode(), "text/html; charset=utf-8")
+            elif urlparse(self.path).path.startswith("/api/job/"):
+                try:
+                    job = app.store.get_job(urlparse(self.path).path.removeprefix("/api/job/"))
+                    if job.kind is not JobKind.ML:
+                        raise ValueError(f"job {job.id} is a {job.kind.value} job, not an ML job")
+                    payload = {"job": job.to_dict(),
+                               "context": app.store.get_ml_context(job.id).to_dict(),
+                               "children": [j.to_dict() for j in app.store.list_jobs()
+                                            if j.parent_job_id == job.id]}
+                except (JobError, ValueError) as exc:
+                    self._send(json.dumps({"error": str(exc)}).encode(), "application/json", 404)
+                else:
+                    self._send(json.dumps(payload, indent=2).encode(), "application/json")
             elif urlparse(self.path).path == "/":
                 self._send(render_dashboard(app).encode(), "text/html; charset=utf-8")
             else:

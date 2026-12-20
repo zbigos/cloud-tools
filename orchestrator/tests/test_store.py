@@ -63,6 +63,33 @@ def test_ml_job_can_skip_setup_and_succeed_from_running(store):
     assert store.update_status(job.id, JobStatus.SUCCEEDED).status is JobStatus.SUCCEEDED
 
 
+def test_reopen_terminal_ml_job(store):
+    job = store.create_job(ml_spec(), owner_id="user:zbign")
+    with pytest.raises(ValueError, match="not terminal"):
+        store.reopen(job.id)
+    store.update_status(job.id, JobStatus.PROVISIONING)
+    store.update_status(job.id, JobStatus.RUNNING)
+    store.update_status(job.id, JobStatus.FAILED, error="max_turns (80) exceeded")
+    reopened = store.reopen(job.id)
+    assert reopened.status is JobStatus.RUNNING
+    assert reopened.error is None and reopened.finished_at is None
+    cpu = store.create_job(cpu_spec(), owner_id="user:zbign")
+    store.update_status(cpu.id, JobStatus.ALLOCATING)
+    store.update_status(cpu.id, JobStatus.FAILED, error="boom")
+    with pytest.raises(ValueError, match="only ML jobs"):
+        store.reopen(cpu.id)
+
+
+def test_set_max_turns_on_ml_job(store):
+    job = store.create_job(ml_spec(max_turns=80), owner_id="user:zbign")
+    assert store.set_max_turns(job.id, 200).spec.max_turns == 200
+    assert store.get_job(job.id).spec.max_turns == 200
+    assert store.set_max_turns(job.id, None).spec.max_turns is None
+    cpu = store.create_job(cpu_spec(), owner_id="user:zbign")
+    with pytest.raises(ValueError, match="ML-only"):
+        store.set_max_turns(cpu.id, 10)
+
+
 def test_ownership_children_and_lineage(store):
     ml = store.create_job(ml_spec(), owner_id="user:zbign", name="agent")
     cpu = store.create_job(cpu_spec(), owner_id="user:zbign", parent_job_id=ml.id, name="worker")

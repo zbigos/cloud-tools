@@ -30,6 +30,11 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Run CPU jobs via `podctl run` (off by default; ML pods stay dry-run)")
     parser.add_argument("--base-dir", default=None,
                         help="Directory that relative upload/download paths in CPU specs resolve against")
+    parser.add_argument("--agent-http", default=None, metavar="BASE_URL",
+                        help="Enable the ML-agent runtime against an OpenAI-compatible chat "
+                             "endpoint, e.g. http://127.0.0.1:8088 from `podctl model tunnel`")
+    parser.add_argument("--agents-dir", default=None,
+                        help="Root for per-job agent workspaces (default: $XDG_DATA_HOME/orchestrator/agents)")
     return parser
 
 
@@ -45,6 +50,13 @@ def main(argv: list[str] | None = None) -> int:
                                   base_dir=Path(args.base_dir) if args.base_dir else None)
     app = OrchestratorApp(store, owner_id=args.owner, tick_seconds=args.tick, discover=discover,
                           cpu_executor=executor)
+    if args.agent_http:
+        from .agent import AgentRuntime, HttpChatBackend
+        app.agent_runtime = AgentRuntime(
+            store, app.router, backend=HttpChatBackend(args.agent_http),
+            transition=app._transition, notify_progress=app.notify_progress,
+            agents_root=args.agents_dir)
+        print(f"agent runtime: HTTP chat backend at {args.agent_http}", flush=True)
     server = make_server(app, args.host, args.port)
     print(f"orchestrator on http://{args.host}:{server.server_address[1]} "
           f"(db: {store.path}, scheduler {'running' if app.scheduler_running() else 'stopped'})",

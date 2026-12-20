@@ -38,19 +38,22 @@ Current burn: <b>${{burn}}/hr</b></p></header>
     <b>Automatic pod creation</b><br>
     <button type="submit" name="value" value="on" {{auto_on_disabled}}>Allow</button>
     <button type="submit" name="value" value="off" {{auto_off_disabled}}>Disallow</button>
-    <span class="note">When allowed, queued ML jobs get pods automatically (reusing a pod
-    with a free slot first) and queued CPU jobs are dispatched. When disallowed, jobs
-    stay queued; use "Kick off a pod" below for ML jobs.</span>
+    <span class="note">When allowed, queued ML jobs attach to a live pod serving their
+    model (a managed pod with a free slot first, else an already-running external one)
+    and queued CPU jobs are dispatched. When disallowed, jobs stay queued; use
+    "Kick off a pod" below for ML jobs.</span>
   </form>
 </section>
 {{dry_run_note}}
 
 <h2>Pods</h2>
-<p class="note">Orchestrator-managed pods first; pods discovered via podctl that the
-orchestrator does not manage are marked (unmanaged). Rates for unmanaged pods are
-provider-reported; the rest are catalogue estimates.</p>
-<table><tr><th>Pod</th><th>Model</th><th>Shape</th><th>Status</th><th>Lifetime</th>
-<th>Jobs live/total</th><th>Instance</th><th>Age</th><th>Rate</th><th>Cost</th><th></th></tr>
+<p class="note">The pod is the provider instance (first column, the thing that accrues
+cost); the orchestrator's own handle for it is under "Pod". Orchestrator-managed pods
+first; pods discovered via podctl that the orchestrator does not manage are marked
+(unmanaged). Rates are provider-reported when the pod is bound to a live instance,
+catalogue estimates otherwise.</p>
+<table><tr><th>Instance</th><th>Model</th><th>Shape</th><th>Status</th><th>Lifetime</th>
+<th>Jobs live/total</th><th>Pod</th><th>Age</th><th>Rate</th><th>Cost</th><th></th></tr>
 {{pod_rows}}</table>
 
 <h2>Pending (queued)</h2>
@@ -75,6 +78,12 @@ provider-reported; the rest are catalogue estimates.</p>
 <h2>Active</h2>
 <table><tr><th>Name</th><th>Kind</th><th>Model / Shape</th><th>Status</th>
 <th>Pod / Instance</th><th>Progress</th><th>Age</th><th></th></tr>{{active_rows}}</table>
+
+<h2>Agents</h2>
+<p class="note">ML jobs and what the agent last reported. Full reports also land on
+the <a href="/notifications">notifications</a> page.</p>
+<table><tr><th>Name</th><th>Model</th><th>Status</th><th>Turns</th>
+<th>Last status report</th><th>Updated</th></tr>{{agent_rows}}</table>
 
 <h2>Recently finished</h2>
 <table><tr><th>Name</th><th>Kind</th><th>Status</th><th>Finished</th><th>Error</th></tr>{{finished_rows}}</table>

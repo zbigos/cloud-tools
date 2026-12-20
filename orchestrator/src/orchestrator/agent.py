@@ -31,7 +31,7 @@ demos.
 from __future__ import annotations
 
 import json
-import re
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -103,7 +103,10 @@ class HttpChatBackend:
     def complete(self, messages: list[ChatMessage], *, model: str | None = None) -> str:
         payload: dict[str, Any] = {
             "model": model or "glimmer-1.5",
-            "messages": [{"role": m.role, "content": m.content} for m in messages],
+            # Tool results must carry their name: llama.cpp's chat template
+            # rejects a tool message with neither a name nor a tool_call_id.
+            "messages": [{"role": m.role, "content": m.content,
+                          **({"name": m.name} if m.name else {})} for m in messages],
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
             "stream": False,
@@ -114,14 +117,28 @@ class HttpChatBackend:
             headers={"Content-Type": "application/json",
                      **({"Authorization": f"Bearer {self.api_key}"} if self.api_key else {})},
             method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
-                body = json.loads(resp.read().decode())
-        except urllib.error.HTTPError as e:
-            detail = e.read().decode(errors="replace")[:500]
-            raise RuntimeError(f"chat backend HTTP {e.code}: {detail}") from e
-        except urllib.error.URLError as e:
-            raise RuntimeError(f"chat backend unreachable at {self.base_url}: {e.reason}") from e
+        last_error: Exception | None = None
+        for attempt, delay in enumerate((0.0, 2.0, 6.0)):
+            if delay:
+                time.sleep(delay)
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+                    body = json.loads(resp.read().decode())
+                break
+            except urllib.error.HTTPError as e:
+                if e.code >= 500 and attempt < 2:
+                    last_error = e
+                    e.close()
+                    continue
+                detail = e.read().decode(errors="replace")[:500]
+                raise RuntimeError(f"chat backend HTTP {e.code}: {detail}") from e
+            except urllib.error.URLError as e:
+                if attempt < 2:
+                    last_error = e
+                    continue
+                raise RuntimeError(f"chat backend unreachable at {self.base_url}: {e.reason}") from e
+        else:  # pragma: no cover - loop always breaks or raises
+            raise RuntimeError(f"chat backend failed: {last_error}")
         try:
             return str(body["choices"][0]["message"]["content"])
         except (KeyError, IndexError, TypeError) as e:

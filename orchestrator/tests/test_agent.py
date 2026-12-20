@@ -187,6 +187,66 @@ def test_scheduler_runs_ml_job_with_agent_runtime(tmp_path):
     assert app.state()["agents"][0]["turns"] >= 3
 
 
+def test_http_backend_forwards_tool_message_name(monkeypatch):
+    import urllib.request
+    from orchestrator.agent import HttpChatBackend
+    from orchestrator.ml import ChatMessage
+
+    seen = {}
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()
+
+    def fake_urlopen(req, timeout=None):
+        seen["payload"] = json.loads(req.data.decode())
+        return FakeResponse()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    reply = HttpChatBackend("http://127.0.0.1:9").complete(
+        [ChatMessage("tool", '{"ok": true}', name="send_message")], model="m")
+    assert reply == "ok"
+    assert seen["payload"]["messages"] == [
+        {"role": "tool", "content": '{"ok": true}', "name": "send_message"}]
+
+
+def test_http_backend_retries_5xx(monkeypatch):
+    import urllib.error
+    import urllib.request
+    from orchestrator.agent import HttpChatBackend
+    from orchestrator.ml import ChatMessage
+
+    attempts = []
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps({"choices": [{"message": {"content": "recovered"}}]}).encode()
+
+    def fake_urlopen(req, timeout=None):
+        attempts.append(1)
+        if len(attempts) < 2:
+            raise urllib.error.HTTPError(req.full_url, 500, "boom", {}, None)
+        return FakeResponse()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr("orchestrator.agent.time.sleep", lambda s: None)
+    assert HttpChatBackend("http://127.0.0.1:9").complete(
+        [ChatMessage("user", "hi")]) == "recovered"
+    assert len(attempts) == 2
+
+
 def test_scheduler_without_runtime_leaves_ml_jobs_running(tmp_path):
     app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), backend=DryRunBackend(),
                           discover=lambda: [])

@@ -553,7 +553,8 @@ def render_dashboard(app: OrchestratorApp) -> str:
     pending = "".join(_job_row(j, with_cancel=True) for j in state["pending"]) or _empty(8, "Nothing pending.")
     active = "".join(_job_row(j, with_cancel=True) for j in state["active"]) or _empty(8, "Nothing active.")
     agent_rows = "".join(render("agent_row.html", {
-        "name": _esc(j.get("name")), "model": _esc(j.get("spec", {}).get("model") or "—"),
+        "name_link": f'<a href="/job/{_esc(j["id"])}">{_esc(j.get("name"))}</a>',
+        "model": _esc(j.get("spec", {}).get("model") or "—"),
         "status": _esc(j["status"]), "turns": _esc(j.get("turns", 0)),
         "last_report": _esc(j.get("last_report") or "—"),
         "updated_at": _age(j.get("updated_at")),
@@ -585,6 +586,53 @@ def render_dashboard(app: OrchestratorApp) -> str:
         "pending_rows": pending, "active_rows": active, "finished_rows": finished,
         "agent_rows": agent_rows,
         "model_opts": model_opts, "shape_opts": shape_opts,
+    })
+
+
+def render_ml_job(app: OrchestratorApp, job_id: str) -> str:
+    """One ML job, inspected: input, trajectory, output.
+
+    Raises ``JobError`` for an unknown id and ``ValueError`` for a non-ML
+    job; the handler turns both into a 404 page.
+    """
+    job = app.store.get_job(job_id)
+    if job.kind is not JobKind.ML:
+        raise ValueError(f"job {job_id} is a {job.kind.value} job, not an ML job")
+    spec = job.spec
+    ctx = app.store.get_ml_context(job_id)
+    message_rows = "".join(render("message_row.html", {
+        "index": i + 1, "role": _esc(m.role),
+        "tool_name": f" ({_esc(m.name)})" if m.name else "",
+        "content": _esc(m.content),
+    }) for i, m in enumerate(ctx.messages)) or _empty(3, "No messages yet.")
+    report_rows = "".join(render("report_row.html", {
+        "at": _age(r.get("at")), "progress_pct": _esc(r.get("progress_pct") or "—"),
+        "message": _esc(r.get("message", "")),
+    }) for r in ctx.state.get("status_reports", [])) or _empty(3, "No status reports yet.")
+    children = [j for j in app.store.list_jobs() if j.parent_job_id == job_id]
+    child_rows = "".join(render("child_row.html", {
+        "name": _esc(j.name), "kind": _esc(j.kind.value), "status": _esc(j.status.value),
+        "progress_pct": _esc(j.progress_pct), "instance_id": _esc(j.instance_id or "—"),
+        "error": _esc(j.error or ""),
+    }) for j in children) or _empty(6, "No child jobs.")
+    workspace = (f"{app.agent_runtime.agents_root / job_id / 'workspace'}"
+                 if app.agent_runtime else "— (no agent runtime configured)")
+    return render("ml_job.html", {
+        "id": _esc(job.id), "id_short": _esc(job.id[:8]), "name": _esc(job.name),
+        "status": _esc(job.status.value), "model": _esc(spec.model),
+        "pod_key": _esc(job.pod_key or "—"), "instance_id": _esc(job.instance_id or "—"),
+        "owner_id": _esc(job.owner_id), "created_at": _fmt_dt(job.created_at),
+        "updated_at": _fmt_dt(job.updated_at), "bar": _bar(job.progress_pct),
+        "progress_pct": _esc(job.progress_pct),
+        "prompt": _esc(spec.prompt), "system_prompt": _esc(spec.system_prompt or "—"),
+        "max_turns": _esc(spec.max_turns or "—"),
+        "allowed_tools": _esc(", ".join(spec.allowed_tools) or "all"),
+        "inputs": _esc(", ".join(spec.inputs) or "—"), "output_dir": _esc(spec.output_dir or "—"),
+        "workspace": _esc(workspace),
+        "turn_count": len(ctx.messages), "version": ctx.version,
+        "message_rows": message_rows,
+        "summary": _esc(ctx.summary or "—"),
+        "report_rows": report_rows, "child_rows": child_rows,
     })
 
 
@@ -666,6 +714,26 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
                            "application/json")
             elif urlparse(self.path).path == "/notifications":
                 self._send(render_notifications(app).encode(), "text/html; charset=utf-8")
+            elif urlparse(self.path).path.startswith("/job/"):
+                try:
+                    body = render_ml_job(app, urlparse(self.path).path.removeprefix("/job/"))
+                except (JobError, ValueError) as exc:
+                    self._send(_error_page(str(exc)), "text/html; charset=utf-8", 404)
+                else:
+                    self._send(body.encode(), "text/html; charset=utf-8")
+            elif urlparse(self.path).path.startswith("/api/job/"):
+                try:
+                    job = app.store.get_job(urlparse(self.path).path.removeprefix("/api/job/"))
+                    if job.kind is not JobKind.ML:
+                        raise ValueError(f"job {job.id} is a {job.kind.value} job, not an ML job")
+                    payload = {"job": job.to_dict(),
+                               "context": app.store.get_ml_context(job.id).to_dict(),
+                               "children": [j.to_dict() for j in app.store.list_jobs()
+                                            if j.parent_job_id == job.id]}
+                except (JobError, ValueError) as exc:
+                    self._send(json.dumps({"error": str(exc)}).encode(), "application/json", 404)
+                else:
+                    self._send(json.dumps(payload, indent=2).encode(), "application/json")
             elif urlparse(self.path).path == "/":
                 self._send(render_dashboard(app).encode(), "text/html; charset=utf-8")
             else:

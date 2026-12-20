@@ -109,6 +109,50 @@ def test_ml_job_waits_when_nothing_serves_its_model(tmp_path):
     assert app.store.list_pods() == []
 
 
+def test_ml_job_inspection_page_shows_input_trajectory_output(client):
+    app, port = client
+    from orchestrator.ml import ChatMessage
+    job = app.store.create_job(
+        MLJobSpec(prompt="What animal?", model="glimmer-1.5",
+                  system_prompt="be brief", max_turns=4),
+        owner_id="user:zbign", name="animal-inspect")
+    app.store.append_message(job.id, ChatMessage("system", "be brief"))
+    app.store.append_message(job.id, ChatMessage("user", "What animal?"))
+    app.store.append_message(job.id, ChatMessage(
+        "assistant", '{"tool": "report_status", "args": {"message": "thinking"}}'))
+    app.store.append_message(job.id, ChatMessage(
+        "tool", '{"ok": true}', name="report_status"))
+    ctx = app.store.get_ml_context(job.id)
+    ctx.state["status_reports"] = [{"at": "2026-12-20T10:00:00+00:00",
+                                    "progress_pct": 50, "message": "thinking"}]
+    ctx.summary = "I'd be a fox."
+    app.store.set_ml_context(job.id, ctx)
+
+    status, body = _req(port, "GET", f"/job/{job.id}")
+    assert status == 200
+    text = body.decode()
+    for expected in ("What animal?", "be brief", "thinking",
+                     "I&#x27;d be a fox.",  # html.escape of the apostrophe
+                     "Trajectory", "Input", "Output", "animal-inspect"):
+        assert expected in text, expected
+    status, body = _req(port, "GET", f"/api/job/{job.id}")
+    assert status == 200
+    payload = json.loads(body)
+    assert payload["job"]["name"] == "animal-inspect"
+    assert payload["context"]["summary"] == "I'd be a fox."
+    assert len(payload["context"]["messages"]) == 4
+
+
+def test_ml_job_inspection_page_404s_for_unknown_or_cpu(client):
+    app, port = client
+    assert _req(port, "GET", "/job/does-not-exist")[0] == 404
+    from orchestrator.cpu import CPUJobSpec
+    cpu_job = app.store.create_job(
+        CPUJobSpec(shape="cpu3c-2", image="python:3.12-slim", command="true"),
+        owner_id="user:zbign")
+    assert _req(port, "GET", f"/job/{cpu_job.id}")[0] == 404
+
+
 def test_no_terminate_pod_survives_job_completion(client):
     app, _ = client
     app.set_scheduler_running(True)

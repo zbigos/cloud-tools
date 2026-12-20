@@ -99,6 +99,21 @@ def test_agent_spawns_cpu_job_as_child(tmp_path):
     assert children[0].id in tool_msgs[0].content
 
 
+def test_spawn_cpu_job_stages_paths_into_workspace(tmp_path):
+    spec = {"shape": "cpu3c-2", "image": "python:3.12-slim",
+            "command": "python3 raytracer.py", "upload": ".",
+            "downloads": [{"remote": "band0.ppm", "local": "band0.ppm"}]}
+    store, backend, runtime = _runtime(
+        tmp_path, [json.dumps({"tool": "spawn_cpu_job", "args": {"spec": spec}}),
+                   json.dumps({"final": "done"})])
+    job = _ml_job(store)
+    assert runtime.run(job.id).status is JobStatus.SUCCEEDED
+    child = [j for j in store.list_jobs() if j.parent_job_id == job.id][0]
+    workspace = tmp_path / "agents" / job.id / "workspace"
+    assert child.spec.upload == str(workspace)
+    assert child.spec.downloads[0].local == str(workspace / "band0.ppm")
+
+
 def test_agent_invalid_cpu_spec_gets_error_and_recovers(tmp_path):
     replies = [
         json.dumps({"tool": "spawn_cpu_job", "args": {"spec": {"shape": "cpu3c-2"}}}),

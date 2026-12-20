@@ -31,8 +31,10 @@ Fix problems before spending money on pods.
 ## 3. Test-render on the cheapest box
 
 Spawn one CPU job on `cpu3c-2` (image `python:3.12-slim`, upload `.`,
-download the test render). Wait for it with `job_status` and confirm it
-succeeded. Only then go wide.
+download the test render). Relative upload/download paths are relative to
+your workspace: the runtime uploads your workspace and downloads results
+back into it. Wait for it with `job_status` and confirm it succeeded.
+Only then go wide.
 
 ## 4. Render the full image in 16 parts
 

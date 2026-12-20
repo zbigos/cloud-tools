@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 import time
 import urllib.error
+from dataclasses import replace
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -72,7 +73,9 @@ Rules:
      "disk_gb": 10, "lifetime": "terminate_when_done"}
   "cpu3c-2" is the cheapest shape. The spec is validated before the job is
   created; poll its progress with job_status. The job runs after you
-  submit it, so submit all independent parts, then wait.
+  submit it, so submit all independent parts, then wait. Relative
+  upload/download paths are relative to your workspace: the runtime
+  uploads your workspace and downloads results back into it.
 - Finish only with {"final": ...} once the work is verified, not merely
   attempted."""
 
@@ -374,6 +377,17 @@ class AgentRuntime:
             cpu_spec = CPUJobSpec.from_dict(spec_dict)
         except Exception as e:
             return {"error": f"invalid CPUJobSpec: {e}"}
+        # Stage relative paths into the agent's workspace: the executor
+        # resolves them against its own base dir, so without this the pod
+        # would upload the wrong files and downloads would land outside
+        # the sandbox the agent stitches in. Absolute paths pass through.
+        if cpu_spec.upload and not Path(cpu_spec.upload).is_absolute():
+            cpu_spec = replace(cpu_spec, upload=str(sandbox.workspace / cpu_spec.upload))
+        if cpu_spec.downloads:
+            cpu_spec = replace(cpu_spec, downloads=tuple(
+                replace(d, local=str(sandbox.workspace / d.local))
+                if not Path(d.local).is_absolute() else d
+                for d in cpu_spec.downloads))
         child = self.store.create_job(cpu_spec, owner_id=job.owner_id,
                                       parent_job_id=job.id)
         return {"ok": True, "job_id": child.id, "name": child.name,

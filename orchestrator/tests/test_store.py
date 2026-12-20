@@ -5,7 +5,8 @@ import pytest
 
 from orchestrator import (
     ArtifactKind, ChatMessage, CPUJobSpec, InvalidTransitionError, JobKind,
-    JobNotFoundError, JobStatus, MLContext, MLJobSpec, JobStore, default_db_path,
+    JobNotFoundError, JobStatus, LifetimeMode, MLContext, MLJobSpec, JobStore,
+    PodSpec, PodStatus, default_db_path,
 )
 
 
@@ -19,7 +20,8 @@ def cpu_spec(**kw):
 
 
 def ml_spec(**kw):
-    return MLJobSpec(prompt="Do the thing.", model="glimmer-1.5-1.8Mctx",
+    return MLJobSpec(prompt=kw.pop("prompt", "Do the thing."),
+                     model=kw.pop("model", "glimmer-1.5-1.8Mctx"),
                      allowed_tools=("cpu_job",), **kw)
 
 
@@ -99,16 +101,58 @@ def test_ml_context_seeded_updated_and_appended(store):
         store.get_ml_context(cpu.id)
 
 
+def test_pods_are_named_by_load_and_jobs_attach_via_pod(store):
+    assert store.find_pod_for("glimmer-1.5-1.8Mctx") is None
+    pod = store.create_pod(PodSpec(model="glimmer-1.5-1.8Mctx", shape="gpu:NVIDIA A100 80GB PCIe",
+                                   max_jobs=2), owner_id="user:zbign")
+    assert pod.pod_key == "glimmer-1.5-1.8Mctx:1"  # orchestrator names it, not the spec
+    assert store.find_pod_for("glimmer-1.5-1.8Mctx") == pod
+    a = store.create_job(ml_spec(), owner_id="user:zbign")
+    b = store.create_job(ml_spec(prompt="Other."), owner_id="user:zbign")
+    store.assign_pod(a.id, pod.pod_key)
+    store.assign_pod(b.id, pod.pod_key)
+    assert store.find_pod_for("glimmer-1.5-1.8Mctx") is None  # at max_jobs=2
+    assert {j.id for j in store.jobs_by_pod(pod.pod_key)} == {a.id, b.id}
+    # a third job gets the next pod
+    assert store.create_pod(PodSpec(model="glimmer-1.5-1.8Mctx", shape="gpu:NVIDIA A100 80GB PCIe"),
+                            owner_id="user:zbign").pod_key == "glimmer-1.5-1.8Mctx:2"
+    # attach via the pod: both jobs see the instance
+    store.attach_pod_instance(pod.pod_key, "inst-1", provider="runpod")
+    assert {j.id for j in store.list_jobs(instance_id="inst-1")} == {a.id, b.id}
+    store.update_pod_status(pod.pod_key, PodStatus.RUNNING)
+    with pytest.raises(InvalidTransitionError):
+        store.update_pod_status(pod.pod_key, PodStatus.PROVISIONING)
+
+
+def test_pod_assignment_guards(store):
+    pod = store.create_pod(PodSpec(model="glimmer-1.5-1.8Mctx", shape="gpu:X"), owner_id="u")
+    wrong_model = store.create_job(ml_spec(prompt="p", model="other-model"), owner_id="u")
+    with pytest.raises(ValueError):
+        store.assign_pod(wrong_model.id, pod.pod_key)
+    cpu = store.create_job(cpu_spec(), owner_id="u")
+    with pytest.raises(ValueError):
+        store.assign_pod(cpu.id, pod.pod_key)
+    with pytest.raises(ValueError):  # ML jobs never attach an instance directly
+        store.attach_instance(store.create_job(ml_spec(), owner_id="u").id, "i", provider="p")
+
+
+def test_cpu_lifetime_persists(store):
+    job = store.create_job(
+        cpu_spec(lifetime=LifetimeMode.TERMINATE_TIME_BOUND, lifetime_bound_s=1800),
+        owner_id="user:zbign")
+    assert store.get_job(job.id).spec.lifetime is LifetimeMode.TERMINATE_TIME_BOUND  # type: ignore[attr-defined]
+
+
 def test_persistence_and_schema_version(tmp_path):
     path = tmp_path / "jobs.db"
     JobStore(path).create_job(cpu_spec(), owner_id="user:zbign")
     reopened = JobStore(path)
-    assert reopened.schema_version() == "1"
+    assert reopened.schema_version() == "2"
     assert len(reopened.list_jobs()) == 1
     assert json.loads(reopened.get_job(reopened.list_jobs()[0].id).spec.to_json())["shape"] == "cpu3c-8"
     with sqlite3.connect(path) as conn:  # the file really is sqlite, and WAL left sidecars only
         assert conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall() \
-            == [("artifacts",), ("jobs",), ("meta",), ("ml_contexts",)]
+            == [("artifacts",), ("jobs",), ("meta",), ("ml_contexts",), ("pods",)]
 
 
 def test_default_db_path_honours_env(monkeypatch, tmp_path):

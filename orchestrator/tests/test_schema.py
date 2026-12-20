@@ -2,7 +2,7 @@ import pytest
 
 from orchestrator import (
     ALLOWED_TRANSITIONS, CPUJobSpec, ChatMessage, DownloadSpec, Job, JobKind,
-    JobStatus, MLContext, MLJobSpec, spec_from_dict,
+    JobSpec, JobStatus, LifetimeMode, MLContext, MLJobSpec, spec_from_dict,
 )
 from orchestrator.schema import _jsonable
 
@@ -22,9 +22,57 @@ def test_cpu_spec_rejects_bad_values():
     with pytest.raises(ValueError):
         CPUJobSpec(shape="cpu3c-2", image="x", command="true", disk_gb=0)
     with pytest.raises(ValueError):
-        CPUJobSpec(shape="cpu3c-2", image="x", command="true", max_runtime_s=-1)
-    with pytest.raises(ValueError):
         CPUJobSpec.from_dict({"shape": "cpu3c-2", "image": "x", "command": "true", "bogus": 1})
+    # legacy field is gone: lifetime control is lifetime + lifetime_bound_s
+    with pytest.raises(ValueError):
+        CPUJobSpec.from_dict({"shape": "cpu3c-2", "image": "x", "command": "true",
+                              "max_runtime_s": 60})
+
+
+def test_specs_are_job_spec_abc_subclasses():
+    cpu = CPUJobSpec(shape="s", image="i", command="c")
+    ml = MLJobSpec(prompt="p", model="m")
+    assert isinstance(cpu, JobSpec) and isinstance(ml, JobSpec)
+    assert cpu.kind is JobKind.CPU and ml.kind is JobKind.ML
+    assert cpu.lifetime is LifetimeMode.TERMINATE_WHEN_DONE and cpu.lifetime_bound_s is None
+
+
+def test_lifetime_time_bound_requires_bound():
+    bound = CPUJobSpec(shape="s", image="i", command="c",
+                       lifetime=LifetimeMode.TERMINATE_TIME_BOUND, lifetime_bound_s=1800)
+    assert bound.to_dict()["lifetime"] == "terminate_time_bound"
+    assert CPUJobSpec.from_json(bound.to_json()) == bound
+    with pytest.raises(ValueError):
+        CPUJobSpec(shape="s", image="i", command="c", lifetime=LifetimeMode.TERMINATE_TIME_BOUND)
+    with pytest.raises(ValueError):
+        CPUJobSpec(shape="s", image="i", command="c",
+                   lifetime=LifetimeMode.TERMINATE_TIME_BOUND, lifetime_bound_s=-5)
+    with pytest.raises(ValueError):  # a bound only makes sense for TIME_BOUND
+        CPUJobSpec(shape="s", image="i", command="c", lifetime_bound_s=60)
+    with pytest.raises(ValueError):
+        CPUJobSpec(shape="s", image="i", command="c",
+                   lifetime=LifetimeMode.NO_TERMINATE, lifetime_bound_s=60)
+    with pytest.raises(ValueError):
+        CPUJobSpec.from_dict({"shape": "s", "image": "i", "command": "c", "lifetime": "forever"})
+
+
+def test_ml_spec_is_agent_only_no_lifetime_or_cost():
+    # Lifetime and pod assignment belong to the Pod, not the agent spec.
+    spec = MLJobSpec(prompt="p", model="m")
+    assert MLJobSpec.from_json(spec.to_json()) == spec
+    for bad in ({"lifetime": "no_terminate"}, {"lifetime_bound_s": 60},
+                {"pod_key": "x:1"}, {"max_cost_per_hr": 1.0}):
+        with pytest.raises(ValueError):
+            MLJobSpec.from_dict({"prompt": "p", "model": "m", **bad})
+
+
+def test_pod_spec_lifetime():
+    from orchestrator import PodSpec
+    pod = PodSpec(model="glimmer-1.5-1.8Mctx", shape="gpu:NVIDIA A100 80GB PCIe")
+    assert pod.lifetime is LifetimeMode.TERMINATE_WHEN_DONE and pod.max_jobs == 4
+    assert PodSpec.from_json(pod.to_json()) == pod
+    with pytest.raises(ValueError):  # TIME_BOUND needs a bound, as on CPU specs
+        PodSpec(model="m", shape="s", lifetime=LifetimeMode.TERMINATE_TIME_BOUND)
 
 
 def test_ml_spec_round_trip_and_context():

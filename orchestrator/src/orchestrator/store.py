@@ -9,8 +9,8 @@ repo by default (``$ORCHESTRATOR_DB``, else
 git-ignored. Pass an explicit path (e.g. a ``tmp_path`` in tests) to use
 it anywhere else.
 
-Schema version is recorded in the ``meta`` table; :meth:`JobStore.__init__`
-creates all tables idempotently.
+DDL and versioning live in :mod:`orchestrator.db_schema`; :meth:`JobStore.__init__`
+creates all tables idempotently via ``init_db``.
 """
 
 from __future__ import annotations
@@ -25,21 +25,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from .cpu import CPUJobSpec
+from .db_schema import SCHEMA_VERSION, init_db
+from .ml import ChatMessage, MLContext, MLJobSpec
+from .pods import POD_TRANSITIONS, Pod, PodSpec, PodStatus
 from .schema import (
     ALLOWED_TRANSITIONS,
     TERMINAL_STATUSES,
     ArtifactKind,
-    ChatMessage,
-    CPUJobSpec,
     Job,
     JobKind,
     JobStatus,
-    MLContext,
-    MLJobSpec,
     spec_from_dict,
 )
-
-SCHEMA_VERSION = "1"
 
 
 class JobError(Exception):
@@ -109,66 +107,12 @@ def _parse(ts: str | None) -> datetime | None:
     return datetime.fromisoformat(ts) if ts else None
 
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS meta (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS jobs (
-    id            TEXT PRIMARY KEY,
-    kind          TEXT NOT NULL,
-    status        TEXT NOT NULL,
-    owner_id      TEXT NOT NULL,
-    parent_job_id TEXT REFERENCES jobs(id),
-    name          TEXT,
-    spec_json     TEXT NOT NULL,
-    progress_pct  REAL NOT NULL DEFAULT 0.0,
-    instance_id   TEXT,
-    provider      TEXT,
-    shape         TEXT,
-    error         TEXT,
-    exit_code     INTEGER,
-    created_at    TEXT NOT NULL,
-    updated_at    TEXT NOT NULL,
-    started_at    TEXT,
-    finished_at   TEXT
-);
-CREATE INDEX IF NOT EXISTS jobs_owner ON jobs(owner_id);
-CREATE INDEX IF NOT EXISTS jobs_parent ON jobs(parent_job_id);
-CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
-CREATE INDEX IF NOT EXISTS jobs_kind ON jobs(kind);
-CREATE TABLE IF NOT EXISTS artifacts (
-    id          TEXT PRIMARY KEY,
-    job_id      TEXT NOT NULL REFERENCES jobs(id),
-    kind        TEXT NOT NULL,
-    name        TEXT NOT NULL,
-    path        TEXT,
-    remote_path TEXT,
-    sha256      TEXT,
-    size_bytes  INTEGER,
-    media_type  TEXT,
-    metadata_json TEXT NOT NULL DEFAULT '{}',
-    created_at  TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS artifacts_job ON artifacts(job_id);
-CREATE TABLE IF NOT EXISTS ml_contexts (
-    job_id      TEXT PRIMARY KEY REFERENCES jobs(id),
-    version     INTEGER NOT NULL,
-    context_json TEXT NOT NULL,
-    updated_at  TEXT NOT NULL
-);
-"""
-
-
 class JobStore:
     def __init__(self, path: str | Path | None = None):
         self.path = Path(path).expanduser() if path else default_db_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
-            conn.executescript(_SCHEMA)
-            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
-                         (SCHEMA_VERSION,))
-            conn.commit()
+            init_db(conn)
 
     # -- plumbing -----------------------------------------------------------
     @contextmanager
@@ -195,7 +139,7 @@ class JobStore:
             owner_id=row["owner_id"],
             spec=spec_from_dict(kind, json.loads(row["spec_json"])),
             created_at=_parse(row["created_at"]), updated_at=_parse(row["updated_at"]),
-            name=row["name"], parent_job_id=row["parent_job_id"],
+            name=row["name"], parent_job_id=row["parent_job_id"], pod_key=row["pod_key"],
             progress_pct=row["progress_pct"], instance_id=row["instance_id"],
             provider=row["provider"], shape=row["shape"], error=row["error"],
             exit_code=row["exit_code"], started_at=_parse(row["started_at"]),
@@ -207,7 +151,7 @@ class JobStore:
                    parent_job_id: str | None = None, name: str | None = None) -> Job:
         if not owner_id.strip():
             raise ValueError("owner_id must be non-empty")
-        kind = JobKind.CPU if isinstance(spec, CPUJobSpec) else JobKind.ML
+        kind = spec.kind
         if parent_job_id is not None:
             self.get_job(parent_job_id)  # raises JobNotFoundError for a dangling parent
         now = _now()
@@ -238,16 +182,21 @@ class JobStore:
 
     def list_jobs(self, *, owner_id: str | None = None, parent_job_id: str | None = None,
                   kind: JobKind | None = None, status: JobStatus | None = None,
+                  instance_id: str | None = None, pod_key: str | None = None,
                   limit: int | None = None) -> list[Job]:
         where, params = [], []
         if owner_id is not None:
             where.append("owner_id = ?"); params.append(owner_id)
         if parent_job_id is not None:
             where.append("parent_job_id = ?"); params.append(parent_job_id)
+        if pod_key is not None:
+            where.append("pod_key = ?"); params.append(pod_key)
         if kind is not None:
             where.append("kind = ?"); params.append(kind.value)
         if status is not None:
             where.append("status = ?"); params.append(status.value)
+        if instance_id is not None:  # jobs sharing one pod (ML jobs); CPU jobs are 1:1
+            where.append("instance_id = ?"); params.append(instance_id)
         sql = "SELECT * FROM jobs" + (f" WHERE {' AND '.join(where)}" if where else "")
         sql += " ORDER BY created_at, id" + (f" LIMIT {int(limit)}" if limit else "")
         with self._connect() as conn:
@@ -304,7 +253,9 @@ class JobStore:
 
     def attach_instance(self, job_id: str, instance_id: str, *,
                         provider: str, shape: str | None = None) -> Job:
-        self.get_job(job_id)
+        job = self.get_job(job_id)
+        if job.kind is JobKind.ML:
+            raise ValueError(f"ML job {job_id} runs on a Pod; use assign_pod / attach_pod_instance")
         if not instance_id.strip() or not provider.strip():
             raise ValueError("instance_id and provider must be non-empty")
         with self._connect() as conn:
@@ -312,6 +263,120 @@ class JobStore:
                          (instance_id, provider, shape, _iso(_now()), job_id))
             conn.commit()
         return self.get_job(job_id)
+
+    # -- pods (ML jobs only; CPU jobs own their instance directly) ----------
+    def create_pod(self, spec: PodSpec, *, owner_id: str) -> Pod:
+        """Create a pod, naming it ``"<model>:<n>"`` after how many pods
+        for that model already exist. The caller decides the spec (model,
+        shape, lifetime, capacity); the store owns the name."""
+        if not owner_id.strip():
+            raise ValueError("owner_id must be non-empty")
+        with self._connect() as conn:
+            n = conn.execute("SELECT COUNT(*) FROM pods WHERE model = ?",
+                             (spec.model,)).fetchone()[0] + 1
+        now = _now()
+        pod = Pod(pod_key=f"{spec.model}:{n}", model=spec.model, shape=spec.shape,
+                  lifetime=spec.lifetime, lifetime_bound_s=spec.lifetime_bound_s,
+                  max_jobs=spec.max_jobs, owner_id=owner_id,
+                  status=PodStatus.PROVISIONING, created_at=now, updated_at=now)
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO pods(pod_key, model, shape, lifetime, lifetime_bound_s, max_jobs, "
+                "owner_id, status, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (pod.pod_key, pod.model, pod.shape, pod.lifetime.value, pod.lifetime_bound_s,
+                 pod.max_jobs, owner_id, pod.status.value, _iso(now), _iso(now)))
+            conn.commit()
+        return self.get_pod(pod.pod_key)
+
+    def get_pod(self, pod_key: str) -> Pod:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM pods WHERE pod_key = ?", (pod_key,)).fetchone()
+        if row is None:
+            raise JobError(f"no pod {pod_key!r}")
+        return self._pod_from_row(row)
+
+    def list_pods(self, *, model: str | None = None, status: PodStatus | None = None) -> list[Pod]:
+        where, params = [], []
+        if model is not None:
+            where.append("model = ?"); params.append(model)
+        if status is not None:
+            where.append("status = ?"); params.append(status.value)
+        sql = "SELECT * FROM pods" + (f" WHERE {' AND '.join(where)}" if where else "")
+        sql += " ORDER BY created_at, pod_key"
+        with self._connect() as conn:
+            return [self._pod_from_row(r) for r in conn.execute(sql, params)]
+
+    def find_pod_for(self, model: str, *, capacity: int | None = None) -> Pod | None:
+        """Oldest live pod for ``model`` with a free job slot, if any.
+
+        This is how the orchestrator names pods by load: reuse a pod until
+        it holds ``capacity`` (default: the pod's own ``max_jobs``) live
+        ML jobs, then create the next one. Returns ``None`` when every
+        live pod for the model is full (or none exists yet).
+        """
+        for pod in self.list_pods(model=model):
+            if pod.status not in (PodStatus.PROVISIONING, PodStatus.RUNNING):
+                continue
+            live = [j for j in self.list_jobs(pod_key=pod.pod_key) if not j.is_terminal]
+            if len(live) < (capacity if capacity is not None else pod.max_jobs):
+                return pod
+        return None
+
+    def assign_pod(self, job_id: str, pod_key: str) -> Job:
+        job = self.get_job(job_id)
+        pod = self.get_pod(pod_key)
+        if job.kind is not JobKind.ML:
+            raise ValueError(f"job {job_id} is a {job.kind.value} job; pods are for ML jobs")
+        if pod.model != job.spec.model:  # type: ignore[attr-defined]
+            raise ValueError(f"job {job_id} needs model {job.spec.model}, pod {pod_key} serves {pod.model}")  # type: ignore[attr-defined]
+        if job.pod_key is not None and job.pod_key != pod_key:
+            raise ValueError(f"job {job_id} is already on pod {job.pod_key}")
+        with self._connect() as conn:
+            conn.execute("UPDATE jobs SET pod_key=?, updated_at=? WHERE id=?",
+                         (pod_key, _iso(_now()), job_id))
+            conn.commit()
+        return self.get_job(job_id)
+
+    def jobs_by_pod(self, pod_key: str) -> list[Job]:
+        return self.list_jobs(pod_key=pod_key)
+
+    def update_pod_status(self, pod_key: str, status: PodStatus) -> Pod:
+        pod = self.get_pod(pod_key)
+        if status is not pod.status and status not in POD_TRANSITIONS[pod.status]:
+            raise InvalidTransitionError(f"pod {pod_key}: cannot move {pod.status.value} -> {status.value}")
+        now = _now()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE pods SET status=?, terminated_at=?, updated_at=? WHERE pod_key=?",
+                (status.value, _iso(now) if status is PodStatus.TERMINATED else None,
+                 _iso(now), pod_key))
+            conn.commit()
+        return self.get_pod(pod_key)
+
+    def attach_pod_instance(self, pod_key: str, instance_id: str, *, provider: str) -> Pod:
+        self.get_pod(pod_key)
+        if not instance_id.strip() or not provider.strip():
+            raise ValueError("instance_id and provider must be non-empty")
+        now = _iso(_now())
+        with self._connect() as conn:
+            conn.execute("UPDATE pods SET instance_id=?, provider=?, updated_at=? WHERE pod_key=?",
+                         (instance_id, provider, now, pod_key))
+            # Jobs on the pod see the instance too, so list_jobs(instance_id=...) works.
+            conn.execute("UPDATE jobs SET instance_id=?, provider=?, updated_at=? WHERE pod_key=?",
+                         (instance_id, provider, now, pod_key))
+            conn.commit()
+        return self.get_pod(pod_key)
+
+    @staticmethod
+    def _pod_from_row(row: sqlite3.Row) -> Pod:
+        from .schema import LifetimeMode
+        return Pod(
+            pod_key=row["pod_key"], model=row["model"], shape=row["shape"],
+            lifetime=LifetimeMode(row["lifetime"]), lifetime_bound_s=row["lifetime_bound_s"],
+            max_jobs=row["max_jobs"], owner_id=row["owner_id"], status=PodStatus(row["status"]),
+            created_at=_parse(row["created_at"]), updated_at=_parse(row["updated_at"]),
+            instance_id=row["instance_id"], provider=row["provider"],
+            terminated_at=_parse(row["terminated_at"]))
 
     # -- artifacts ----------------------------------------------------------
     def record_artifact(self, job_id: str, *, kind: ArtifactKind, name: str,

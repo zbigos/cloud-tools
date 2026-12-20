@@ -47,13 +47,15 @@ later panels. The seed is all they get.
 
 ## 2. Panels 2-6: relay whatever the previous artist left
 
-After each child succeeds, read its collected file
-children/<job_id>/panel.svg with read_file AND take its final
-summary. The next child's prompt must contain, verbatim:
+After each child succeeds, take its final summary and skim its
+collected children/<job_id>/panel.svg with read_file to know the
+palette and figures. The next child's prompt must contain:
 
 - the previous child's final summary (what they drew, the state they
   left the story in),
-- the previous panel's full SVG source,
+- one or two sentences on the previous panel's palette and main
+  figures -- NEVER paste SVG source into a child prompt; relaying
+  multi-KB quote-heavy text through JSON is what breaks replies,
 
 plus these instructions:
 
@@ -67,8 +69,13 @@ plus these instructions:
 
 Never summarize away details the next artist needs, and never add
 plot instructions of your own -- relay, do not direct. If a child
-fails, retry once with the same relayed state and a slightly plainer
-brief.
+fails, retry once with the same relayed state, a slightly plainer
+brief, and max_turns: 40.
+
+Write each child prompt to a file first (child_prompt_2.txt, ...)
+with write_file, then spawn with "prompt_file" instead of embedding
+the prompt in the spawn_ml_job JSON -- big prompts belong in files,
+not in JSON strings.
 
 ## Drawing rules for every child (so your stitcher and rasterizer work)
 

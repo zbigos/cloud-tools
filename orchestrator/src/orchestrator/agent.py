@@ -98,7 +98,11 @@ Tools (args are exact):
   "max_turns" to bound the child. The child gets its OWN isolated
   workspace and this same tool set, so put everything it needs -- the
   goal, the context so far, the exact output file to write -- in its
-  prompt; it cannot see your files. When the child finishes successfully,
+  prompt; it cannot see your files. For a long prompt, write it to a
+  file first with write_file and pass
+  {"spec": {...without "prompt"...}, "prompt_file": "child_prompt.txt"}
+  instead: the runtime reads the file, so big prompts never need
+  escaping inside JSON. When the child finishes successfully,
   its workspace files are copied into your "children/<job_id>/" and you
   can read them with read_file. Poll with job_status. Nesting is capped
   (two ML generations below you at most).
@@ -542,6 +546,19 @@ class AgentRuntime:
         spec_dict = args.get("spec")
         if not isinstance(spec_dict, dict):
             return {"error": "spawn_ml_job requires args.spec, an MLJobSpec JSON object"}
+        spec_dict = dict(spec_dict)
+        # Long prompts belong in a workspace file, not inside a JSON
+        # string: relaying multi-KB text (e.g. a previous panel's SVG)
+        # through JSON quoting is how replies get discarded.
+        prompt_file = args.get("prompt_file")
+        if prompt_file:
+            if "prompt" in spec_dict:
+                return {"error": "spawn_ml_job: pass prompt_file or spec.prompt, not both"}
+            try:
+                target = self._workspace_path(sandbox.workspace, str(prompt_file))
+                spec_dict["prompt"] = target.read_text(encoding="utf-8")
+            except Exception as e:
+                return {"error": f"cannot read prompt_file {prompt_file!r}: {e}"}
         try:
             ml_spec = MLJobSpec.from_dict(spec_dict)
         except Exception as e:

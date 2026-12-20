@@ -368,6 +368,48 @@ def test_spawn_ml_job_creates_child_with_parent_linkage(tmp_path):
     assert child.spec.max_turns == 5
 
 
+def test_spawn_ml_job_prompt_file(tmp_path):
+    replies = [
+        json.dumps({"tool": "write_file",
+                    "args": {"path": "child_prompt.txt",
+                             "content": "draw panel 2\ncontinuing the story\n"}}),
+        json.dumps({"tool": "spawn_ml_job",
+                    "args": {"name": "panel-2",
+                             "spec": {"model": "glimmer-1.5", "max_turns": 40},
+                             "prompt_file": "child_prompt.txt"}}),
+        json.dumps({"final": "delegated"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    job = _ml_job(store)
+    assert runtime.run(job.id).status is JobStatus.SUCCEEDED
+
+    children = store.children(job.id)
+    assert len(children) == 1
+    assert children[0].spec.prompt == "draw panel 2\ncontinuing the story\n"
+    assert children[0].spec.max_turns == 40
+
+
+def test_spawn_ml_job_prompt_file_missing_and_conflict(tmp_path):
+    replies = [
+        json.dumps({"tool": "spawn_ml_job",
+                    "args": {"spec": {"model": "glimmer-1.5"},
+                             "prompt_file": "nope.txt"}}),
+        json.dumps({"tool": "spawn_ml_job",
+                    "args": {"spec": {"prompt": "inline", "model": "glimmer-1.5"},
+                             "prompt_file": "child_prompt.txt"}}),
+        json.dumps({"final": "handled"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    job = _ml_job(store)
+    runtime.run(job.id)
+
+    assert store.children(job.id) == []
+    tool_msgs = [m.content for m in store.get_ml_context(job.id).messages
+                 if m.role == "tool" and m.name == "spawn_ml_job"]
+    assert "cannot read prompt_file" in tool_msgs[0]
+    assert "not both" in tool_msgs[1]
+
+
 def test_spawn_ml_job_rejects_invalid_spec(tmp_path):
     replies = [
         json.dumps({"tool": "spawn_ml_job",

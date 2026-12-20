@@ -306,6 +306,27 @@ class JobStore:
             conn.commit()
         return self.get_job(job_id)
 
+    def reopen(self, job_id: str) -> Job:
+        """Resume a terminal ML job (e.g. one that hit ``max_turns``).
+
+        ML jobs keep their context and workspace on disk, so a failed run
+        can be picked up again: the agent runtime resumes from the saved
+        messages instead of starting over. Only ML jobs may be reopened,
+        and only from a terminal status; the scheduler relaunches it on
+        its next tick.
+        """
+        job = self.get_job(job_id)
+        if job.kind is not JobKind.ML:
+            raise ValueError(f"job {job_id} is a {job.kind.value} job; only ML jobs can be reopened")
+        if not job.is_terminal:
+            raise ValueError(f"job {job_id} is {job.status.value}, not terminal; nothing to reopen")
+        with self._connect() as conn:
+            conn.execute("UPDATE jobs SET status=?, error=NULL, finished_at=NULL, "
+                         "updated_at=? WHERE id=?",
+                         (JobStatus.RUNNING.value, _iso(_now()), job_id))
+            conn.commit()
+        return self.get_job(job_id)
+
     def set_max_turns(self, job_id: str, max_turns: int | None) -> Job:
         """Change an ML job's turn budget (``None`` = unlimited).
 

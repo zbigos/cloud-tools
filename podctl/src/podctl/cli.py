@@ -575,7 +575,7 @@ def model_tunnel(o: Ctx, instance_id, local_port, no_log):
     """Forward localhost:PORT to the pod's API via a logging proxy (Ctrl-C to close).
 
     The SSH forward lands on a throwaway local port and a local proxy sits in
-    front of it on --local-port, logging each chat request's latest message
+    front of it on --local-port, logging each request's latest message
     and, after the response, its reasoning/output token counts and tok/s.
     """
     import subprocess

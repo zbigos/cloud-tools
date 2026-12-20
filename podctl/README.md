@@ -104,10 +104,11 @@ podctl model tunnel <id>                # http://localhost:8000/v1 for any OpenA
 podctl destroy <id>                     # the weights stay on the volume for next time
 ```
 
-`model tunnel` puts a logging proxy in front of the SSH forward: it prints each chat
+`model tunnel` puts a logging proxy in front of the SSH forward: it prints each
 request's latest message to stderr, then after the response its reasoning/output token
-counts and tok/s (streamed responses are forwarded live; the proxy asks the upstream for
-a trailing `usage` chunk so the counts exist). `--no-log` silences both lines.
+counts and tok/s. Chat, completions, Anthropic `/v1/messages`, and Responses `/v1/responses`
+requests are all logged (streamed responses are forwarded live; the proxy asks the
+upstream for a trailing `usage` chunk so the counts exist). `--no-log` silences both lines.
 
 Every `model up` starts a fresh pod whose entrypoint (1) starts sshd, (2) downloads
 the model to `/workspace/models/<org>/<repo>` unless a `.podctl-complete` marker says it's

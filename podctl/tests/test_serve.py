@@ -194,6 +194,38 @@ def test_glimmer_15_preset_is_llamacpp():
     assert q.args[-2:] == ["-c", "32768"] and q.engine == "llama"
 
 
+def test_parallel_maps_per_engine():
+    llama = serve.preset_for("glimmer-1.5", parallel=2)
+    assert "--parallel" in llama.args and llama.args[llama.args.index("--parallel") + 1] == "2"
+    vllm = serve.preset_for("glimmer", parallel=8)
+    assert "--max-num-seqs" in vllm.args and vllm.args[vllm.args.index("--max-num-seqs") + 1] == "8"
+    # default: no parallelism flag added, engine default applies
+    assert "--parallel" not in serve.preset_for("glimmer-1.5").args
+    assert "--max-num-seqs" not in serve.preset_for("glimmer").args
+    # an explicit --engine-arg still overrides --parallel (it comes later)
+    overridden = serve.preset_for("glimmer-1.5", parallel=2, extra_args=["--parallel", "8"])
+    assert overridden.args[-2:] == ["--parallel", "8"]
+    with pytest.raises(serve.ProviderError):
+        serve.preset_for("glimmer-1.5", parallel=0)
+
+
+def test_context_maps_per_engine():
+    # last occurrence wins (the preset itself sets -c), so check the tail
+    llama = serve.preset_for("glimmer-1.5", context=262144)
+    assert llama.args[-2:] == ["-c", "262144"]
+    vllm = serve.preset_for("glimmer", context=32768)
+    assert "--max-model-len" in vllm.args and vllm.args[vllm.args.index("--max-model-len") + 1] == "32768"
+    # default: preset's own -c 131072 / no vLLM flag untouched
+    default = serve.preset_for("glimmer-1.5").args
+    assert default.count("-c") == 1 and default[default.index("-c") + 1] == "131072"
+    assert "--max-model-len" not in serve.preset_for("glimmer").args
+    # an explicit --engine-arg still overrides --context (it comes later)
+    overridden = serve.preset_for("glimmer-1.5", context=262144, extra_args=["-c", "32768"])
+    assert overridden.args[-2:] == ["-c", "32768"]
+    with pytest.raises(serve.ProviderError):
+        serve.preset_for("glimmer-1.5", context=0)
+
+
 def test_boot_script_llamacpp_fetches_files_over_https(tmp_path):
     import functools
     import http.server

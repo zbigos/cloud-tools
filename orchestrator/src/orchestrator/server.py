@@ -34,6 +34,7 @@ from urllib.parse import parse_qs, urlparse
 from .catalog import MODELS, shape_rate_per_hr
 from .cpu import CPUJobSpec
 from .discover import ExternalPod, discover_pods
+from .executor import PodctlExecutor
 from .notifications import Channel, Event, Router, Subscriber
 from .templates import render
 from .ml import MLJobSpec
@@ -74,7 +75,8 @@ class OrchestratorApp:
     def __init__(self, store: JobStore, *, backend: PodBackend | None = None,
                  owner_id: str = "operator", tick_seconds: float = 5.0,
                  discover: Callable[[], list[ExternalPod]] | None = None,
-                 discovery_ttl: float = 30.0) -> None:
+                 discovery_ttl: float = 30.0,
+                 cpu_executor: PodctlExecutor | None = None) -> None:
         self.store = store
         self.backend: PodBackend = backend if backend is not None else DryRunBackend()
         self.owner_id = owner_id
@@ -84,6 +86,8 @@ class OrchestratorApp:
         self._external_cache: tuple[float, list[ExternalPod]] = (0.0, [])
         self._lock = threading.Lock()
         self.router = Router(store)
+        self.cpu_executor = cpu_executor
+        self._cpu_workers: set[str] = set()
 
     # -- control flags (persisted in meta) -----------------------------------
     def scheduler_running(self) -> bool:
@@ -196,9 +200,14 @@ class OrchestratorApp:
                 "collecting": JobStatus.COLLECTING, "destroying": JobStatus.DESTROYING,
             }
             try:
-                rc = self.cpu_executor.execute(job.spec, on_phase=lambda phase: self._transition(
-                    job_id, phase_map[phase]))
+                rc = self.cpu_executor.execute(
+                    job.spec,
+                    on_phase=lambda phase: self._transition(job_id, phase_map[phase]),
+                    on_instance=lambda iid: self.store.attach_instance(
+                        job_id, iid, provider="runpod"))
             except Exception as exc:
+                if self.store.get_job(job_id).status is JobStatus.QUEUED:
+                    self._transition(job_id, JobStatus.PROVISIONING)
                 self._transition(job_id, JobStatus.FAILED, error=str(exc))
                 return
             if rc == 0:
@@ -294,8 +303,11 @@ class OrchestratorApp:
             # Orchestrator-managed pods also appear in podctl's list once
             # provisioned: show them once, as managed. Only the rest are
             # external (unmanaged).
+            # Managed pods (ML) and CPU jobs both appear in podctl's list once
+            # provisioned: show them once, as managed. Only the rest are external.
             "external_pods": [p.to_dict() for p in self.external_pods()
-                              if p.instance_id not in {q["instance_id"] for q in pods if q.get("instance_id")}],
+                              if p.instance_id not in {q["instance_id"] for q in pods if q.get("instance_id")}
+                              and p.instance_id not in {j.get("instance_id") for j in jobs if j.get("instance_id")}],
             "pending": [j for j in jobs if j["status"] == JobStatus.QUEUED.value],
             "active": [j for j in jobs if j["status"] in {s.value for s in ACTIVE_STATUSES}],
             "finished": [j for j in jobs if j["status"] in {"succeeded", "failed", "cancelled"}][-20:],

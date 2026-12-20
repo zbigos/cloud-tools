@@ -1,0 +1,22 @@
+{
+  "shape": "cpu3c-2",
+  "image": "python:3.12-slim",
+  "command": "python3 raytracer.py --width 6400 --height 900 --total-height 3600 --y-offset 1800 --output band2.ppm",
+  "setup_commands": [],
+  "upload": ".",
+  "downloads": [
+    {
+      "remote": "band2.ppm",
+      "local": "output/band2.ppm"
+    }
+  ],
+  "env": {},
+  "disk_gb": 10,
+  "lifetime": "terminate_when_done",
+  "lifetime_bound_s": null,
+  "spot": false,
+  "region": null,
+  "volumes": [],
+  "log_remote": "/workspace/job/job.log",
+  "setup_log_remote": "/workspace/job/setup.log"
+}

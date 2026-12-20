@@ -132,6 +132,17 @@ class JobStore:
             row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
         return row[0] if row else "0"
 
+    def get_setting(self, key: str, default: str | None = None) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self._connect() as conn:
+            conn.execute("INSERT INTO meta(key, value) VALUES(?, ?) "
+                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
+            conn.commit()
+
     def _job_from_row(self, row: sqlite3.Row) -> Job:
         kind = JobKind(row["kind"])
         return Job(

@@ -13,5 +13,8 @@ dependencies = []  # stdlib only (sqlite3, dataclasses, json)
 [tool.hatch.build.targets.wheel]
 packages = ["src/orchestrator"]
 
+[project.scripts]
+orchestrator = "orchestrator.cli:main"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

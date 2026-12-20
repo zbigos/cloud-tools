@@ -34,6 +34,7 @@ from urllib.parse import parse_qs, urlparse
 from .catalog import MODELS, shape_rate_per_hr
 from .cpu import CPUJobSpec
 from .discover import ExternalPod, discover_pods
+from .executor import PodctlExecutor, RunHandle
 from .notifications import Channel, Event, Router, Subscriber
 from .templates import render
 from .ml import MLJobSpec
@@ -43,8 +44,8 @@ from .store import JobError, JobStore
 
 SCHEDULER_KEY = "scheduler_running"
 AUTO_POD_KEY = "auto_pod_creation"
-ACTIVE_STATUSES = (JobStatus.PROVISIONING, JobStatus.SETUP, JobStatus.RUNNING,
-                   JobStatus.COLLECTING, JobStatus.DESTROYING)
+ACTIVE_STATUSES = (JobStatus.ALLOCATING, JobStatus.PROVISIONING, JobStatus.SETUP,
+                   JobStatus.RUNNING, JobStatus.COLLECTING, JobStatus.DESTROYING)
 
 
 # ---------------------------------------------------------------- backend --
@@ -74,7 +75,8 @@ class OrchestratorApp:
     def __init__(self, store: JobStore, *, backend: PodBackend | None = None,
                  owner_id: str = "operator", tick_seconds: float = 5.0,
                  discover: Callable[[], list[ExternalPod]] | None = None,
-                 discovery_ttl: float = 30.0) -> None:
+                 discovery_ttl: float = 30.0,
+                 cpu_executor: PodctlExecutor | None = None) -> None:
         self.store = store
         self.backend: PodBackend = backend if backend is not None else DryRunBackend()
         self.owner_id = owner_id
@@ -84,6 +86,9 @@ class OrchestratorApp:
         self._external_cache: tuple[float, list[ExternalPod]] = (0.0, [])
         self._lock = threading.Lock()
         self.router = Router(store)
+        self.cpu_executor = cpu_executor
+        self._cpu_workers: set[str] = set()
+        self._cpu_runs: dict[str, RunHandle] = {}  # live executor handles, by job id
 
     # -- control flags (persisted in meta) -----------------------------------
     def scheduler_running(self) -> bool:
@@ -132,6 +137,7 @@ class OrchestratorApp:
             self._provision_pods()  # catch pods created by assignment in the same tick
             self._assign_queued_ml_jobs()  # and advance their jobs to running
             self._retire_pods()
+            self._start_cpu_jobs()
 
     def _assign_queued_ml_jobs(self) -> None:
         # Queued jobs may need a pod; provisioning jobs just need their pod to be up.
@@ -176,6 +182,67 @@ class OrchestratorApp:
                 jobs = self.store.jobs_by_pod(pod.pod_key)
                 if jobs and all(j.is_terminal for j in jobs):
                     self.terminate_pod(pod.pod_key)
+
+    def _start_cpu_jobs(self) -> None:
+        """Launch a worker thread per queued CPU job (only if an executor is set).
+
+        Gated on ``auto_pod_creation`` just like ML pod provisioning: CPU
+        jobs each need their own fresh instance, so disallowing automatic
+        creation leaves them queued for a manual kick-off.
+        """
+        if self.cpu_executor is None or not self.auto_pod_creation():
+            return
+        for job in self.store.list_jobs(kind=JobKind.CPU, status=JobStatus.QUEUED):
+            if job.id in self._cpu_workers:
+                continue
+            self._cpu_workers.add(job.id)
+            threading.Thread(target=self._run_cpu_job, args=(job.id,), daemon=True).start()
+
+    def _run_cpu_job(self, job_id: str) -> None:
+        try:
+            job = self.store.get_job(job_id)
+            phase_map = {
+                "allocating": JobStatus.ALLOCATING, "provisioning": JobStatus.PROVISIONING,
+                "running": JobStatus.RUNNING,
+                "collecting": JobStatus.COLLECTING, "destroying": JobStatus.DESTROYING,
+            }
+
+            def _on_phase(phase: str) -> None:
+                # A cancel may land while the executor is still streaming;
+                # terminal jobs must not move again.
+                if not self.store.get_job(job_id).is_terminal:
+                    self._transition(job_id, phase_map[phase])
+
+            def _on_instance(instance_id: str) -> None:
+                if not self.store.get_job(job_id).is_terminal:
+                    self.store.attach_instance(job_id, instance_id, provider="runpod")
+
+            try:
+                rc = self.cpu_executor.execute(
+                    job.spec,
+                    on_phase=_on_phase,
+                    on_instance=_on_instance,
+                    on_progress=lambda pct: self.notify_progress(job_id, pct),
+                    on_started=lambda handle: self._cpu_runs.__setitem__(job_id, handle))
+            except Exception as exc:
+                current = self.store.get_job(job_id)
+                if current.is_terminal:  # cancelled mid-flight: leave it alone
+                    return
+                if current.status is JobStatus.QUEUED:
+                    self._transition(job_id, JobStatus.ALLOCATING)
+                self._transition(job_id, JobStatus.FAILED, error=str(exc))
+                return
+            current = self.store.get_job(job_id)
+            if current.is_terminal:  # cancelled mid-flight: the abort already settled it
+                return
+            if rc == 0:
+                self._transition(job_id, JobStatus.SUCCEEDED)
+            else:
+                self._transition(job_id, JobStatus.FAILED, error=f"podctl run exited {rc}",
+                                 exit_code=rc)
+        finally:
+            self._cpu_workers.discard(job_id)
+            self._cpu_runs.pop(job_id, None)
 
     # -- operator actions --------------------------------------------------------
     def terminate_pod(self, pod_key: str) -> Pod:
@@ -231,7 +298,20 @@ class OrchestratorApp:
             CPUJobSpec(shape=shape, image=image, command=command), owner_id=self.owner_id))
 
     def cancel_job(self, job_id: str) -> Job:
-        return self._transition(job_id, JobStatus.CANCELLED)
+        """Cancel a job, aborting its live CPU run if it has one.
+
+        The status flip goes first so the worker thread's own transitions
+        see a terminal job and stand down; then the executor handle
+        destroys the pod and stops the local ``podctl run`` — a cancelled
+        job must not keep billing.
+        """
+        handle = self._cpu_runs.get(job_id)
+        job = self.store.get_job(job_id)
+        if not job.is_terminal:
+            job = self._transition(job_id, JobStatus.CANCELLED)
+        if handle is not None:
+            handle.abort()
+        return job
 
     def external_pods(self) -> list[ExternalPod]:
         """Pods already running via podctl, cached for ``discovery_ttl``."""
@@ -262,8 +342,11 @@ class OrchestratorApp:
             # Orchestrator-managed pods also appear in podctl's list once
             # provisioned: show them once, as managed. Only the rest are
             # external (unmanaged).
+            # Managed pods (ML) and CPU jobs both appear in podctl's list once
+            # provisioned: show them once, as managed. Only the rest are external.
             "external_pods": [p.to_dict() for p in self.external_pods()
-                              if p.instance_id not in {q["instance_id"] for q in pods if q.get("instance_id")}],
+                              if p.instance_id not in {q["instance_id"] for q in pods if q.get("instance_id")}
+                              and p.instance_id not in {j.get("instance_id") for j in jobs if j.get("instance_id")}],
             "pending": [j for j in jobs if j["status"] == JobStatus.QUEUED.value],
             "active": [j for j in jobs if j["status"] in {s.value for s in ACTIVE_STATUSES}],
             "finished": [j for j in jobs if j["status"] in {"succeeded", "failed", "cancelled"}][-20:],

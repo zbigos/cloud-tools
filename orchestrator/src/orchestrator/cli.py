@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 from .discover import discover_pods
 from .server import OrchestratorApp, make_server
@@ -25,6 +26,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--owner", default="operator", help="owner_id for jobs/pods created via the UI")
     parser.add_argument("--podctl", default="podctl", help="podctl binary for external-pod discovery")
     parser.add_argument("--no-discovery", action="store_true", help="Do not shell out to podctl for discovery")
+    parser.add_argument("--cpu-executor", action="store_true",
+                        help="Run CPU jobs via `podctl run` (off by default; ML pods stay dry-run)")
+    parser.add_argument("--base-dir", default=None,
+                        help="Directory that relative upload/download paths in CPU specs resolve against")
     return parser
 
 
@@ -33,7 +38,13 @@ def main(argv: list[str] | None = None) -> int:
     store = JobStore(args.db) if args.db else JobStore()
     discover = (lambda: []) if args.no_discovery else (
         lambda: discover_pods(podctl_bin=args.podctl))
-    app = OrchestratorApp(store, owner_id=args.owner, tick_seconds=args.tick, discover=discover)
+    executor = None
+    if args.cpu_executor:
+        from .executor import PodctlExecutor
+        executor = PodctlExecutor(podctl_bin=args.podctl,
+                                  base_dir=Path(args.base_dir) if args.base_dir else None)
+    app = OrchestratorApp(store, owner_id=args.owner, tick_seconds=args.tick, discover=discover,
+                          cpu_executor=executor)
     server = make_server(app, args.host, args.port)
     print(f"orchestrator on http://{args.host}:{server.server_address[1]} "
           f"(db: {store.path}, scheduler {'running' if app.scheduler_running() else 'stopped'})",

@@ -1,0 +1,22 @@
+{
+  "shape": "cpu3c-2",
+  "image": "python:3.12-slim",
+  "command": "python3 raytracer.py --width 6400 --height 3600 --output full.ppm",
+  "setup_commands": [],
+  "upload": ".",
+  "downloads": [
+    {
+      "remote": "full.ppm",
+      "local": "full.ppm"
+    }
+  ],
+  "env": {},
+  "disk_gb": 10,
+  "lifetime": "terminate_time_bound",
+  "lifetime_bound_s": 2700,
+  "spot": false,
+  "region": null,
+  "volumes": [],
+  "log_remote": "/workspace/job/job.log",
+  "setup_log_remote": "/workspace/job/setup.log"
+}

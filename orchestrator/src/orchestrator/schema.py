@@ -8,9 +8,9 @@ the store persists specs as JSON.
 
 Lifecycle (enforced by :data:`ALLOWED_TRANSITIONS`, checked in the store)::
 
-    queued -> provisioning -> setup -> running -> collecting -> destroying
-                                                             -> succeeded
-    provisioning / setup / running -> failed | cancelled
+    queued -> allocating -> provisioning -> setup -> running -> collecting
+                        -> destroying -> succeeded
+    allocating / provisioning / setup / running -> failed | cancelled
     running -> succeeded            (ML jobs, no collect step)
 
 ``progress_pct`` is 0-100 throughout; terminal jobs are
@@ -40,7 +40,8 @@ class JobKind(str, enum.Enum):
 
 class JobStatus(str, enum.Enum):
     QUEUED = "queued"
-    PROVISIONING = "provisioning"
+    ALLOCATING = "allocating"  # CPU: no instance yet; requesting capacity (may retry)
+    PROVISIONING = "provisioning"  # CPU: instance exists, booting / uploading
     SETUP = "setup"            # CPU: configure + verify before the runtime command
     RUNNING = "running"        # CPU: runtime command; ML: agent working
     COLLECTING = "collecting"  # CPU: downloading downloads / logs
@@ -53,7 +54,8 @@ class JobStatus(str, enum.Enum):
 TERMINAL_STATUSES = frozenset({JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED})
 
 ALLOWED_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
-    JobStatus.QUEUED: frozenset({JobStatus.PROVISIONING, JobStatus.CANCELLED}),
+    JobStatus.QUEUED: frozenset({JobStatus.ALLOCATING, JobStatus.PROVISIONING, JobStatus.CANCELLED}),
+    JobStatus.ALLOCATING: frozenset({JobStatus.PROVISIONING, JobStatus.FAILED, JobStatus.CANCELLED}),
     JobStatus.PROVISIONING: frozenset({JobStatus.SETUP, JobStatus.RUNNING, JobStatus.FAILED, JobStatus.CANCELLED}),
     JobStatus.SETUP: frozenset({JobStatus.RUNNING, JobStatus.FAILED, JobStatus.CANCELLED}),
     JobStatus.RUNNING: frozenset({JobStatus.COLLECTING, JobStatus.DESTROYING, JobStatus.SUCCEEDED,

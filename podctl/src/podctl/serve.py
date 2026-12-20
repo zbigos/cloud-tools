@@ -93,7 +93,7 @@ PRESETS: dict[str, ModelPreset] = {p.key: p for p in [
 
 
 def preset_for(name: str, *, vram_gb: int | None = None, extra_args: list[str] | None = None,
-               parallel: int | None = None) -> ModelPreset:
+               parallel: int | None = None, context: int | None = None) -> ModelPreset:
     """A preset key, or ``hf:<org>/<repo>`` for anything else vLLM can serve.
 
     Extra args go to the preset's engine (vLLM or llama-server) after the
@@ -101,7 +101,10 @@ def preset_for(name: str, *, vram_gb: int | None = None, extra_args: list[str] |
     ``parallel`` is concurrent sequences (``--parallel`` for llama-server,
     ``--max-num-seqs`` for vLLM); slots share one GPU and one KV cache, so
     cranking it up causes preemption/recompute thrash rather than speed.
-    It is inserted before ``extra_args`` so an explicit engine arg still wins."""
+    ``context`` is the context/KV-pool ceiling (``-c`` for llama-server,
+    ``--max-model-len`` for vLLM); larger pools fit more concurrent long
+    contexts, at the cost of VRAM. Both are inserted before ``extra_args``
+    so an explicit engine arg still wins."""
     if name in PRESETS:
         p = PRESETS[name]
     elif name.startswith("hf:"):
@@ -116,7 +119,11 @@ def preset_for(name: str, *, vram_gb: int | None = None, extra_args: list[str] |
         if parallel < 1:
             raise ProviderError("--parallel must be >= 1")
         args += ["--parallel", str(parallel)] if p.engine == "llama" else ["--max-num-seqs", str(parallel)]
-    if vram_gb or extra_args or parallel is not None:
+    if context is not None:
+        if context < 1:
+            raise ProviderError("--context must be >= 1")
+        args += ["-c", str(context)] if p.engine == "llama" else ["--max-model-len", str(context)]
+    if vram_gb or extra_args or parallel is not None or context is not None:
         from dataclasses import replace
         p = replace(p, vram_gb=vram_gb or p.vram_gb, args=[*args, *(extra_args or [])])
     return p

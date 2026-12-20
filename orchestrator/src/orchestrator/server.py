@@ -402,13 +402,26 @@ class OrchestratorApp:
     # -- view --------------------------------------------------------------------
     def state(self) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
+        externals = self.external_pods()
+        by_instance = {p.instance_id: p for p in externals}
         pods = []
         for pod in self.store.list_pods():
-            rate = shape_rate_per_hr(pod.shape)
+            # Terminated pods are history, not current state: the dashboard
+            # and API show only live pods (the rows stay in the DB).
+            if pod.status is PodStatus.TERMINATED:
+                continue
+            # A pod bound to a live instance is priced from podctl's
+            # provider-reported rate and the instance's real start time,
+            # not from the catalogue estimate or the adoption time.
+            ext = by_instance.get(pod.instance_id or "")
+            rate = (ext.cost_per_hr if ext and ext.cost_per_hr is not None
+                    else shape_rate_per_hr(pod.shape))
             pods.append({**pod.to_dict(), "jobs_live": len(
                 [j for j in self.store.jobs_by_pod(pod.pod_key) if not j.is_terminal]),
                 "jobs_total": len(self.store.jobs_by_pod(pod.pod_key)),
-                "rate_per_hr": rate, "cost": _pod_cost(pod, rate, now)})
+                "rate_per_hr": rate,
+                "cost": _pod_cost(pod, rate, now,
+                                  started_at=ext.created_at if ext else None)})
         jobs = [j.to_dict() for j in self.store.list_jobs()]
         # ML jobs with a peek into what the agent is doing: turn count and
         # the latest status report it filed (see agent.py).
@@ -430,7 +443,7 @@ class OrchestratorApp:
             # external (unmanaged).
             # Managed pods (ML) and CPU jobs both appear in podctl's list once
             # provisioned: show them once, as managed. Only the rest are external.
-            "external_pods": [p.to_dict() for p in self.external_pods()
+            "external_pods": [p.to_dict() for p in externals
                               if p.instance_id not in {q["instance_id"] for q in pods if q.get("instance_id")}
                               and p.instance_id not in {j.get("instance_id") for j in jobs if j.get("instance_id")}],
             "pending": [j for j in jobs if j["status"] == JobStatus.QUEUED.value],
@@ -444,11 +457,13 @@ class OrchestratorApp:
         }
 
 
-def _pod_cost(pod: Pod, rate: float | None, now: datetime) -> float | None:
+def _pod_cost(pod: Pod, rate: float | None, now: datetime,
+              started_at: datetime | None = None) -> float | None:
     if rate is None:
         return None
     end = pod.terminated_at or now
-    return round(rate * max(0.0, (end - pod.created_at).total_seconds()) / 3600, 4)
+    start = started_at or pod.created_at
+    return round(rate * max(0.0, (end - start).total_seconds()) / 3600, 4)
 
 
 def _external_cost(created_at: Any, rate: float | None, now: datetime) -> float | None:

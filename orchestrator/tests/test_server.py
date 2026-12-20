@@ -217,3 +217,44 @@ def test_pod_cost_uses_shape_rate(client):
     entry = next(p for p in state["pods"] if p["pod_key"] == pod.pod_key)
     assert entry["rate_per_hr"] == 9.29
     assert entry["cost"] is not None and entry["cost"] < 0.01  # just created
+
+
+def test_terminated_pods_hidden_from_state_and_dashboard(client):
+    from orchestrator.pods import PodStatus
+    app, _ = client
+    pod = app.store.create_pod(
+        __import__("orchestrator").PodSpec(model="glimmer-1.5-720kctx",
+                                            shape="gpu:NVIDIA L40S"),
+        owner_id="user:zbign")
+    app.store.attach_pod_instance(pod.pod_key, "dryrun-x", provider="dryrun")
+    app.store.update_pod_status(pod.pod_key, PodStatus.TERMINATED)
+    assert all(p["pod_key"] != pod.pod_key for p in app.state()["pods"])
+    assert pod.pod_key not in render_dashboard(app)
+    # The record itself is kept in the DB for history.
+    assert app.store.get_pod(pod.pod_key).status is PodStatus.TERMINATED
+
+
+def test_managed_pod_priced_from_live_instance(tmp_path):
+    # An adopted pod on an A40 bills $0.59/hr from when the instance
+    # started, not from the catalogue (no A40 rate) or adoption time.
+    from datetime import datetime, timedelta, timezone
+    from orchestrator.discover import ExternalPod
+    started = datetime.now(timezone.utc) - timedelta(hours=2)
+    app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), discover=lambda: [
+        ExternalPod(instance_id="inst-9", name="podctl-glimmer-1.5-720kctx",
+                    status="running", shape="gpu:NVIDIA A40",
+                    model="glimmer-1.5-720kctx", cost_per_hr=0.59,
+                    provider="runpod", created_at=started)])
+    pod = app.store.create_pod(
+        __import__("orchestrator").PodSpec(model="glimmer-1.5-720kctx",
+                                            shape="gpu:NVIDIA A40"),
+        owner_id="user:zbign")
+    app.store.attach_pod_instance(pod.pod_key, "inst-9", provider="runpod")
+    entry = next(p for p in app.state()["pods"] if p["pod_key"] == pod.pod_key)
+    assert entry["rate_per_hr"] == 0.59
+    assert 1.0 < entry["cost"] < 1.2  # ~2 hours at $0.59/hr
+
+
+def test_shape_rate_includes_a40():
+    from orchestrator.catalog import shape_rate_per_hr
+    assert shape_rate_per_hr("gpu:NVIDIA A40") == 0.59

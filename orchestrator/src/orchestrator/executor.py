@@ -67,8 +67,16 @@ class PodctlExecutor:
 
     def execute(self, spec: CPUJobSpec, *, on_phase: Phase = lambda phase: None,
                 on_instance: Callable[[str], None] | None = None,
+                on_progress: Callable[[int], None] | None = None,
                 max_attempts: int = 4) -> int:
-        """Run ``spec`` to completion, reporting phases. Returns the exit code.
+        """Run ``spec`` to completion, reporting phases live. Returns the exit code.
+
+        ``podctl run`` streams its progress: it prints ``created <id>``
+        as soon as the instance exists, then forwards the remote command's
+        stdout. Reading it line-by-line (instead of blocking on the whole
+        run) lets the caller move the job out of ``provisioning`` and
+        attach the instance id while the job is actually running, and
+        parse ``PROGRESS <pct>`` lines from the workload itself.
 
         A capacity rejection at creation (``no longer any instances
         available``) is retried with backoff: cheapest shapes sell out
@@ -76,23 +84,46 @@ class PodctlExecutor:
         """
         argv = build_run_argv(spec, podctl_bin=self.podctl_bin, base_dir=self.base_dir,
                               default_max_runtime_s=self.default_max_runtime_s)
+        seen: set[str] = set()
+
+        def fire(phase: str) -> None:
+            if phase not in seen:
+                seen.add(phase)
+                on_phase(phase)
+
         for attempt in range(1, max_attempts + 1):
-            on_phase("provisioning")
-            proc = subprocess.run(argv, capture_output=True, text=True)
-            print(proc.stdout, file=sys.stderr, end="")
-            print(proc.stderr, file=sys.stderr, end="")
-            created = re.search(r"^created (\S+)", proc.stderr, re.M)
-            if created:  # an instance existed, so the job did run
-                if on_instance:
-                    on_instance(created.group(1))
-                on_phase("running")
-                # podctl run downloads before it destroys; mirror that order here.
-                on_phase("collecting")
-                on_phase("destroying")
-            if proc.returncode == 0:
-                return 0
-            if "no longer any instances available" in proc.stderr and attempt < max_attempts:
+            # Only re-fire provisioning while still in it: once an
+            # instance exists, running -> provisioning is not a legal
+            # transition, and capacity retries happen before creation.
+            if "running" not in seen:
+                on_phase("provisioning")
+                seen.add("provisioning")
+            output: list[str] = []
+            proc = subprocess.Popen(argv, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True)
+            for line in proc.stdout:  # type: ignore[union-attr]
+                print(line, file=sys.stderr, end="")
+                output.append(line)
+                if m := re.match(r"created (\S+)", line):
+                    if on_instance:
+                        on_instance(m.group(1))
+                    fire("running")
+                elif m := re.match(r"PROGRESS (\d+)", line):
+                    if on_progress:
+                        on_progress(int(m.group(1)))
+                elif "downloading" in line:
+                    fire("collecting")
+                elif "destroyed" in line:
+                    fire("destroying")
+            rc = proc.wait()
+            combined = "".join(output)
+            if rc != 0 and "no longer any instances available" in combined \
+                    and attempt < max_attempts:
                 time.sleep(30 * attempt)
                 continue
-            return proc.returncode
-        return proc.returncode
+            if "running" in seen:
+                # podctl run downloads before it destroys; mirror that order.
+                fire("collecting")
+                fire("destroying")
+            return rc
+        return rc  # unreachable: the loop always returns

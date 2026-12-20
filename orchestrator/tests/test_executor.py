@@ -35,7 +35,7 @@ class FakeExecutor:
         self.rc = rc
         self.calls = []
 
-    def execute(self, spec, *, on_phase, on_instance=None):
+    def execute(self, spec, *, on_phase, on_instance=None, on_progress=None):
         self.calls.append(spec.command)
         for phase in ("provisioning", "running", "collecting", "destroying"):
             on_phase(phase)
@@ -49,6 +49,7 @@ def test_scheduler_runs_cpu_jobs_via_executor(tmp_path):
     fake = FakeExecutor()
     app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), cpu_executor=fake)
     app.set_scheduler_running(True)
+    app.set_auto_pod_creation(True)
     app.create_cpu_job(shape="cpu3c-2", image="python:3.12-slim", command="python3 job.py")
     deadline = time.time() + 5
     while time.time() < deadline:
@@ -63,26 +64,85 @@ def test_scheduler_runs_cpu_jobs_via_executor(tmp_path):
     assert "job_queued" in events and "job_status" in events
 
 
-def test_capacity_rejection_retried(monkeypatch):
-    import subprocess as _sp
-    from orchestrator import executor as ex
+class FakePopen:
+    """A Popen stand-in: streams canned lines from stdout, returns a canned rc."""
 
+    def __init__(self, argv, lines, rc, **kw):
+        self.stdout = iter(lines)
+        self._rc = rc
+        self.args = argv
+
+    def wait(self, *args, **kw):
+        return self._rc
+
+
+def _patch_popen(monkeypatch, attempts):
+    """attempts: list of (lines, rc) served in order, one per Popen call."""
     calls = {"n": 0}
 
-    def fake_run(argv, **kw):
+    def fake_popen(argv, **kw):
+        lines, rc = attempts[calls["n"]]
         calls["n"] += 1
-        if calls["n"] == 1:
-            return _sp.CompletedProcess(argv, 2, stdout="",
-                                        stderr="error: 400: no longer any instances available")
-        return _sp.CompletedProcess(argv, 0, stdout="", stderr="created abc123\n")
+        return FakePopen(argv, lines, rc)
 
-    monkeypatch.setattr(ex.subprocess, "run", fake_run)
-    monkeypatch.setattr(ex.time, "sleep", lambda *_: None)
+    monkeypatch.setattr("orchestrator.executor.subprocess.Popen", fake_popen)
+    monkeypatch.setattr("orchestrator.executor.time.sleep", lambda *_: None)
+    return calls
+
+
+def test_capacity_rejection_retried(monkeypatch):
+    calls = _patch_popen(monkeypatch, [
+        (["error: 400: no longer any instances available\n"], 2),
+        (["created abc123\n"], 0),
+    ])
     phases, instances = [], []
     rc = PodctlExecutor().execute(_spec(), on_phase=phases.append, on_instance=instances.append)
     assert rc == 0 and calls["n"] == 2
     assert instances == ["abc123"]
     assert phases == ["provisioning", "provisioning", "running", "collecting", "destroying"]
+
+
+def test_streaming_reports_instance_phases_and_progress_as_they_happen(monkeypatch):
+    # The old blocking capture only learned about the instance after the
+    # whole run finished; streaming must fire running/progress mid-flight.
+    _patch_popen(monkeypatch, [([
+        "created xyz789 (cpu3c-2, $0.06/hr)\n",
+        "  $ python3 job.py\n",
+        "PROGRESS 10\n",
+        "PROGRESS 50\n",
+        "  downloading out.ppm -> /work/out.ppm\n",
+        "destroyed xyz789\n",
+    ], 0)])
+    phases, instances, progress = [], [], []
+    rc = PodctlExecutor().execute(_spec(), on_phase=phases.append,
+                                  on_instance=instances.append, on_progress=progress.append)
+    assert rc == 0
+    assert instances == ["xyz789"]
+    assert phases == ["provisioning", "running", "collecting", "destroying"]
+    assert progress == [10, 50]
+
+
+def test_cpu_jobs_wait_for_auto_pod_creation(tmp_path):
+    from orchestrator import JobStore
+    from orchestrator.server import OrchestratorApp
+
+    fake = FakeExecutor()
+    app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), cpu_executor=fake)
+    app.set_scheduler_running(True)  # scheduler on, auto-creation still off
+    app.create_cpu_job(shape="cpu3c-2", image="python:3.12-slim", command="python3 job.py")
+    for _ in range(5):
+        app.tick()
+    assert app.store.list_jobs()[0].status is JobStatus.QUEUED
+    assert fake.calls == []
+    app.set_auto_pod_creation(True)
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        app.tick()
+        if app.store.list_jobs()[0].status is JobStatus.SUCCEEDED:
+            break
+        time.sleep(0.05)
+    assert app.store.list_jobs()[0].status is JobStatus.SUCCEEDED
+    assert fake.calls == ["python3 job.py"]
 
 
 def test_failed_executor_marks_job_failed(tmp_path):
@@ -91,6 +151,7 @@ def test_failed_executor_marks_job_failed(tmp_path):
 
     app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), cpu_executor=FakeExecutor(rc=1))
     app.set_scheduler_running(True)
+    app.set_auto_pod_creation(True)
     app.create_cpu_job(shape="cpu3c-2", image="python:3.12-slim", command="boom")
     deadline = time.time() + 5
     while time.time() < deadline:

@@ -238,11 +238,13 @@ def build_street() -> Scene:
 # ------------------------------------------------------------------ render --
 
 def render(scene: Scene, width: int, height: int, *, y_offset: int = 0,
-           total_height: int | None = None) -> bytes:
+           total_height: int | None = None, on_progress=None) -> bytes:
     """Render ``height`` rows starting at global row ``y_offset``.
 
     With ``total_height`` set, the camera frustum is computed for the full
     image, so a band stitched under its neighbours lines up exactly.
+    ``on_progress`` (if given) is called with a 0-100 completion percent
+    roughly every 10% of rows.
     """
     origin = (0.0, 2.2, 16.0)
     look_at = (0.0, 3.0, -10.0)
@@ -253,6 +255,7 @@ def render(scene: Scene, width: int, height: int, *, y_offset: int = 0,
     aspect = width / total
     fov_scale = 1.2
     pixels = bytearray()
+    step = max(1, height // 10)
     for gy in range(y_offset, y_offset + height):
         v = (1.0 - 2.0 * (gy + 0.5) / total) * fov_scale
         for x in range(width):
@@ -260,6 +263,8 @@ def render(scene: Scene, width: int, height: int, *, y_offset: int = 0,
             direction = norm(add(add(mul(right, u), mul(up, v)), fwd))
             r, g, b = scene.trace(origin, direction)
             pixels += bytes((int(r * 255), int(g * 255), int(b * 255)))
+        if on_progress and ((gy - y_offset + 1) % step == 0 or gy == y_offset + height - 1):
+            on_progress(round(100 * (gy - y_offset + 1) / height))
     return b"P6\n" + f"{width} {height}\n255\n".encode() + bytes(pixels)
 
 
@@ -277,7 +282,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--width/--height must be positive, --y-offset >= 0")
     start = time.perf_counter()
     data = render(build_street(), args.width, args.height,
-                  y_offset=args.y_offset, total_height=args.total_height)
+                  y_offset=args.y_offset, total_height=args.total_height,
+                  on_progress=lambda pct: print(f"PROGRESS {pct}", flush=True))
     elapsed = time.perf_counter() - start
     with open(args.output, "wb") as fh:
         fh.write(data)

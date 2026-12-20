@@ -33,15 +33,17 @@ def main(argv: list[str] | None = None) -> int:
     store = JobStore(default_db_path())
     app = OrchestratorApp(store, owner_id="user:zbign", tick_seconds=5.0,
                           cpu_executor=PodctlExecutor(base_dir=HERE))
-    app.set_auto_pod_creation(False)  # CPU jobs only; no ML pods needed
     jobs = []
     for path in sorted((HERE / "jobs").glob("band*.json")):
         spec = CPUJobSpec.from_json(path.read_text())
         jobs.append(store.create_job(spec, owner_id="user:zbign", name=path.stem))
         print(f"submitted {path.name} -> job {jobs[-1].id}")
     if submit_only:
+        app.set_auto_pod_creation(False)  # CPU jobs only; no ML pods needed
         print("submit-only: jobs are queued, scheduler left as-is. Start it to run them.")
         return 0
+    # The watch loop needs dispatch: auto_pod_creation gates CPU jobs too.
+    app.set_auto_pod_creation(True)
     app.set_scheduler_running(True)
     while not all(j.is_terminal for j in (store.get_job(j.id) for j in jobs)):
         app.tick()

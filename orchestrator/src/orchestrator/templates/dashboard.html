@@ -39,7 +39,8 @@ Current burn: <b>${{burn}}/hr</b></p></header>
     <button type="submit" name="value" value="on" {{auto_on_disabled}}>Allow</button>
     <button type="submit" name="value" value="off" {{auto_off_disabled}}>Disallow</button>
     <span class="note">When allowed, queued ML jobs get pods automatically (reusing a pod
-    with a free slot first). When disallowed, use "Kick off a pod" below.</span>
+    with a free slot first) and queued CPU jobs are dispatched. When disallowed, jobs
+    stay queued; use "Kick off a pod" below for ML jobs.</span>
   </form>
 </section>
 {{dry_run_note}}

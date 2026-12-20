@@ -183,8 +183,13 @@ class OrchestratorApp:
                     self.terminate_pod(pod.pod_key)
 
     def _start_cpu_jobs(self) -> None:
-        """Launch a worker thread per queued CPU job (only if an executor is set)."""
-        if self.cpu_executor is None:
+        """Launch a worker thread per queued CPU job (only if an executor is set).
+
+        Gated on ``auto_pod_creation`` just like ML pod provisioning: CPU
+        jobs each need their own fresh instance, so disallowing automatic
+        creation leaves them queued for a manual kick-off.
+        """
+        if self.cpu_executor is None or not self.auto_pod_creation():
             return
         for job in self.store.list_jobs(kind=JobKind.CPU, status=JobStatus.QUEUED):
             if job.id in self._cpu_workers:
@@ -204,7 +209,8 @@ class OrchestratorApp:
                     job.spec,
                     on_phase=lambda phase: self._transition(job_id, phase_map[phase]),
                     on_instance=lambda iid: self.store.attach_instance(
-                        job_id, iid, provider="runpod"))
+                        job_id, iid, provider="runpod"),
+                    on_progress=lambda pct: self.notify_progress(job_id, pct))
             except Exception as exc:
                 if self.store.get_job(job_id).status is JobStatus.QUEUED:
                     self._transition(job_id, JobStatus.PROVISIONING)

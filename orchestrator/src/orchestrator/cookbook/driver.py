@@ -35,8 +35,9 @@ from .staging import stage_state, toolkit_dir
 
 MAX_PARALLEL = 3  # never more than 3 ML jobs at a time (GPU slots)
 
-TRANSCRIPTION_TOOLS = ("read_image", "read_file", "write_file", "crop",
-                       "validate", "make_view", "report_status", "send_message")
+TRANSCRIPTION_TOOLS = ("read_image", "evict_image", "read_file", "write_file",
+                       "crop", "validate", "make_view", "report_status",
+                       "send_message")
 TEXT_TOOLS = ("read_file", "write_file", "report_status", "send_message")
 TRACE_REVIEW_TOOLS = ("read_trace", "read_file", "write_file",
                       "report_status", "send_message")

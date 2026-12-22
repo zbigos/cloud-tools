@@ -52,9 +52,12 @@ before you accept any promotion.
   `meta.json` are the source of truth, and a home-grown detector just
   burns crop-guessing loops.
 - Never sleep or poll; let slow tool calls finish.
-- Use only the structured tools: `read_image`, `crop`, `validate`,
-  `make_view`, `read_file`, `write_file`, `report_status`,
-  `send_message`. You have no shell access.
+- Use only the structured tools: `read_image`, `evict_image`, `crop`,
+  `validate`, `make_view`, `read_file`, `write_file`, `report_status`,
+  `send_message`. You have no shell access. Images live in a 10-slot
+  pool you manage (see the `read_image` docs): place them with
+  `slot` + `comment`, keep related views together, and evict in
+  batches, not one by one.
 
 ## Checks (in this order)
 1. **Every `uncertain` word**: re-read it at 1:1 (whole line first).

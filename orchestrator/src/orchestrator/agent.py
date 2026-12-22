@@ -59,10 +59,10 @@ from .store import JobStore
 
 MAX_TOOL_OUTPUT_CHARS = 8000
 
-# How many image attachments stay as data URIs in the wire context.
-# Older ones are evicted (see _wire_messages); the agent re-reads an
-# image with read_image if it needs to look at it again.
-MAX_WIRE_IMAGES = 2
+# Per-job image pool: the agent manages up to this many images at
+# once (see _tool_read_image / _tool_evict_image). Only pooled images
+# are sent as data URIs on the wire (see _wire_messages).
+IMAGE_POOL_SIZE = 10
 
 # Consecutive unparseable replies before the run fails fast. A model
 # echoing its prompt or emitting the wrong JSON shape does not recover
@@ -96,12 +96,18 @@ Tools (args are exact):
   file. Long files are truncated at 8000 chars; when the result has
   "truncated": true, call again with "start_line": <next_start_line>
   to continue from where you left off ("offset" works as an alias).
-- read_image {"path": ...} -- view an image file under /workspace (jpg,
-  png, webp). The image is attached to your next turn; read ONE image at
-  a time, never several in a row, or their order gets confused. Only
-  the two most recent images stay visible -- older ones are dropped
-  from context once you've used them; call read_image again to look
-  at an older image again.
+- read_image {"path": ..., "slot": N, "comment": "..."} -- view an
+  image file under /workspace (jpg, png, webp). Images live in a
+  10-slot pool you manage: pass "slot" (1-10) to place one, or omit
+  it to take the first free slot, and a "comment" saying what it is
+  (e.g. "band 3, lines 5-6"). Only pooled images are visible, so keep
+  related views together (a wide band and its zoom in neighbouring
+  slots). Read ONE image at a time, never several in a row. Reading
+  an 11th image fails -- evict first. Results report the pool.
+- evict_image {"slots": [1, 4, 7]} or {"all": true} -- remove pooled
+  images. Evict in ONE batch call, not one by one: each eviction
+  changes the prompt prefix and costs a full re-evaluation of the
+  context. Re-read with read_image to look at an evicted image again.
 - read_trace {"job_id": ..., "format": "text"|"json"} -- read another
   agent job's trace from the database (its persisted conversation:
   every action, tool result and status report, plus the raw-reply
@@ -169,9 +175,10 @@ the network.
 
 Finish only with {"final": ...} once the work is verified, not merely attempted."""
 
-TOOL_NAMES = ("write_file", "read_file", "read_image", "read_trace", "crop",
-              "validate", "make_view", "exec", "report_status",
-              "send_message", "spawn_cpu_job", "spawn_ml_job", "job_status")
+TOOL_NAMES = ("write_file", "read_file", "read_image", "evict_image",
+              "read_trace", "crop", "validate", "make_view", "exec",
+              "report_status", "send_message", "spawn_cpu_job",
+              "spawn_ml_job", "job_status")
 # MLJobSpec.allowed_tools may use the older short name for spawning.
 TOOL_ALIASES = {"cpu_job": "spawn_cpu_job", "ml_job": "spawn_ml_job"}
 
@@ -613,16 +620,23 @@ class AgentRuntime:
         ``read_image`` if it needs to look at an older image again.
         """
         workspace = self.agents_root / job_id / "workspace"
-        # Indices (in attachment order) of the attachments to keep.
-        attached = [i for i, m in enumerate(messages) if m.images]
-        keep = set(attached[-MAX_WIRE_IMAGES:]) if len(attached) > MAX_WIRE_IMAGES else set(attached)
+        # Only images still in the agent's pool go out as data URIs.
+        # Evicted attachments keep their "[image: path]" marker text
+        # but lose the pixels -- the agent re-reads with read_image if
+        # it needs to look at one again. Without the pool, every band
+        # and crop read stayed in the prompt forever (133k tokens and
+        # a ~16MB request body on one real page).
+        pool = self.store.get_ml_context(job_id).state.get("image_pool") or []
+        pooled = {entry["path"] for entry in pool if isinstance(entry, dict) and entry}
         out: list[ChatMessage] = []
-        for idx, message in enumerate(messages):
-            if not message.images or idx not in keep:
-                out.append(replace(message, images=()) if message.images else message)
+        for message in messages:
+            if not message.images:
+                out.append(message)
                 continue
             images: list[dict] = []
             for image in message.images:
+                if "path" in image and image["path"] not in pooled:
+                    continue  # evicted from the pool: marker text only
                 if "path" in image:
                     data = (workspace / image["path"]).read_bytes()
                     images.append({"url": "data:"
@@ -783,6 +797,27 @@ class AgentRuntime:
     _IMAGE_MEDIA_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                           ".png": "image/png", ".webp": "image/webp"}
 
+    # -- image pool ----------------------------------------------------------
+    # The agent manages a fixed pool of IMAGE_POOL_SIZE slots. Only
+    # pooled images are sent as data URIs (see _wire_messages); the
+    # pool lives in ctx.state["image_pool"] as a list of IMAGE_POOL_SIZE
+    # entries (None or {"path", "media_type", "comment"}).
+    def _pool(self, job_id: str) -> list:
+        pool = self.store.get_ml_context(job_id).state.get("image_pool")
+        if not isinstance(pool, list) or len(pool) != IMAGE_POOL_SIZE:
+            return [None] * IMAGE_POOL_SIZE
+        return list(pool)
+
+    def _save_pool(self, job_id: str, pool: list) -> None:
+        ctx = self.store.get_ml_context(job_id)
+        ctx.state["image_pool"] = pool
+        self.store.set_ml_context(job_id, ctx)
+
+    @staticmethod
+    def _pool_summary(pool: list) -> list[dict]:
+        return [{"slot": i + 1, "path": e["path"], "comment": e.get("comment") or ""}
+                for i, e in enumerate(pool) if isinstance(e, dict) and e]
+
     def _tool_read_image(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
         target = self._workspace_path(sandbox.workspace, args["path"])
         media_type = self._IMAGE_MEDIA_TYPES.get(target.suffix.lower())
@@ -791,14 +826,87 @@ class AgentRuntime:
                              f"(supported: {', '.join(sorted(self._IMAGE_MEDIA_TYPES))})"}
         if not target.is_file():
             return {"error": f"no such file: {args['path']}"}
+        pool = self._pool(job.id)
+        rel = str(Path(args["path"]))
+        slot = args.get("slot")
+        if slot is not None:
+            try:
+                slot = int(slot)
+            except (TypeError, ValueError):
+                return {"error": "slot must be an integer 1..10"}
+            if not 1 <= slot <= IMAGE_POOL_SIZE:
+                return {"error": f"slot must be 1..{IMAGE_POOL_SIZE}, got {slot}"}
+            existing = pool[slot - 1]
+            if isinstance(existing, dict) and existing and existing.get("path") != rel:
+                return {"error": f"slot {slot} already holds {existing['path']}; "
+                                 "evict it with evict_image first, or pick a free slot"}
+            if isinstance(existing, dict) and existing and existing.get("path") == rel:
+                return {"ok": True, "path": rel, "slot": slot,
+                        "note": "already in the pool; no change",
+                        "pool": self._pool_summary(pool)}
+        else:
+            free = [i for i, e in enumerate(pool) if not (isinstance(e, dict) and e)]
+            if not free:
+                return {"error": f"image pool is full ({IMAGE_POOL_SIZE}/{IMAGE_POOL_SIZE}). "
+                                 "Evict some slots with evict_image first -- evict several "
+                                 "at once, not one by one (each single eviction breaks the "
+                                 "cached prompt prefix and costs a full re-evaluation). "
+                                 f"Current pool: {self._pool_summary(pool)}"}
+            slot = free[0] + 1
+        pool[slot - 1] = {"path": rel, "media_type": media_type,
+                          "comment": str(args.get("comment") or "")}
+        self._save_pool(job.id, pool)
         # Attach the image as a user message so it lands in the next turn's
         # context; the inline result only confirms the attachment.
         self.store.append_message(job.id, ChatMessage(
-            "user", f"[image: {args['path']}]",
-            images=({"path": str(Path(args["path"])), "media_type": media_type},)))
-        return {"ok": True, "path": args["path"], "bytes": target.stat().st_size,
-                "media_type": media_type,
-                "note": "image attached; it is visible from your next turn"}
+            "user", f"[image: {rel}] (pool slot {slot})",
+            images=({"path": rel, "media_type": media_type, "slot": slot},)))
+        return {"ok": True, "path": rel, "slot": slot,
+                "bytes": target.stat().st_size, "media_type": media_type,
+                "note": f"image in pool slot {slot}; visible from your next turn",
+                "pool": self._pool_summary(pool)}
+
+    def _tool_evict_image(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
+        """Evict pooled images. Batch evictions in ONE call.
+
+        Each eviction changes the prompt prefix, so evicting one image
+        at a time makes the server re-evaluate the prompt on every
+        turn. Evict several slots together (or {"all": true}) so the
+        prefix breaks only once.
+        """
+        pool = self._pool(job.id)
+        if args.get("all"):
+            wanted = list(range(1, IMAGE_POOL_SIZE + 1))
+        elif args.get("slots") is not None:
+            try:
+                wanted = [int(s) for s in args["slots"]]
+            except (TypeError, ValueError):
+                return {"error": "slots must be a list of integers 1..10"}
+        elif args.get("slot") is not None:
+            try:
+                wanted = [int(args["slot"])]
+            except (TypeError, ValueError):
+                return {"error": "slot must be an integer 1..10"}
+        else:
+            return {"error": "evict_image needs 'slots' (list), 'slot' (int), or 'all': true"}
+        evicted, free = [], []
+        for slot in wanted:
+            if not 1 <= slot <= IMAGE_POOL_SIZE:
+                return {"error": f"slot must be 1..{IMAGE_POOL_SIZE}, got {slot}"}
+            entry = pool[slot - 1]
+            if isinstance(entry, dict) and entry:
+                evicted.append({"slot": slot, "path": entry["path"]})
+                pool[slot - 1] = None
+            else:
+                free.append(slot)
+        if evicted:
+            self._save_pool(job.id, pool)
+        return {"ok": True, "evicted": evicted,
+                "already_free": free,
+                "pool": self._pool_summary(pool),
+                "note": "evicted images keep their [image: ...] marker in history "
+                        "but are no longer sent as pixels; re-read with read_image "
+                        "to look at one again"}
 
     def _tool_read_trace(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
         """Read another ML job's trace -- database values only.

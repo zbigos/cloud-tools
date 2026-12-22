@@ -455,30 +455,54 @@ def test_read_trace_dump_to_custom_path(tmp_path):
     assert "[turn 2]" not in dumped.read_text()
 
 
-def test_wire_messages_evicts_old_images(tmp_path):
-    store = JobStore(tmp_path / "jobs.db")
-    runtime = AgentRuntime(
-        store, Router(store), backend=ScriptedBackend([]),
-        transition=lambda jid, st, **kw: store.update_status(jid, st, **kw),
-        notify_progress=lambda jid, pct: store.set_progress(jid, pct),
-        sandbox_factory=FakeSandbox, agents_root=tmp_path / "agents")
+def test_image_pool_slots_evict_and_wire(tmp_path):
+    """read_image fills pool slots; only pooled images go out as data URIs."""
     from PIL import Image
-    ws = tmp_path / "agents" / "job1" / "workspace"
-    ws.mkdir(parents=True)
-    for name in ("a.jpg", "b.jpg", "c.jpg"):
-        Image.new("RGB", (8, 8), (200, 180, 140)).save(ws / name)
-    messages = [
-        ChatMessage("user", "[image: a.jpg]",
-                    images=({"path": "a.jpg", "media_type": "image/jpeg"},)),
-        ChatMessage("user", "[image: b.jpg]",
-                    images=({"path": "b.jpg", "media_type": "image/jpeg"},)),
-        ChatMessage("user", "[image: c.jpg]",
-                    images=({"path": "c.jpg", "media_type": "image/jpeg"},)),
+    store = JobStore(tmp_path / "jobs.db")
+    replies = [
+        json.dumps({"tool": "read_image",
+                    "args": {"path": "a.jpg", "slot": 1, "comment": "band 0"}}),
+        json.dumps({"tool": "read_image",
+                    "args": {"path": "b.jpg", "slot": 2, "comment": "zoom of band 0"}}),
+        json.dumps({"tool": "evict_image", "args": {"slots": [1, 2]}}),
+        json.dumps({"final": "pool managed"}),
     ]
-    wire = runtime._wire_messages("job1", messages)
-    # Only the two most recent attachments keep their data URIs.
-    assert wire[0].images == () and wire[1].images[0]["url"].startswith("data:")
-    assert wire[2].images[0]["url"].startswith("data:")
+    store, backend, runtime = _runtime(tmp_path, replies)
+    job = store.create_job(MLJobSpec(prompt="look", model="glimmer-1.5"),
+                           owner_id="operator")
+    ws = tmp_path / "agents" / job.id / "workspace"
+    ws.mkdir(parents=True)
+    for name in ("a.jpg", "b.jpg"):
+        Image.new("RGB", (8, 8), (200, 180, 140)).save(ws / name)
+    assert runtime.run(job.id).status is JobStatus.SUCCEEDED
+    # After eviction, the wire copy of the history carries no data URIs.
+    wire = runtime._wire_messages(job.id, store.get_ml_context(job.id).messages)
+    assert all(not m.images for m in wire)
+    # Pool state persisted (both slots free now).
+    assert store.get_ml_context(job.id).state["image_pool"] == [None] * 10
+
+
+def test_image_pool_full_and_slot_conflict(tmp_path):
+    from PIL import Image
+    store = JobStore(tmp_path / "jobs.db")
+    replies = []
+    for i in range(11):  # 11th read must fail: pool is 10
+        replies.append(json.dumps({"tool": "read_image",
+                                   "args": {"path": f"{i}.jpg"}}))
+    replies.append(json.dumps({"final": "hit the pool limit"}))
+    store, backend, runtime = _runtime(tmp_path, replies)
+    job = store.create_job(MLJobSpec(prompt="look", model="glimmer-1.5"),
+                           owner_id="operator")
+    ws = tmp_path / "agents" / job.id / "workspace"
+    ws.mkdir(parents=True)
+    for i in range(11):
+        Image.new("RGB", (8, 8), (200, 180, 140)).save(ws / f"{i}.jpg")
+    assert runtime.run(job.id).status is JobStatus.SUCCEEDED
+    results = [m for m in store.get_ml_context(job.id).messages
+               if m.name == "read_image"]
+    assert "pool is full" in results[-1].content
+    assert sum(1 for m in store.get_ml_context(job.id).messages
+               if m.name == "read_image" and '"ok": true' in m.content) == 10
 
 
 def test_read_file_offset_alias_and_truncation_hint(tmp_path):

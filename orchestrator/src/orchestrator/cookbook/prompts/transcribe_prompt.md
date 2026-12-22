@@ -42,9 +42,15 @@ previous attempt at this page.
 ## Viewing images
 Use the `read_image` tool for every image (`page.jpg`, bands, crops).
 Read images **ONE AT A TIME, never in parallel** — parallel image
-results can return out of order and bands get mis-assigned. Each image
-carries a narrow grayscale strip on its left edge: black at the page
-top, white at the bottom (`page.jpg` shows the full sweep). Use the
+results can return out of order and bands get mis-assigned. Images
+live in a 10-slot pool you manage: give each `read_image` a `slot`
+(1-10) and a short `comment` (e.g. `"band 3, lines 5-6"`), and keep
+related views together — a wide band and its 1:1 zoom in neighbouring
+slots. When the pool is full, evict old images with `evict_image` in
+**one batch call** (evicting one by one breaks the cached prompt
+prefix each turn and costs a full re-evaluation). Each image carries
+a narrow grayscale strip on its left edge: black at the page top,
+white at the bottom (`page.jpg` shows the full sweep). Use the
 strip's shade as a sanity check that you are looking at the band you
 requested — it encodes position only, never transcribe it.
 
@@ -61,8 +67,8 @@ harvested into the shared tooling.
 ## Working rules
 - Never use `sleep` or polling loops to wait for anything. If a tool
   call is slow, let it finish; do not sleep and re-check.
-- Use only the structured tools: `read_image`, `crop`, `validate`,
-  `make_view`, `read_file`, `write_file`, `report_status`,
+- Use only the structured tools: `read_image`, `evict_image`, `crop`,
+  `validate`, `make_view`, `read_file`, `write_file`, `report_status`,
   `send_message`. You have no shell access.
 - Crop coordinates come ONLY from `meta.json` band geometry (y0/y1) or
   from a band you have already read. Never estimate line positions from

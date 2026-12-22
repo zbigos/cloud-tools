@@ -39,12 +39,12 @@ def sshd(tmp_path):
                    f"PermitRootLogin prohibit-password\nPidFile {tmp_path}/pid\nUsePAM no\n")
     os.makedirs("/run/sshd", exist_ok=True)
     proc = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", str(cfg)], stderr=subprocess.DEVNULL)
-    for _ in range(50):
+    for _ in range(250):
         try:
             socket.create_connection(("127.0.0.1", port), 0.2).close()
             break
         except OSError:
-            time.sleep(0.1)
+            time.sleep(0.02)
     yield port
     proc.terminate()
     proc.wait()

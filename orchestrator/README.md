@@ -1,12 +1,10 @@
 # orchestrator
 
-Job schema and state store for CPU and ML-agent jobs. **This stage is
-schema + database only** — there is no runner yet. The runner (provision →
-setup → runtime → collect → destroy, and the ML-agent loop) will sit on
-top of `JobStore`.
+Job queue, scheduler and agent runtime for CPU and ML-agent jobs, on one
+SQLite file. CPU jobs run through the `podctl` command; ML jobs run an agent
+against a chat endpoint, inside a local sandbox.
 
-Stdlib only (Python ≥ 3.11): dataclasses + `sqlite3`. No dependency on
-`podctl`; the two meet later, when the runner creates instances.
+Stdlib only (Python ≥ 3.11). It never imports `podctl`, only runs it.
 
 ## Schema
 
@@ -103,7 +101,7 @@ print(store.get_ml_context(agent.id).version)  # 2
 `orchestrator` (or `python -m orchestrator`) runs a stdlib-only daemon:
 a scheduler thread plus a server-rendered HTML interface on
 `http://127.0.0.1:8080` (flags: `--db`, `--host`, `--port`, `--tick`,
-`--owner`, `--podctl`, `--no-discovery`). No JavaScript, no framework.
+`--owner`, `--podctl`, `--no-discovery`). No framework; the dashboard reloads itself with a few lines of JavaScript.
 
 - **Pods (external)** — pods already running via podctl, discovered
   read-only (`podctl --json ls` + serve state), with provider-reported rates.
@@ -227,5 +225,6 @@ size limit on long runs.
 ## Tests
 
 ```bash
-python -m pytest orchestrator/tests -q   # needs pytest; no install required (conftest adds src/)
+make test                                 # from the repo root: both packages, in parallel
+python -m pytest orchestrator/tests       # just this one, serially
 ```

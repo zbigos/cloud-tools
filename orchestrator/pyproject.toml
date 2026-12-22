@@ -22,6 +22,3 @@ packages = ["src/orchestrator"]  # includes templates/*.html (package data)
 [project.scripts]
 orchestrator = "orchestrator.cli:main"
 cloudctl = "orchestrator.cloudctl:main"
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]

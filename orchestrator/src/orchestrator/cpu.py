@@ -14,7 +14,6 @@ from .schema import (
     _jsonable,
     _parse_lifetime,
     _require_nonempty,
-    _require_positive,
     _validate_lifetime,
 )
 

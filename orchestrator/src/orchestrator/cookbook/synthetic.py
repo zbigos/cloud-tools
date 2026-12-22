@@ -62,7 +62,7 @@ _VARIANTS: dict[int, list[tuple[str, list[tuple[str, bool]]]]] = {
 
 def make_synthetic_scan(path: Path, variant: int = 1) -> Path:
     """Render a synthetic recipe page PNG at ``path``; return the path."""
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw
 
     if variant not in _VARIANTS:
         raise ValueError(f"unknown synthetic variant {variant}")

@@ -337,7 +337,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         return self.rfile.read(length) if length else b""
 
     def _handle(self) -> None:
-        server: TunnelProxy = self.server
+        server: TunnelProxy = self.server  # type: ignore[assignment]
         body = self._read_body()
         loggable = should_log(self.command, self.path)
         forward, is_stream = prepare_forward_body(body, self.path)

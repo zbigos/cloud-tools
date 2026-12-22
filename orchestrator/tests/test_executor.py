@@ -229,7 +229,6 @@ def test_cancel_aborts_live_cpu_run_and_stays_cancelled(tmp_path):
 
 def test_run_handle_abort_destroys_pod_and_kills_process(monkeypatch):
     import signal as _signal
-    import subprocess as _sp
     from orchestrator import executor as ex
 
     destroyed, killed = [], []

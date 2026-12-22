@@ -3,7 +3,6 @@ import subprocess
 import time
 from pathlib import Path
 
-import pytest
 
 from orchestrator import JobStore
 from orchestrator.agent import AgentRuntime, ScriptedBackend

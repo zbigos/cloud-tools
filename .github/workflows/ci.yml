@@ -1,0 +1,43 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: |
+            requirements-dev.txt
+            */pyproject.toml
+      # Without these the sandbox and SSH tests are skipped.
+      - name: Install bwrap and sshd
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap openssh-server shellcheck
+          # Ubuntu 24.04 blocks unprivileged user namespaces, which bwrap needs.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - run: make setup
+      - run: make lint size types
+      - run: make test
+      # These need root and sshd, so the parallel run above skips them.
+      - name: SSH workload tests
+        run: |
+          sudo mkdir -p /run/sshd
+          sudo "$(which python)" -m pytest podctl/tests/test_workload_ssh.py

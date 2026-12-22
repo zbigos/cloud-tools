@@ -10,7 +10,7 @@ input. Timestamps are required; entries without them are counted but
 not timed. This is for trace-summary subagents: run it, don't dump
 the transcript into context.
 """
-import argparse, json, sys
+import argparse, json
 from collections import defaultdict
 from datetime import datetime
 

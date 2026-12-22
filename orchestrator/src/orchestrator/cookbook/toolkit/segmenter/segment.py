@@ -29,7 +29,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cv2
 import numpy as np
 
-import cluster as cluster_mod
 import columns as columns_mod
 import components as components_mod
 import deskew as deskew_mod

@@ -108,7 +108,8 @@ def upload_dir(t: SSHTarget, local: Path, remote: str | None = None) -> None:
         t.base_args() + [f"mkdir -p {shlex.quote(remote)} && tar xzf - -C {shlex.quote(remote)}"],
         stdin=tar.stdout,
     )
-    tar.stdout.close()
+    if tar.stdout:
+        tar.stdout.close()
     if tar.wait() != 0 or r.returncode != 0:
         raise ProviderError(f"upload of {local} failed")
 
@@ -121,7 +122,8 @@ def download_path(t: SSHTarget, remote: str, local: Path) -> None:
         t.base_args() + [f"tar czf - -C {shlex.quote(rdir or '/')} {shlex.quote(rname)}"], stdout=subprocess.PIPE
     )
     r = subprocess.run(["tar", "xzf", "-", "-C", str(local)], stdin=ssh.stdout)
-    ssh.stdout.close()
+    if ssh.stdout:
+        ssh.stdout.close()
     if ssh.wait() != 0 or r.returncode != 0:
         raise ProviderError(f"download of {remote} failed")
 
@@ -156,7 +158,7 @@ def run(
     inst = provider.create_instance(spec)
     say(f"created {inst.id} ({inst.shape}, ${inst.cost_per_hr or '?'}/hr)")
     try:
-        last = [None]
+        last: list[str | None] = [None]
 
         def poll(i: Instance):
             if i.raw_status != last[0]:

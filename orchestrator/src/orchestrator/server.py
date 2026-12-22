@@ -36,7 +36,7 @@ from .catalog import MODELS, shape_rate_per_hr
 from .cpu import CPUJobSpec
 from .discover import ExternalPod, discover_pods
 from .executor import PodctlExecutor, RunHandle
-from .notifications import Channel, Event, Router, Subscriber
+from .notifications import Channel, Event, Router
 from .templates import render
 from .ml import MLJobSpec
 from .pods import Pod, PodSpec, PodStatus

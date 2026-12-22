@@ -29,6 +29,3 @@ fake = "podctl.providers.fake:FakeProvider"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/podctl"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]

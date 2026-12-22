@@ -47,7 +47,7 @@ def _fmt_money(v, places=3):
     return "-" if v is None else f"${Decimal(v):.{places}f}"
 
 
-def _table(rows: list[list[str]], headers: list[str]):
+def _table(rows: list[list], headers: list[str]):
     rows = [[("" if c is None else str(c)) for c in r] for r in rows]
     widths = [max(len(h), *(len(r[i]) for r in rows)) if rows else len(h) for i, h in enumerate(headers)]
     click.echo("  ".join(h.ljust(w) for h, w in zip(headers, widths)))
@@ -637,7 +637,7 @@ def model_ask(o: Ctx, instance_id, prompt, max_tokens):
         try:
             name = json.loads(out)["data"][0]["id"]
         except (ValueError, KeyError, IndexError):
-            raise click.ClickException("couldn't determine served model (is it ready? podctl model status)")
+            raise click.ClickException("couldn't determine served model (is it ready? podctl model status)") from None
     click.echo(serve.ask(t, name, prompt, api_key=info.get("api_key"), max_tokens=max_tokens))
 
 

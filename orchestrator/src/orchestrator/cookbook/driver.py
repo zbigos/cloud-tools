@@ -38,7 +38,11 @@ MAX_PARALLEL = 3  # never more than 3 ML jobs at a time (GPU slots)
 TRANSCRIPTION_TOOLS = ("read_image", "evict_image", "read_file", "write_file",
                        "crop", "validate", "make_view", "report_status",
                        "send_message")
-TEXT_TOOLS = ("read_file", "write_file", "report_status", "send_message")
+TEXT_TOOLS = ("read_file", "write_file", "find_uncertain", "report_status",
+              "send_message")
+# Wire-attachment cap for image stages (the 413 was base64 images, not
+# tokens -- long text runs are uncapped). Text-only stages leave it unset.
+IMAGE_ATTACHMENT_CAP = 10
 TRACE_REVIEW_TOOLS = ("read_trace", "read_file", "write_file",
                       "report_status", "send_message")
 # Validator issue kinds that need a glyph decision from a re-read agent.
@@ -135,7 +139,8 @@ def _stage_job(cfg: DriverConfig, *, stage: str, stem: str, scan: Path,
                parent_job_id: str | None = None,
                work_dir: Path | None = None,
                extra_inputs: dict[str, Path] | None = None,
-               max_turns: int | None = None) -> Job:
+               max_turns: int | None = None,
+               max_trajectory_attachments: int | None = None) -> Job:
     """Reuse an existing stage job when resuming a page, else create one.
 
     Jobs are named ``<stem>-<stage>``. A job that is queued/running or
@@ -151,7 +156,8 @@ def _stage_job(cfg: DriverConfig, *, stage: str, stem: str, scan: Path,
     return _create_stage_job(cfg, stage=stage, stem=stem, scan=scan, prompt=prompt,
                              allowed_tools=allowed_tools,
                              parent_job_id=parent_job_id, work_dir=work_dir,
-                             extra_inputs=extra_inputs, max_turns=max_turns)
+                             extra_inputs=extra_inputs, max_turns=max_turns,
+                             max_trajectory_attachments=max_trajectory_attachments)
 
 
 def _create_stage_job(cfg: DriverConfig, *, stage: str, stem: str, scan: Path,
@@ -159,7 +165,8 @@ def _create_stage_job(cfg: DriverConfig, *, stage: str, stem: str, scan: Path,
                       parent_job_id: str | None = None,
                       work_dir: Path | None = None,
                       extra_inputs: dict[str, Path] | None = None,
-                      max_turns: int | None = None) -> Job:
+                      max_turns: int | None = None,
+                      max_trajectory_attachments: int | None = None) -> Job:
     inputs: dict[str, Path] = {
         "vocabulary.md": cfg.toolkit / "vocabulary.md",
         "schema.json": cfg.toolkit / "schema.json",
@@ -171,6 +178,7 @@ def _create_stage_job(cfg: DriverConfig, *, stage: str, stem: str, scan: Path,
     spec = MLJobSpec(
         prompt=prompt, model=cfg.model, allowed_tools=allowed_tools,
         max_turns=max_turns,
+        max_trajectory_attachments=max_trajectory_attachments,
         context=MLContext(state={"cookbook": stage_state(
             stage=stage, stem=stem, scan=scan.resolve(),
             work_dir=work_dir.resolve() if work_dir else None, inputs=inputs)}))
@@ -197,15 +205,43 @@ def _trace_review(cfg: DriverConfig, result: PageResult, stem: str, stage: str,
             cfg, stage=f"{stage}-trace-review", stem=stem, scan=Path(""),
             prompt=prompt_lib.render_prompt(
                 "trace_review", target_job_id=target.id, stage=stage,
-                stem=stem, out=f"out/{stem}-{stage}-trace-review.md"),
+                stem=stem, out=f"out/{stem}-{stage}-trace-review.md",
+                tools=prompt_lib.render_tool_list(TRACE_REVIEW_TOOLS)),
             allowed_tools=TRACE_REVIEW_TOOLS, parent_job_id=target.id,
-            max_turns=30)
+            max_turns=40)
         result.jobs[job.name] = job.id
         _run_stage(cfg, job)
         _collect(cfg, job.id, f"out/{stem}-{stage}-trace-review.md",
                  cfg.reviews_dir / f"{stem}-{stage}-trace-review.md")
     except Exception as e:  # review is diagnostics, not pipeline
         result.warnings.append(f"trace review for {stage}: {e}")
+
+
+def _check_validator_coverage(result: PageResult, report: dict) -> None:
+    """Verify the validator's coverage list matches its claimed counts.
+
+    ``certain_spot_checked`` must equal the sum of ``words_checked``
+    over ``coverage`` -- a count that does not match the list is an
+    over-claim (measured: ``certain_spot_checked: 33`` with a band
+    never viewed). Recorded as a warning, not a failure: the verdict
+    still stands, but the over-claim is visible in the run record.
+    """
+    coverage = report.get("coverage")
+    if not isinstance(coverage, list) or not coverage:
+        result.warnings.append(
+            "validator report has no coverage list; certain_spot_checked "
+            "is unverifiable")
+        return
+    try:
+        total = sum(int(entry["words_checked"]) for entry in coverage)
+    except (KeyError, TypeError, ValueError):
+        result.warnings.append("validator coverage entries lack words_checked")
+        return
+    claimed = (report.get("stats_checked") or {}).get("certain_spot_checked")
+    if claimed != total:
+        result.warnings.append(
+            f"validator over-claims coverage: certain_spot_checked={claimed} "
+            f"but coverage sums to {total}")
 
 
 # -------------------------------------------------------------------- prep --
@@ -300,8 +336,10 @@ def run_page(cfg: DriverConfig, scan: Path) -> PageResult:
             prompt=prompt_lib.render_prompt(
                 "transcribe", stem=stem,
                 work_dir=f"/workspace/work/{stem}", out=f"{out_dir}/{stem}.json",
-                promotions=f"{out_dir}/{stem}.promotions.json"),
-            allowed_tools=TRANSCRIPTION_TOOLS, work_dir=work_dir)
+                promotions=f"{out_dir}/{stem}.promotions.json",
+                tools=prompt_lib.render_tool_list(TRANSCRIPTION_TOOLS)),
+            allowed_tools=TRANSCRIPTION_TOOLS, work_dir=work_dir,
+            max_trajectory_attachments=IMAGE_ATTACHMENT_CAP)
         result.jobs[job.name] = job.id
         _run_stage(cfg, job)
         _collect(cfg, job.id, f"out/{stem}.json",
@@ -311,7 +349,9 @@ def run_page(cfg: DriverConfig, scan: Path) -> PageResult:
                       f"out/{stem}.json.promotions.json"],  # legacy literal name
                      cfg.transcripts_dir / f"{stem}.promotions.json")
         _run_checked(cfg, [cfg.python, "-I", str(cfg.toolkit / "validate.py"),
-                           str(cfg.transcripts_dir / f"{stem}.json")],
+                           str(cfg.transcripts_dir / f"{stem}.json"),
+                           "--promotions",
+                           str(cfg.transcripts_dir / f"{stem}.promotions.json")],
                      what=f"validate {stem}")
         _trace_review(cfg, result, stem, "transcribe", job)
 
@@ -320,7 +360,8 @@ def run_page(cfg: DriverConfig, scan: Path) -> PageResult:
             cfg, stage="resolve", stem=stem, scan=scan,
             prompt=prompt_lib.render_prompt(
                 "resolve", transcript=f"{out_dir}/{stem}.json",
-                out=f"{out_dir}/{stem}.resolutions.json"),
+                out=f"{out_dir}/{stem}.resolutions.json",
+                tools=prompt_lib.render_tool_list(TEXT_TOOLS)),
             allowed_tools=TEXT_TOOLS, parent_job_id=result.jobs[f"{stem}-transcribe"],
             extra_inputs={f"out/{stem}.json": cfg.transcripts_dir / f"{stem}.json"},
             max_turns=20)
@@ -349,10 +390,12 @@ def run_page(cfg: DriverConfig, scan: Path) -> PageResult:
             prompt=prompt_lib.render_prompt(
                 "validator", stem=stem, work_dir=f"/workspace/work/{stem}",
                 transcript=f"{out_dir}/{stem}-resolved.json",
-                out=f"{out_dir}/{stem}-resolved.validator.json"),
+                out=f"{out_dir}/{stem}-resolved.validator.json",
+                tools=prompt_lib.render_tool_list(TRANSCRIPTION_TOOLS)),
             allowed_tools=TRANSCRIPTION_TOOLS, work_dir=work_dir,
             parent_job_id=result.jobs[f"{stem}-resolve"],
-            extra_inputs=validator_inputs)
+            extra_inputs=validator_inputs,
+            max_trajectory_attachments=IMAGE_ATTACHMENT_CAP)
         result.jobs[job.name] = job.id
         _run_stage(cfg, job)
         report_path = _collect(
@@ -360,6 +403,7 @@ def run_page(cfg: DriverConfig, scan: Path) -> PageResult:
             cfg.transcripts_dir / f"{stem}-resolved.validator.json")
         report = json.loads(report_path.read_text(encoding="utf-8"))
         result.verdict = report.get("verdict")
+        _check_validator_coverage(result, report)
         _trace_review(cfg, result, stem, "validate", job)
 
         # -- revise handling ----------------------------------------------
@@ -378,12 +422,14 @@ def run_page(cfg: DriverConfig, scan: Path) -> PageResult:
                     "reread", stem=stem, work_dir=f"/workspace/work/{stem}",
                     transcript=f"{out_dir}/{stem}-resolved.json",
                     issues=f"{out_dir}/{stem}-issues.json",
-                    out=f"{out_dir}/{stem}-reread.json"),
+                    out=f"{out_dir}/{stem}-reread.json",
+                    tools=prompt_lib.render_tool_list(TRANSCRIPTION_TOOLS)),
                 allowed_tools=TRANSCRIPTION_TOOLS, work_dir=work_dir,
                 parent_job_id=result.jobs[f"{stem}-validate"],
                 extra_inputs={f"out/{stem}-resolved.json":
                               cfg.transcripts_dir / f"{stem}-resolved.json",
-                              f"out/{stem}-issues.json": issues_path})
+                              f"out/{stem}-issues.json": issues_path},
+                max_trajectory_attachments=IMAGE_ATTACHMENT_CAP)
             result.jobs[job.name] = job.id
             _run_stage(cfg, job)
             reread = json.loads(_collect(

@@ -15,7 +15,8 @@ Outputs (default DIR = work/<stem>):
     top.jpg, bottom.jpg halves at work_width, 10% overlap
     bands/band_XX.jpg   full-res horizontal bands (~page_height/bands tall,
                         20% overlap) covering the ink bounding box
-    meta.json           dimensions, deskew angle, ink bbox, band geometry
+    meta.json           dimensions, deskew angle, ink bbox, band geometry,
+                        and per-line y0/y1 (x0/x1) detected from ink rows
 
 Stdlib + Pillow + numpy only. Never prints image content.
 """
@@ -100,6 +101,54 @@ def ink_bbox(gray_small, min_density=0.004):
     return (int(rows[0]), int(cols[0]), int(rows[-1]) + 1, int(cols[-1]) + 1)
 
 
+def detect_lines(gray_small, scale, bands):
+    """Text-line geometry from a downscaled (1200px) proxy of the deskewed page.
+
+    Groups ink rows into lines by vertical gaps, then maps each group
+    back to full-res coordinates. ``bands`` is the already-computed band
+    list; each line records the band with the greatest overlap so a
+    ``crop {"line": k}`` never needs a guessed y-range. Returns [] when
+    no plausible lines are found (meta.json then simply omits them).
+
+    Cursive lines have ascenders/descenders, so a row counts as ink if
+    any appreciable ink is present; short gaps (within a line's
+    ascender/descender span) are merged, and slivers too short to be a
+    line are dropped.
+    """
+    ink = gray_small < 200
+    ink_rows = np.where(ink.mean(axis=1) > 0.0015)[0]
+    if len(ink_rows) == 0:
+        return []
+    groups = [[int(ink_rows[0])]]
+    for r in ink_rows[1:]:
+        r = int(r)
+        if r - groups[-1][-1] <= 6:  # within-line gap (proxy px)
+            groups[-1].append(r)
+        else:
+            groups.append([r])
+    lines = []
+    for group in groups:
+        if len(group) < 3:
+            continue
+        y0 = int(round(group[0] * scale))
+        y1 = int(round((group[-1] + 1) * scale))
+        cols = np.where(ink[group[0]:group[-1] + 1].any(axis=0))[0]
+        if len(cols):
+            x0 = int(round(int(cols[0]) * scale))
+            x1 = int(round((int(cols[-1]) + 1) * scale))
+        else:
+            x0, x1 = 0, int(round(gray_small.shape[1] * scale))
+        band = None
+        best = 0
+        for i, b in enumerate(bands):
+            overlap = max(0, min(y1, b["y1"]) - max(y0, b["y0"]))
+            if overlap > best:
+                band, best = i, overlap
+        lines.append({"index": len(lines), "y0": y0, "y1": y1,
+                      "x0": x0, "x1": x1, "band": band})
+    return lines
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("scan")
@@ -138,7 +187,8 @@ def main():
 
         # Ink bbox in full-res coords, from a 1200px proxy of the final image.
         proxy = im.resize((1200, round(H * 1200 / W)), Image.LANCZOS)
-        bt, bl, bb, br = ink_bbox(np.asarray(proxy))
+        proxy_arr = np.asarray(proxy)
+        bt, bl, bb, br = ink_bbox(proxy_arr)
         scale = W / 1200
         bbox = (int(bl * scale), int(bt * scale),
                 int(br * scale), int(bb * scale))
@@ -207,6 +257,14 @@ def main():
             y += band_h - ov_h
             i += 1
 
+    # Per-line geometry: detected on the 1200px proxy *after* the band
+    # loop above, so each line can name its best-overlapping band.
+    # Agents previously had to guess line y-ranges from band views --
+    # with lines in meta.json, `crop {"line": k}` is exact.
+    lines = detect_lines(proxy_arr, scale, bands)
+    if lines:
+        print(f"[{stem}] detected {len(lines)} text lines")
+
     meta = {
         "scan": os.path.basename(args.scan),
         "full_res": [W, H],
@@ -217,6 +275,8 @@ def main():
         "halves": ["top.jpg", "bottom.jpg"],
         "bands": bands,
     }
+    if lines:
+        meta["lines"] = lines
     with open(os.path.join(outdir, "meta.json"), "w") as f:
         json.dump(meta, f, indent=2)
     print(f"[{stem}] meta.json written -> {outdir}/")

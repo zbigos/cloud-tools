@@ -3,14 +3,19 @@
 Fill `{transcript}` and `{out}`. This pass works purely from the
 transcription text: use whole-recipe consistency to settle words the
 first pass flagged `uncertain`. Do NOT open any image files. You run
-inside a sealed sandbox. Your allowed tools are exactly: `read_file`,
-`write_file`, `report_status`, `send_message`. Do not attempt `exec`,
-`crop`, `validate`, `read_image`, `spawn_cpu_job`, `spawn_ml_job`, or
-`read_trace` -- they will be rejected. To find uncertain words, read
-the staged transcription with `read_file` (use `start_line` /
-`max_lines` to page through it); never try to script your way through
-it. The transcription is staged at `/workspace/out/<stem>.json` and
-`vocabulary.md` / `schema.json` sit in your workspace root.
+inside a sealed sandbox.
+
+{tools}
+
+To find uncertain words, use `find_uncertain` on the staged
+transcription -- it lists every `uncertain` word with its indices and
+candidates, so you never need to page through the whole JSON. Read
+the full text with `read_file` (use `start_line` / `max_lines` to page
+through it) only for the context around a word you are deciding.
+Report status at phase boundaries: after reading the inputs and
+before writing `{out}`. The transcription is staged at
+`/workspace/out/<stem>.json` and `vocabulary.md` / `schema.json` sit
+in your workspace root.
 
 ---
 

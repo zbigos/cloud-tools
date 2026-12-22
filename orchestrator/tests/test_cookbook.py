@@ -35,10 +35,12 @@ needs_pil = pytest.mark.skipif(not _has_pil(), reason="PIL+numpy needed")
 
 # --------------------------------------------------------------- prompts --
 def test_prompts_render_without_leftover_placeholders():
+    from orchestrator.cookbook.driver import TRANSCRIPTION_TOOLS
     text = prompt_lib.render_prompt(
         "transcribe", stem="synth", work_dir="/workspace/work/synth",
         out="/workspace/out/synth.json",
-        promotions="/workspace/out/synth.promotions.json")
+        promotions="/workspace/out/synth.promotions.json",
+        tools=prompt_lib.render_tool_list(TRANSCRIPTION_TOOLS))
     assert "/workspace/work/synth" in text and "/workspace/out/synth.json" in text
     assert "crop" in text and "validate" in text
     assert "python3 -I" not in text  # structured tools, no shell
@@ -47,23 +49,32 @@ def test_prompts_render_without_leftover_placeholders():
 
 
 def test_resolve_and_validator_prompts_render():
+    from orchestrator.cookbook.driver import (
+        TEXT_TOOLS, TRANSCRIPTION_TOOLS, TRACE_REVIEW_TOOLS)
     resolve = prompt_lib.render_prompt(
         "resolve", transcript="/workspace/out/synth.json",
-        out="/workspace/out/synth.resolutions.json")
+        out="/workspace/out/synth.resolutions.json",
+        tools=prompt_lib.render_tool_list(TEXT_TOOLS))
     assert "Do NOT open any image files" in resolve
+    assert "find_uncertain" in resolve
+    assert "exec" not in prompt_lib.render_tool_list(TEXT_TOOLS)
     validator = prompt_lib.render_prompt(
         "validator", stem="synth", work_dir="/workspace/work/synth",
         transcript="/workspace/out/synth-resolved.json",
-        out="/workspace/out/synth-resolved.validator.json")
+        out="/workspace/out/synth-resolved.validator.json",
+        tools=prompt_lib.render_tool_list(TRANSCRIPTION_TOOLS))
     assert "accept" in validator and "revise" in validator
+    assert "coverage" in validator
     reread = prompt_lib.render_prompt(
         "reread", stem="synth", work_dir="/workspace/work/synth",
         transcript="/workspace/out/synth-resolved.json",
-        issues="/workspace/out/synth-issues.json", out="/workspace/out/synth-reread.json")
+        issues="/workspace/out/synth-issues.json", out="/workspace/out/synth-reread.json",
+        tools=prompt_lib.render_tool_list(TRANSCRIPTION_TOOLS))
     assert "crops" in reread.lower() or "crop" in reread
     review = prompt_lib.render_prompt(
         "trace_review", target_job_id="abc", stage="transcribe", stem="synth",
-        out="/workspace/out/synth-transcribe-trace-review.md")
+        out="/workspace/out/synth-transcribe-trace-review.md",
+        tools=prompt_lib.render_tool_list(TRACE_REVIEW_TOOLS))
     assert "read_trace" in review and "abc" in review
 
 
@@ -201,6 +212,9 @@ def test_validate_tool_reports_structural_errors(tmp_path):
             "content": json.dumps({"recipes": [{"sections": [{"heading": "Tytuł",
                 "lines": [{"words": [{"text": "x", "status": "uncertain",
                                       "candidates": ["x"]}]}]}]}]})}}),
+        # Read-back gate: validate refuses until the file is read after
+        # the last write, so the agent must read it first.
+        json.dumps({"tool": "read_file", "args": {"path": "bad.json"}}),
         json.dumps({"tool": "validate", "args": {"path": "bad.json"}}),
         json.dumps({"final": "checked"}),
     ]
@@ -214,6 +228,86 @@ def test_validate_tool_reports_structural_errors(tmp_path):
     assert done.status is JobStatus.SUCCEEDED
     results = [m for m in store.get_ml_context(job.id).messages if m.name == "validate"]
     assert results and "exactly 3" in results[0].content and "ok\": false" in results[0].content
+
+
+@needs_pil
+def test_run_prep_emits_line_geometry(tmp_path):
+    scan = synthetic.make_synthetic_scan(tmp_path / "synth.png", variant=1)
+    cfg = DriverConfig(store=JobStore(tmp_path / "jobs.db"),
+                       work_root=tmp_path / "work")
+    meta = run_prep(cfg, scan, tmp_path / "work" / "synth")
+    lines = meta.get("lines")
+    assert lines, "prep should detect per-line geometry in meta.json"
+    assert all(ln["y0"] < ln["y1"] and ln["x0"] < ln["x1"] for ln in lines)
+    assert all(0 <= ln["band"] < len(meta["bands"]) for ln in lines)
+
+
+@needs_pil
+def test_crop_line_and_band_specs(tmp_path):
+    scan = synthetic.make_synthetic_scan(tmp_path / "synth.png", variant=1)
+    cfg = DriverConfig(store=JobStore(tmp_path / "jobs.db"),
+                       work_root=tmp_path / "work")
+    run_prep(cfg, scan, tmp_path / "work" / "synth")
+    replies = [
+        json.dumps({"tool": "crop", "args": {"line": 0, "name": "line00",
+                                             "pad": 20}}),
+        json.dumps({"tool": "crop", "args": {"specs": [
+            {"name": "band00", "band": 0},
+            {"name": "line01", "line": 1}], "pad": 20}}),
+        json.dumps({"final": "cropped by line/band"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies, prepare=prepare_hook)
+    job = store.create_job(
+        MLJobSpec(prompt="crop by line", model="glimmer-1.5",
+                  context=MLContext(state={"cookbook": stage_state(
+                      stage="transcribe", stem="synth", scan=scan,
+                      work_dir=tmp_path / "work" / "synth")})), owner_id="operator")
+    done = runtime.run(job.id)
+    assert done.status is JobStatus.SUCCEEDED
+    crops = tmp_path / "agents" / job.id / "workspace" / "work" / "synth" / "crops"
+    assert (crops / "line00.jpg").is_file() and (crops / "band00.jpg").is_file()
+    assert (crops / "line01.jpg").is_file()
+    manifest = json.loads((crops / "manifest.json").read_text())
+    assert all("bands_overlapped" in entry for entry in manifest)
+    assert manifest[0]["bands_overlapped"]  # line 0 overlaps some band
+
+
+def test_validate_promotions_flag(tmp_path):
+    data = {"recipes": [{"sections": [{"heading": "Tytuł", "lines": [
+        {"words": [{"text": "Pączki:", "status": "certain"}]}]}]}]}
+    (tmp_path / "t.json").write_text(json.dumps(data))
+    good = [{"recipe": 0, "section": 0, "line": 0, "word_index": 0,
+             "text": "Pączki:", "reason": "crop shows it", "crop": "crops/line00.jpg"}]
+    bad = [{"recipe": 0, "section": 0, "line": 0, "word_index": 9,
+            "text": "nope", "reason": "", "crop": ""}]
+    validate = toolkit_dir() / "validate.py"
+    for entries, expect_ok in ((good, True), (bad, False)):
+        (tmp_path / "p.json").write_text(json.dumps(entries))
+        proc = subprocess.run(
+            [sys.executable, "-I", str(validate), str(tmp_path / "t.json"),
+             "--promotions", str(tmp_path / "p.json")],
+            capture_output=True, text=True)
+        assert (proc.returncode == 0) == expect_ok, proc.stdout
+    assert "PROMOTION LOG ERRORS" in subprocess.run(
+        [sys.executable, "-I", str(validate), str(tmp_path / "t.json"),
+         "--promotions", str(tmp_path / "p.json")],
+        capture_output=True, text=True).stdout
+
+
+def test_check_validator_coverage(tmp_path):
+    from orchestrator.cookbook.driver import PageResult, _check_validator_coverage
+    result = PageResult(stem="synth", ok=False)
+    _check_validator_coverage(result, {
+        "verdict": "accept",
+        "stats_checked": {"certain_spot_checked": 33},
+        "coverage": [{"recipe": 0, "section": 0, "line": 0, "words_checked": 5}]})
+    assert result.warnings and "over-claims" in result.warnings[0]
+    result = PageResult(stem="synth", ok=False)
+    _check_validator_coverage(result, {
+        "verdict": "accept",
+        "stats_checked": {"certain_spot_checked": 5},
+        "coverage": [{"recipe": 0, "section": 0, "line": 0, "words_checked": 5}]})
+    assert result.warnings == []
 
 
 @needs_pil

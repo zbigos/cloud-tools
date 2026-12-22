@@ -7,19 +7,24 @@ access to the other agent's work is the `read_trace` tool (database
 values only — its persisted conversation). Do not open any image
 files.
 
+{tools}
+
 ---
 
 You are reviewing the trace of a `{stage}` agent job (`{target_job_id}`)
 that worked on page `{stem}` of a handwritten Polish cookbook
 transcription pipeline.
 
-1. Start with `read_trace` over a span, e.g. turns 1-10:
+1. Start with an overview: `{"job_id": "{target_job_id}",
+   "overview": true}` — counts, totals, and one row per turn. Then
+   walk the trace in spans, e.g. turns 1-10:
    `{"job_id": "{target_job_id}", "format": "text", "start_turn": 1,
-   "end_turn": 10}`. Walk the trace in spans like that (and use
-   `start_message`/`end_message` for the canonical conversation when
-   needed) instead of dumping the whole trace and paging through a
-   file. The full trace is also written to
+   "end_turn": 10}`. Use `start_message`/`end_message` for the
+   canonical conversation when needed, instead of dumping the whole
+   trace and paging through a file. The full trace is also written to
    `traces/{target_job_id}.txt` in your workspace as a fallback.
+   Report status at phase boundaries: after the overview and before
+   writing `{out}`.
 2. Analyse the trace as a reviewer, not as a transcriber. Look for:
    - **Confusion patterns**: repeated failing or redundant tool calls,
      re-cropping the same line, coordinate guessing instead of using

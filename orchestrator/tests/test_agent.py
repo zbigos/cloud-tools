@@ -7,7 +7,7 @@ import pytest
 
 from orchestrator import JobStore
 from orchestrator.agent import AgentRuntime, ScriptedBackend
-from orchestrator.ml import MLJobSpec
+from orchestrator.ml import MLContext, MLJobSpec
 from orchestrator.notifications import Router
 from orchestrator.sandbox import ExecResult
 from orchestrator.schema import JobKind, JobStatus
@@ -822,3 +822,171 @@ def test_scheduler_without_runtime_leaves_ml_jobs_running(tmp_path):
     app.store.create_job(MLJobSpec(prompt="answer", model="glimmer-1.5"), owner_id="operator")
     app.tick()
     assert app.store.list_jobs()[0].status is JobStatus.RUNNING
+
+
+# ------------------------------------------------------- loop detection --
+def test_detect_loop_flags_repeated_phrase():
+    from orchestrator.agent import _detect_loop
+    assert _detect_loop('{"tool": "report_status", "args": {"message": "ok"}}') is None
+    loop = _detect_loop("the word błyszczą błyszczą błyszczą błyszczą błyszczą")
+    assert loop and loop["unit"] == "błyszczą" and loop["count"] >= 4
+    loop = _detect_loop("I cannot tell whether it is masła masła masła masła")
+    assert loop and loop["count"] == 4
+    # Two repeats are not a loop.
+    assert _detect_loop("masła masła is fine here") is None
+
+
+def test_runtime_intervenes_on_looping_reply(tmp_path):
+    replies = [
+        "błyszczą błyszczą błyszczą błyszczą błyszczą błyszczą",
+        json.dumps({"tool": "report_status", "args": {"message": "recovered"}}),
+        json.dumps({"final": "done"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    done = runtime.run(_ml_job(store).id)
+    assert done.status is JobStatus.SUCCEEDED
+    ctx = store.get_ml_context(done.id)
+    assert any("loop detected" in m.content for m in ctx.messages)
+    assert any(m.name == "loop" for m in ctx.messages)
+    # The raw looping reply is in the trace, not in history.
+    assert "błyszczą" in ctx.state["trace"][0]["reply"]
+
+
+def test_runtime_fails_after_repeated_loops(tmp_path):
+    from orchestrator.agent import MAX_CONSECUTIVE_LOOPS
+    replies = ["word word word word word"] * MAX_CONSECUTIVE_LOOPS
+    store, backend, runtime = _runtime(tmp_path, replies)
+    done = runtime.run(_ml_job(store).id)
+    assert done.status is JobStatus.FAILED
+    assert "looping replies" in (done.error or "")
+
+
+def test_runtime_refuses_identical_call_streak(tmp_path):
+    call = json.dumps({"tool": "report_status",
+                       "args": {"message": "same", "progress_pct": 10}})
+    replies = [call, call, call,
+               json.dumps({"tool": "report_status",
+                           "args": {"message": "different"}}),
+               json.dumps({"final": "done"})]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    done = runtime.run(_ml_job(store).id)
+    assert done.status is JobStatus.SUCCEEDED
+    results = [m for m in store.get_ml_context(done.id).messages
+               if m.name == "report_status"]
+    assert len(results) == 4  # third identical call refused, not executed
+    assert "exact call 3 times" in results[2].content
+
+
+def test_build_system_prompt_filters_tools():
+    from orchestrator.agent import build_system_prompt
+    text = build_system_prompt(("read_file", "write_file"))
+    assert "read_file" in text and "write_file" in text
+    assert "exec" not in text and "spawn_ml_job" not in text and "crop" not in text
+    # Aliases resolve to canonical names.
+    text = build_system_prompt(("cpu_job",))
+    assert "spawn_cpu_job" in text
+    # Attachment cap renumbers the pool docs.
+    text = build_system_prompt(("read_image",), max_trajectory_attachments=4)
+    assert "4-slot" in text and "1-4" in text and "a 5th image" in text
+
+
+def test_max_trajectory_attachments_caps_pool(tmp_path):
+    replies = []
+    for i in range(3):
+        replies.append(json.dumps({"tool": "write_file",
+                                   "args": {"path": f"img{i}.jpg",
+                                            "content": "not really a jpeg"}}))
+    replies += [
+        json.dumps({"tool": "read_image", "args": {"path": "img0.jpg"}}),
+        json.dumps({"tool": "read_image", "args": {"path": "img1.jpg"}}),
+        json.dumps({"tool": "read_image", "args": {"path": "img2.jpg"}}),
+        json.dumps({"final": "done"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    job = _ml_job(store, allowed_tools=("write_file", "read_image"),
+                  max_trajectory_attachments=2)
+    done = runtime.run(job.id)
+    assert done.status is JobStatus.SUCCEEDED
+    results = [m for m in store.get_ml_context(done.id).messages
+               if m.name == "read_image"]
+    assert "trajectory attachment cap" in results[2].content
+
+
+def test_read_image_reread_warning(tmp_path):
+    replies = [
+        json.dumps({"tool": "write_file",
+                    "args": {"path": "band.jpg", "content": "x"}}),
+        json.dumps({"tool": "read_image", "args": {"path": "band.jpg"}}),
+        json.dumps({"tool": "read_image", "args": {"path": "band.jpg"}}),
+        json.dumps({"final": "done"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    done = runtime.run(_ml_job(store).id)
+    assert done.status is JobStatus.SUCCEEDED
+    results = [m for m in store.get_ml_context(done.id).messages
+               if m.name == "read_image"]
+    assert "warning" not in results[0].content
+    assert "duplicate view" in results[1].content
+
+
+def test_find_uncertain_lists_uncertain_words(tmp_path):
+    data = {"recipes": [{"sections": [{"heading": "Składniki", "lines": [
+        {"words": [{"text": "mąki", "status": "certain"},
+                   {"text": "masła", "status": "uncertain",
+                    "candidates": ["masła", "mleka", "mąki"]},
+                   {"text": "?", "status": "gave_up"}]}]}]}]}
+    replies = [
+        json.dumps({"tool": "write_file",
+                    "args": {"path": "t.json", "content": json.dumps(data)}}),
+        json.dumps({"tool": "find_uncertain", "args": {"path": "t.json"}}),
+        json.dumps({"final": "done"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    done = runtime.run(_ml_job(store).id)
+    assert done.status is JobStatus.SUCCEEDED
+    result = [m for m in store.get_ml_context(done.id).messages
+              if m.name == "find_uncertain"][0]
+    assert '"text": "masła"' in result.content
+    assert '"uncertain": 1' in result.content and '"gave_up": 1' in result.content
+
+
+def test_validate_read_back_gate(tmp_path):
+    replies = [
+        json.dumps({"tool": "write_file",
+                    "args": {"path": "t.json", "content": '{"recipes": []}'}}),
+        json.dumps({"tool": "validate", "args": {"path": "t.json"}}),
+        json.dumps({"tool": "read_file", "args": {"path": "t.json"}}),
+        json.dumps({"tool": "validate", "args": {"path": "t.json"}}),
+        json.dumps({"final": "done"}),
+    ]
+    # validate needs a staged toolkit; use the prepare hook.
+    from orchestrator.cookbook.staging import prepare_hook, stage_state
+    store, backend, runtime = _runtime(tmp_path, replies, prepare=prepare_hook)
+    job = store.create_job(
+        MLJobSpec(prompt="check", model="glimmer-1.5",
+                  context=MLContext(state={"cookbook": stage_state(
+                      stage="validate", stem="synth", scan=Path("synth.png"))})),
+        owner_id="operator")
+    done = runtime.run(job.id)
+    assert done.status is JobStatus.SUCCEEDED
+    results = [m for m in store.get_ml_context(done.id).messages
+               if m.name == "validate"]
+    assert "read-back gate" in results[0].content
+    assert "missing/empty 'recipes'" in results[1].content
+
+
+def test_scheduler_ml_in_flight_cap(tmp_path):
+    # With the default cap of 1, a second RUNNING ML job is not started
+    # while the first worker is still registered.
+    app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), backend=DryRunBackend())
+    app._ml_workers.add("first")
+    app.agent_runtime = object()  # non-None: _start_ml_jobs proceeds
+    app.store.create_job(MLJobSpec(prompt="a", model="glimmer-1.5"), owner_id="o")
+    app.store.create_job(MLJobSpec(prompt="b", model="glimmer-1.5"), owner_id="o")
+    for job in app.store.list_jobs():
+        app.store.update_status(job.id, JobStatus.PROVISIONING)
+        app.store.update_status(job.id, JobStatus.RUNNING)
+    app._start_ml_jobs()
+    assert len(app._ml_workers) == 1  # cap held; nothing new started
+    app.set_max_in_flight_ml(2)
+    assert app.max_in_flight_ml() == 2

@@ -283,6 +283,53 @@ def _cmd_state(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_settings(args: argparse.Namespace) -> int:
+    """Show stored settings, or set a known one (validated like the UI)."""
+    from .server import (ARCHIVE_THRESHOLD_KEY, DEFAULT_ARCHIVE_THRESHOLD_H,
+                         MAX_IN_FLIGHT_ML_KEY)
+    store = _open_store(args.db)
+    if not args.key:
+        stored = store.list_settings()
+        print(json.dumps({
+            "archive_threshold_h": stored.get(ARCHIVE_THRESHOLD_KEY,
+                                              DEFAULT_ARCHIVE_THRESHOLD_H),
+            "max_in_flight_ml": stored.get(MAX_IN_FLIGHT_ML_KEY, "1"),
+        }, indent=2))
+        return 0
+    if args.value is None:
+        print(f"usage: cloudctl settings <key> <value> (key={args.key!r})",
+              file=sys.stderr)
+        return 2
+    if args.key == "max_in_flight_ml":
+        try:
+            value = int(args.value)
+        except ValueError:
+            print(f"max_in_flight_ml must be an integer, got {args.value!r}",
+                  file=sys.stderr)
+            return 2
+        if not 1 <= value <= 16:
+            print("max_in_flight_ml must be 1..16", file=sys.stderr)
+            return 2
+        store.set_setting(MAX_IN_FLIGHT_ML_KEY, str(value))
+    elif args.key == "archive_threshold_h":
+        try:
+            hours = float(args.value)
+        except ValueError:
+            print(f"archive_threshold_h must be a number, got {args.value!r}",
+                  file=sys.stderr)
+            return 2
+        if not 0 < hours <= 24 * 365:
+            print("archive_threshold_h must be 0 < h <= 8760", file=sys.stderr)
+            return 2
+        store.set_setting(ARCHIVE_THRESHOLD_KEY, str(hours))
+    else:
+        print(f"unknown setting {args.key!r} (known: max_in_flight_ml, "
+              "archive_threshold_h)", file=sys.stderr)
+        return 2
+    print(f"{args.key} = {args.value}")
+    return 0
+
+
 def _cmd_wait(args: argparse.Namespace) -> int:
     store = _open_store(args.db)
     while True:
@@ -414,6 +461,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     state = sub.add_parser("state", help="store summary (db, job counts, pods)")
     state.set_defaults(func=_cmd_state)
+
+    settings = sub.add_parser("settings",
+                              help="show daemon settings, or set one: "
+                                   "cloudctl settings <key> <value> "
+                                   "(keys: max_in_flight_ml, archive_threshold_h)")
+    settings.add_argument("key", nargs="?")
+    settings.add_argument("value", nargs="?")
+    settings.set_defaults(func=_cmd_settings)
 
     wait = sub.add_parser("wait", help="wait for a job to reach a terminal status")
     wait.add_argument("job_id")

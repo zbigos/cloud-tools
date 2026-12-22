@@ -7,6 +7,11 @@ say. You run inside a sealed sandbox with a structured tool set — no
 shell access. Prepared page files are staged at `{work_dir}` and the
 original scan is reachable only through the `crop` tool.
 
+{tools}
+
+Report status at phase boundaries: after reading the issues and
+before writing `{out}`.
+
 ---
 
 The flagged lines are in `{issues}` (validator report JSON). The current

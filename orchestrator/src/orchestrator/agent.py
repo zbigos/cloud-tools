@@ -69,7 +69,21 @@ IMAGE_POOL_SIZE = 10
 # by being told the same hint 24 times (measured on cookbook jobs).
 MAX_CONSECUTIVE_PARSE_FAILURES = 3
 
-DEFAULT_SYSTEM_PROMPT = """You are an autonomous agent working inside a sealed local sandbox.
+# Consecutive loop-detected replies before the run fails fast. Loop
+# detection is runtime-enforced (see _detect_loop), not a prompt plea:
+# the model was observed spiralling on a repeated word for a whole turn
+# despite an anti-loop rule in the prompt.
+MAX_CONSECUTIVE_LOOPS = 3
+# Same action (tool + args) dispatched this many times in a row is a
+# loop too -- the tool result already told it the call failed/changed
+# nothing. The third identical call is refused with a nudge.
+MAX_IDENTICAL_CALL_STREAK = 3
+
+# System prompt, assembled from per-tool docs so the runtime only
+# advertises the tools a job actually has (``allowed_tools``) -- a
+# prompt listing tools that will be rejected teaches agents to waste
+# turns trying them. ``DEFAULT_SYSTEM_PROMPT`` is the all-tools form.
+_SYSTEM_HEAD = """You are an autonomous agent working inside a sealed local sandbox.
 
 Your whole reply each turn is exactly ONE JSON object -- one message, no
 prose, no commentary, nothing before or after it:
@@ -88,27 +102,35 @@ JSON rules that bite:
 - Paths are relative to /workspace: use "raytracer.py", never
   "/workspace/raytracer.py".
 
-Tools (args are exact):
-- write_file {"path": ..., "content": ..., "append": false} -- writes a
+Tools (args are exact, and these are ALL the tools you may use):"""
+
+_SYSTEM_TAIL = """Environment: /workspace is writable, everything else is read-only, and
+you have NO internet access. Do not try to install packages or reach
+the network.
+
+Finish only with {"final": ...} once the work is verified, not merely attempted."""
+
+_TOOL_DOCS: dict[str, str] = {
+    "write_file": """write_file {"path": ..., "content": ..., "append": false} -- writes a
   file under /workspace (overwrites by default; pass "append": true to
-  add to an existing file). Build large files in several append calls.
-- read_file {"path": ..., "start_line": N, "max_lines": M} -- read a text
+  add to an existing file). Build large files in several append calls.""",
+    "read_file": """read_file {"path": ..., "start_line": N, "max_lines": M} -- read a text
   file. Long files are truncated at 8000 chars; when the result has
   "truncated": true, call again with "start_line": <next_start_line>
-  to continue from where you left off ("offset" works as an alias).
-- read_image {"path": ..., "slot": N, "comment": "..."} -- view an
+  to continue from where you left off ("offset" works as an alias).""",
+    "read_image": """read_image {"path": ..., "slot": N, "comment": "..."} -- view an
   image file under /workspace (jpg, png, webp). Images live in a
   10-slot pool you manage: pass "slot" (1-10) to place one, or omit
   it to take the first free slot, and a "comment" saying what it is
   (e.g. "band 3, lines 5-6"). Only pooled images are visible, so keep
   related views together (a wide band and its zoom in neighbouring
   slots). Read ONE image at a time, never several in a row. Reading
-  an 11th image fails -- evict first. Results report the pool.
-- evict_image {"slots": [1, 4, 7]} or {"all": true} -- remove pooled
+  an 11th image fails -- evict first. Results report the pool.""",
+    "evict_image": """evict_image {"slots": [1, 4, 7]} or {"all": true} -- remove pooled
   images. Evict in ONE batch call, not one by one: each eviction
   changes the prompt prefix and costs a full re-evaluation of the
-  context. Re-read with read_image to look at an evicted image again.
-- read_trace {"job_id": ..., "format": "text"|"json"} -- read another
+  context. Re-read with read_image to look at an evicted image again.""",
+    "read_trace": """read_trace {"job_id": ..., "format": "text"|"json"} -- read another
   agent job's trace from the database (its persisted conversation:
   every action, tool result and status report, plus the raw-reply
   reasoning trace per turn). Use spans to fetch only what you need
@@ -117,26 +139,33 @@ Tools (args are exact):
   slices the conversation (both 1-based, inclusive). The full trace
   is also written to traces/<job_id>.<ext> in your workspace; the
   inline result is truncated. Use it to review what a previous agent
-  did and where it got confused.
-- crop {"band": N} -- 1:1 crop of whole band N (0-based, from
-  meta.json) into work/<stem>/crops; or {"name", "x0", "y0", "x1",
-  "y1"} for one rectangle; or {"specs": [...]} to batch several in
-  one deskew pass. Optional "pad" (default 40) and "out_dir". Use it
-  instead of shelling out to crop.py -- the coordinates still come
-  only from meta.json.
-- validate {"path": ..., "strict": false} -- structural check of a
-  transcription JSON (counts, confidence percentages, errors).
-- make_view {"path": ..., "kind": "binarize"|"invert"|"contrast"} --
+  did and where it got confused.""",
+    "crop": """crop {"band": N} -- 1:1 crop of whole band N (0-based, from
+  meta.json) into work/<stem>/crops; {"line": K} for one detected
+  text line K (per-line geometry in meta.json); or
+  {"specs": [...]} to batch several in one deskew pass (specs may use
+  {"name", "band": N} or {"name", "line": K}). Optional "pad"
+  (default 40) and "out_dir". Use it instead of shelling out to
+  crop.py -- the coordinates still come only from meta.json.""",
+    "validate": """validate {"path": ..., "strict": false} -- structural check of a
+  transcription JSON (counts, confidence percentages, errors). The
+  file must have been read back with read_file after your last
+  write before validate will run. Pass "promotions" to cross-check a
+  promotion log against the crop manifest and your read history.""",
+    "find_uncertain": """find_uncertain {"path": ...} -- list the uncertain words in a
+  transcription JSON with their recipe/section/line/word_index,
+  text and candidates, plus status counts. Use it instead of paging
+  through the whole file to find what needs resolving.""",
+    "make_view": """make_view {"path": ..., "kind": "binarize"|"invert"|"contrast"} --
   a secondary double-check view of an image (writes
   <name>.<kind>.jpg). Double-checks only; the grayscale crop is the
-  primary evidence.
-- exec {"command": ..., "timeout_s": 60} -- run a shell command inside
-  the sandbox. Keep commands short and bounded. (Some jobs do not
-  allow it -- use the structured tools above instead.)
-- report_status {"message": ..., "progress_pct": 0-100} -- report
-  progress; use it often.
-- send_message {"message": ..., "to": "operator"} -- message the operator.
-- spawn_cpu_job {"spec": {...CPUJobSpec...}} -- run a job on a real
+  primary evidence.""",
+    "exec": """exec {"command": ..., "timeout_s": 60} -- run a shell command inside
+  the sandbox. Keep commands short and bounded.""",
+    "report_status": """report_status {"message": ..., "progress_pct": 0-100} -- report
+  progress; use it often.""",
+    "send_message": """send_message {"message": ..., "to": "operator"} -- message the operator.""",
+    "spawn_cpu_job": """spawn_cpu_job {"spec": {...CPUJobSpec...}} -- run a job on a real
   machine. Use shape "cpu3c-2" (cheapest) and image "python:3.12-slim",
   e.g. {"shape": "cpu3c-2", "image": "python:3.12-slim",
   "command": "python3 raytracer.py --width 6400 --height 900 ...",
@@ -149,8 +178,8 @@ Tools (args are exact):
   "PROGRESS <pct>" lines (integer 0-100) to stdout as it advances: the
   executor parses them, updates the job's progress, and notifies
   subscribers. Best-effort -- a job without them stays at 0% until it
-  finishes.
-- spawn_ml_job {"spec": {...MLJobSpec...}, "name": "..."} -- delegate a
+  finishes.""",
+    "spawn_ml_job": """spawn_ml_job {"spec": {...MLJobSpec...}, "name": "..."} -- delegate a
   sub-task to another agent. The spec needs at least {"prompt": ...,
   "model": ...} (the serving preset, e.g. "glimmer-1.5-720kctx"); set
   "max_turns" to bound the child. The child gets its OWN isolated
@@ -163,24 +192,38 @@ Tools (args are exact):
   escaping inside JSON. When the child finishes successfully,
   its workspace files are copied into your "children/<job_id>/" and you
   can read them with read_file. Poll with job_status. Nesting is capped
-  (two ML generations below you at most).
-- job_status {"job_id": ..., "wait_s": 30} -- status/progress of a job you spawned.
+  (two ML generations below you at most).""",
+    "job_status": """job_status {"job_id": ..., "wait_s": 30} -- status/progress of a job you spawned.
   Pass "wait_s" (up to 60) to block inside the tool and get the
   status after the wait -- one turn instead of thirty polls. Prefer
-  wait_s over polling every turn.
+  wait_s over polling every turn.""",
+}
 
-Environment: /workspace is writable, everything else is read-only, and
-you have NO internet access. Do not try to install packages or reach
-the network.
-
-Finish only with {"final": ...} once the work is verified, not merely attempted."""
-
-TOOL_NAMES = ("write_file", "read_file", "read_image", "evict_image",
-              "read_trace", "crop", "validate", "make_view", "exec",
-              "report_status", "send_message", "spawn_cpu_job",
-              "spawn_ml_job", "job_status")
+TOOL_NAMES = tuple(_TOOL_DOCS)
 # MLJobSpec.allowed_tools may use the older short name for spawning.
 TOOL_ALIASES = {"cpu_job": "spawn_cpu_job", "ml_job": "spawn_ml_job"}
+
+
+def build_system_prompt(allowed_tools: Iterable[str] | None = None,
+                        max_trajectory_attachments: int | None = None) -> str:
+    """System prompt listing only ``allowed_tools`` (all of them when
+    ``allowed_tools`` is empty/None). Aliases resolve to canonical names.
+    The read_image doc's slot numbers follow ``max_trajectory_attachments``
+    (the pool size) when it differs from the default."""
+    if allowed_tools:
+        wanted = {TOOL_ALIASES.get(t, t) for t in allowed_tools}
+        docs = [f"- {_TOOL_DOCS[name]}" for name in TOOL_NAMES if name in wanted]
+    else:
+        docs = [f"- {_TOOL_DOCS[name]}" for name in TOOL_NAMES]
+    if max_trajectory_attachments and max_trajectory_attachments != IMAGE_POOL_SIZE:
+        docs = [doc.replace("10-slot", f"{max_trajectory_attachments}-slot")
+                    .replace("(1-10)", f"(1-{max_trajectory_attachments})")
+                    .replace("an 11th image", f"a {max_trajectory_attachments + 1}th image")
+                for doc in docs]
+    return _SYSTEM_HEAD + "\n" + "\n".join(docs) + "\n\n" + _SYSTEM_TAIL
+
+
+DEFAULT_SYSTEM_PROMPT = build_system_prompt()
 
 # How many ML generations below a root job may spawn further ML jobs:
 # root -> child -> grandchild is allowed; the grandchild may not spawn.
@@ -373,6 +416,36 @@ def _parse_error_hint(reply: str) -> str:
             "exactly one JSON object, nothing before or after it.")
 
 
+def _detect_loop(text: str) -> dict[str, Any] | None:
+    """Detect a repeating phrase in a raw reply (1-10 word units).
+
+    Returns ``{"unit": ..., "count": ..., "unit_words": n}`` when the
+    same n-gram repeats consecutively at least 4 times, or ``None``.
+    This sits between the model and the tool dispatch: a looping reply
+    is discarded with a nudge instead of being parsed, executed, and
+    fed back as history the model imitates. Legitimate JSON actions do
+    not repeat a phrase 4+ times in a row; a file-content write that
+    does is indistinguishable from a spiral, and the nudge (not a kill)
+    is the proportionate response.
+    """
+    words = text.split()
+    for n in range(1, 11):
+        threshold = 4
+        i = 0
+        while i + n <= len(words):
+            unit = words[i:i + n]
+            count = 1
+            j = i + n
+            while j + n <= len(words) and words[j:j + n] == unit:
+                count += 1
+                j += n
+            if count >= threshold:
+                return {"unit": " ".join(unit), "count": count,
+                        "unit_words": n}
+            i += 1
+    return None
+
+
 _TEMPLATE_TOOL_RE = re.compile(
     r"assistant to=([A-Za-z_][\w]*)<\s*\|message\|>\s*(\{)", re.DOTALL)
 _TEMPLATE_NON_TOOLS = {"self", "commentary", "user", "system"}
@@ -496,7 +569,12 @@ class AgentRuntime:
             if spec.system_prompt:
                 self.store.append_message(job_id, ChatMessage("system", spec.system_prompt))
             else:
-                self.store.append_message(job_id, ChatMessage("system", DEFAULT_SYSTEM_PROMPT))
+                # Only the tools this job may actually use -- listing
+                # forbidden ones teaches the model to waste turns on them.
+                self.store.append_message(job_id, ChatMessage(
+                    "system", build_system_prompt(
+                        spec.allowed_tools or None,
+                        max_trajectory_attachments=spec.max_trajectory_attachments)))
             self.store.append_message(job_id, ChatMessage("user", spec.prompt))
             ctx = self.store.get_ml_context(job_id)
 
@@ -513,6 +591,9 @@ class AgentRuntime:
         sandbox = self._sandbox_factory(workspace, ro_binds=stage.ro_binds)
         turn = 0
         parse_failures = 0
+        loop_failures = 0
+        last_action_key: str | None = None
+        action_streak = 0
         while True:
             # Re-read the spec each turn so an operator can adjust it
             # (e.g. raise max_turns) on a job that is already running.
@@ -528,6 +609,33 @@ class AgentRuntime:
                 return self._fail(job, f"chat backend error: {e}")
             turn += 1
             reply = reply_obj.content
+            loop = _detect_loop(reply)
+            if loop is not None:
+                # Discard before parsing: a looping reply is a symptom,
+                # not an action. The raw reply stays in the trace only.
+                loop_failures += 1
+                self._record_trace(job_id, turn, reply_obj, action=None)
+                if loop_failures >= MAX_CONSECUTIVE_LOOPS:
+                    return self._fail(
+                        job, f"{loop_failures} consecutive looping replies "
+                             f"(last: {loop['unit']!r} x{loop['count']}); "
+                             "see ctx.state['trace'] for the raw replies")
+                self.store.append_message(job_id, ChatMessage(
+                    "assistant",
+                    f"[reply discarded: loop detected -- {loop['unit']!r} "
+                    f"repeated {loop['count']} times]"))
+                self.store.append_message(job_id, ChatMessage(
+                    "tool",
+                    f"loop: your last reply repeated {loop['unit']!r} "
+                    f"{loop['count']} times in a row. Stop repeating and "
+                    "take a different action now: change the tool, the "
+                    "arguments, or the approach -- or, if the work is "
+                    "genuinely stuck, use gave_up / a final summary "
+                    "instead of spinning. Do not re-send a reply that "
+                    "contains the repeated phrase.",
+                    name="loop"))
+                ctx = self.store.get_ml_context(job_id)
+                continue
             try:
                 action = _extract_json(reply)
             except ValueError:
@@ -550,6 +658,7 @@ class AgentRuntime:
                 ctx = self.store.get_ml_context(job_id)
                 continue
             parse_failures = 0
+            loop_failures = 0
             self._record_trace(job_id, turn, reply_obj, action=action)
             # Store the canonical action, not the raw reply (see above).
             # ensure_ascii=False keeps Polish diacritics readable in the
@@ -560,8 +669,23 @@ class AgentRuntime:
                 self._finish(job, str(action["final"]))
                 return self.store.get_job(job_id)
             if isinstance(action, dict) and "tool" in action:
-                result = self._dispatch(job, sandbox, str(action.get("tool", "")),
-                                        action.get("args") if isinstance(action.get("args"), dict) else {})
+                # Identical-call loop: the same tool+args three times in
+                # a row means the agent is not reading the results. Refuse
+                # the third with a nudge instead of executing it again.
+                action_key = json.dumps(action, sort_keys=True, default=str)
+                action_streak = action_streak + 1 if action_key == last_action_key else 1
+                last_action_key = action_key
+                if action_streak >= MAX_IDENTICAL_CALL_STREAK:
+                    action_streak = 0
+                    result = {"error": (
+                        f"you made this exact call {MAX_IDENTICAL_CALL_STREAK} "
+                        "times in a row. The result above already told you "
+                        "what happened -- change the tool, the arguments, "
+                        "or the approach, or finish. Do not re-send this "
+                        "call unchanged.")}
+                else:
+                    result = self._dispatch(job, sandbox, str(action.get("tool", "")),
+                                            action.get("args") if isinstance(action.get("args"), dict) else {})
                 self.store.append_message(job_id, ChatMessage(
                     "tool", _truncate(json.dumps(result, default=str, ensure_ascii=False)),
                     name=str(action.get("tool", ""))))
@@ -610,14 +734,14 @@ class AgentRuntime:
         the job's workspace); the backend wants a ``data:`` URL. Messages
         without path references pass through unchanged.
 
-        Only the most recent ``MAX_WIRE_IMAGES`` image attachments are
-        sent as data URIs; older ones are dropped from the wire copy
-        (the stored ``[image: path]`` marker remains). Without eviction
-        every band/crop read stays in the prompt forever -- a 35-image
-        run reached 133k prompt tokens and a ~16MB request body, which
-        the server rejects (413) and which squats the shared KV pool
-        long after the image was used. The agent re-reads with
-        ``read_image`` if it needs to look at an older image again.
+        Only images still in the agent's pool (capped by the job's
+        ``max_trajectory_attachments``, default ``IMAGE_POOL_SIZE``)
+        are sent as data URIs; evicted ones keep only their stored
+        ``[image: path]`` marker. Without the pool every band/crop
+        read stayed in the prompt forever -- a 35-image run reached a
+        ~16MB request body, which the server rejects (413). The agent
+        re-reads with ``read_image`` if it needs to look at an older
+        image again.
         """
         workspace = self.agents_root / job_id / "workspace"
         # Only images still in the agent's pool go out as data URIs.
@@ -626,7 +750,7 @@ class AgentRuntime:
         # it needs to look at one again. Without the pool, every band
         # and crop read stayed in the prompt forever (133k tokens and
         # a ~16MB request body on one real page).
-        pool = self.store.get_ml_context(job_id).state.get("image_pool") or []
+        pool = self._pool(self.store.get_job(job_id))
         pooled = {entry["path"] for entry in pool if isinstance(entry, dict) and entry}
         out: list[ChatMessage] = []
         for message in messages:
@@ -752,13 +876,36 @@ class AgentRuntime:
         mode = "a" if args.get("append") else "w"
         with target.open(mode, encoding="utf-8") as fh:
             fh.write(content)
-        return {"ok": True, "path": args["path"], "bytes": len(content.encode()),
-                "append": bool(args.get("append"))}
+        # A write invalidates any earlier read-back of this path: the
+        # validate read-back gate requires reading the file *after*
+        # the last write (see _tool_validate).
+        ctx = self.store.get_ml_context(job.id)
+        verified = [p for p in ctx.state.get("verified_reads", [])
+                    if p != args["path"]]
+        ctx.state["verified_reads"] = verified
+        self.store.set_ml_context(job.id, ctx)
+        result: dict[str, Any] = {"ok": True, "path": args["path"],
+                                  "bytes": len(content.encode()),
+                                  "append": bool(args.get("append"))}
+        if len(content) > 4000:
+            result["size_hint"] = (
+                f"large write ({len(content)} chars): generation truncates "
+                "at max_tokens, so build large files in smaller append "
+                "calls (< 4000 chars each) -- a truncated write leaves "
+                "the file half-written")
+        return result
 
     def _tool_read_file(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
         target = self._workspace_path(sandbox.workspace, args["path"])
         if not target.is_file():
             return {"error": f"no such file: {args['path']}"}
+        # Record the read-back (validate's gate: read after last write).
+        ctx = self.store.get_ml_context(job.id)
+        verified = list(ctx.state.get("verified_reads", []))
+        if args["path"] not in verified:
+            verified.append(args["path"])
+            ctx.state["verified_reads"] = verified
+            self.store.set_ml_context(job.id, ctx)
         lines = target.read_text(errors="replace").splitlines(keepends=True)
         try:
             # `offset` is accepted as an alias for start_line: models guess
@@ -798,14 +945,22 @@ class AgentRuntime:
                           ".png": "image/png", ".webp": "image/webp"}
 
     # -- image pool ----------------------------------------------------------
-    # The agent manages a fixed pool of IMAGE_POOL_SIZE slots. Only
-    # pooled images are sent as data URIs (see _wire_messages); the
-    # pool lives in ctx.state["image_pool"] as a list of IMAGE_POOL_SIZE
-    # entries (None or {"path", "media_type", "comment"}).
-    def _pool(self, job_id: str) -> list:
-        pool = self.store.get_ml_context(job_id).state.get("image_pool")
-        if not isinstance(pool, list) or len(pool) != IMAGE_POOL_SIZE:
-            return [None] * IMAGE_POOL_SIZE
+    # The agent manages a fixed pool of slots (IMAGE_POOL_SIZE by
+    # default, or the job's max_trajectory_attachments). Only pooled
+    # images are sent as data URIs (see _wire_messages) -- that cap on
+    # wire attachments, not any token budget, is what keeps a request
+    # from blowing the server's body-size limit. The pool lives in
+    # ctx.state["image_pool"] as a list of slot entries (None or
+    # {"path", "media_type", "comment"}).
+    def _pool_size(self, job: Job) -> int:
+        size = getattr(job.spec, "max_trajectory_attachments", None)
+        return size if isinstance(size, int) and size > 0 else IMAGE_POOL_SIZE
+
+    def _pool(self, job: Job) -> list:
+        size = self._pool_size(job)
+        pool = self.store.get_ml_context(job.id).state.get("image_pool")
+        if not isinstance(pool, list) or len(pool) != size:
+            return [None] * size
         return list(pool)
 
     def _save_pool(self, job_id: str, pool: list) -> None:
@@ -826,16 +981,17 @@ class AgentRuntime:
                              f"(supported: {', '.join(sorted(self._IMAGE_MEDIA_TYPES))})"}
         if not target.is_file():
             return {"error": f"no such file: {args['path']}"}
-        pool = self._pool(job.id)
+        size = self._pool_size(job)
+        pool = self._pool(job)
         rel = str(Path(args["path"]))
         slot = args.get("slot")
         if slot is not None:
             try:
                 slot = int(slot)
             except (TypeError, ValueError):
-                return {"error": "slot must be an integer 1..10"}
-            if not 1 <= slot <= IMAGE_POOL_SIZE:
-                return {"error": f"slot must be 1..{IMAGE_POOL_SIZE}, got {slot}"}
+                return {"error": f"slot must be an integer 1..{size}"}
+            if not 1 <= slot <= size:
+                return {"error": f"slot must be 1..{size}, got {slot}"}
             existing = pool[slot - 1]
             if isinstance(existing, dict) and existing and existing.get("path") != rel:
                 return {"error": f"slot {slot} already holds {existing['path']}; "
@@ -847,24 +1003,44 @@ class AgentRuntime:
         else:
             free = [i for i, e in enumerate(pool) if not (isinstance(e, dict) and e)]
             if not free:
-                return {"error": f"image pool is full ({IMAGE_POOL_SIZE}/{IMAGE_POOL_SIZE}). "
-                                 "Evict some slots with evict_image first -- evict several "
-                                 "at once, not one by one (each single eviction breaks the "
-                                 "cached prompt prefix and costs a full re-evaluation). "
+                return {"error": f"image pool is full ({size}/{size}) -- "
+                                 f"trajectory attachment cap. Evict some slots "
+                                 "with evict_image first -- evict several at "
+                                 "once, not one by one (each single eviction "
+                                 "breaks the cached prompt prefix and costs a "
+                                 "full re-evaluation). "
                                  f"Current pool: {self._pool_summary(pool)}"}
             slot = free[0] + 1
         pool[slot - 1] = {"path": rel, "media_type": media_type,
                           "comment": str(args.get("comment") or "")}
         self._save_pool(job.id, pool)
+        # Re-read warning: reading the same path again with no crop in
+        # between is a duplicate view (measured: same band twice, same
+        # 9-band batch twice). Crop work resets the counter.
+        ctx = self.store.get_ml_context(job.id)
+        reads = dict(ctx.state.get("image_reads", {}))
+        crop_count = int(ctx.state.get("crop_count", 0))
+        warning = None
+        if reads.get(rel) == crop_count:
+            warning = (f"re-reading {rel} with no crop in between -- this "
+                       "is a duplicate view. If you need it again, crop a "
+                       "different region or use make_view; do not re-read "
+                       "the same file to re-see the same pixels.")
+        reads[rel] = crop_count
+        ctx.state["image_reads"] = reads
+        self.store.set_ml_context(job.id, ctx)
         # Attach the image as a user message so it lands in the next turn's
         # context; the inline result only confirms the attachment.
         self.store.append_message(job.id, ChatMessage(
             "user", f"[image: {rel}] (pool slot {slot})",
             images=({"path": rel, "media_type": media_type, "slot": slot},)))
-        return {"ok": True, "path": rel, "slot": slot,
+        result: dict[str, Any] = {"ok": True, "path": rel, "slot": slot,
                 "bytes": target.stat().st_size, "media_type": media_type,
                 "note": f"image in pool slot {slot}; visible from your next turn",
                 "pool": self._pool_summary(pool)}
+        if warning:
+            result["warning"] = warning
+        return result
 
     def _tool_evict_image(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
         """Evict pooled images. Batch evictions in ONE call.
@@ -874,25 +1050,26 @@ class AgentRuntime:
         turn. Evict several slots together (or {"all": true}) so the
         prefix breaks only once.
         """
-        pool = self._pool(job.id)
+        size = self._pool_size(job)
+        pool = self._pool(job)
         if args.get("all"):
-            wanted = list(range(1, IMAGE_POOL_SIZE + 1))
+            wanted = list(range(1, size + 1))
         elif args.get("slots") is not None:
             try:
                 wanted = [int(s) for s in args["slots"]]
             except (TypeError, ValueError):
-                return {"error": "slots must be a list of integers 1..10"}
+                return {"error": f"slots must be a list of integers 1..{size}"}
         elif args.get("slot") is not None:
             try:
                 wanted = [int(args["slot"])]
             except (TypeError, ValueError):
-                return {"error": "slot must be an integer 1..10"}
+                return {"error": f"slot must be an integer 1..{size}"}
         else:
             return {"error": "evict_image needs 'slots' (list), 'slot' (int), or 'all': true"}
         evicted, free = [], []
         for slot in wanted:
-            if not 1 <= slot <= IMAGE_POOL_SIZE:
-                return {"error": f"slot must be 1..{IMAGE_POOL_SIZE}, got {slot}"}
+            if not 1 <= slot <= size:
+                return {"error": f"slot must be 1..{size}, got {slot}"}
             entry = pool[slot - 1]
             if isinstance(entry, dict) and entry:
                 evicted.append({"slot": slot, "path": entry["path"]})
@@ -1013,9 +1190,12 @@ class AgentRuntime:
             "messages": [m.to_dict() for m in messages],
             "trace": trace,
         }
-        if fmt == "json":
-            text = json.dumps(record, ensure_ascii=False, indent=2)
-        else:
+        def _cap(value: str, cap: int | None) -> str:
+            if cap is None or len(value) <= cap:
+                return value
+            return value[:cap] + f"...[inline truncated at {cap} chars; see dump file]"
+
+        def _render_text(cap_msg: int | None, cap_trace: int | None) -> str:
             lines = [f"job {record['job_id']} ({record['name']}) "
                      f"status={record['status']} model={record['model']} "
                      f"version={record['version']}"]
@@ -1024,7 +1204,7 @@ class AgentRuntime:
             for m in messages:
                 suffix = f" [images: {', '.join(i.get('path', '?') for i in m.images)}]" \
                     if m.images else ""
-                lines.append(f"{m.role}: {m.content}{suffix}")
+                lines.append(f"{m.role}: {_cap(m.content, cap_msg)}{suffix}")
             if trace:
                 lines.append("--- raw reply trace (reasoning + verbatim replies) ---")
                 for entry in trace:
@@ -1035,14 +1215,30 @@ class AgentRuntime:
                         meta += f" completion_tokens={entry['completion_tokens']}"
                     lines.append(f"[turn {entry.get('turn')}] action={entry.get('action')}{meta}")
                     if entry.get("reasoning"):
-                        lines.append(f"  reasoning: {entry['reasoning']}")
-                    lines.append(f"  reply: {entry.get('reply', '')}")
-            text = "\n".join(lines)
+                        lines.append(f"  reasoning: {_cap(entry['reasoning'], cap_trace)}")
+                    lines.append(f"  reply: {_cap(entry.get('reply', ''), cap_trace)}")
+            return "\n".join(lines)
+
+        if fmt == "json":
+            # Full record for the dump; a capped copy inline (the outer
+            # loop truncates serialized tool results at 8000 chars, and
+            # the system prompt alone is most of that budget).
+            text = json.dumps(record, ensure_ascii=False, indent=2)
+            capped = json.loads(json.dumps(record, ensure_ascii=False))
+            for m in capped["messages"]:
+                m["content"] = _cap(str(m.get("content", "")), 1500)
+            for entry in capped["trace"]:
+                entry["reply"] = _cap(str(entry.get("reply", "")), 1500)
+                entry["reasoning"] = _cap(str(entry.get("reasoning", "")), 1500)
+            inline_text = json.dumps(capped, ensure_ascii=False, indent=2)
+        else:
+            text = _render_text(None, None)
+            inline_text = _render_text(1500, 1500)
         result: dict[str, Any] = {
             "ok": True, "job_id": target.id, "name": target.name,
             "status": target.status.value, "messages": len(messages),
             "trace_entries": len(trace), "format": fmt,
-            "trace": _truncate(text)}
+            "trace": _truncate(inline_text)}
         if args.get("dump", True):
             dump_to = args.get("dump_to")
             if dump_to:
@@ -1132,10 +1328,15 @@ class AgentRuntime:
         """1:1 detail crop from the original scan, deskewed, JPEG q95.
 
         Forms (exactly one): ``{"band": N}`` (whole band N, 0-based, from
-        meta.json), ``{"name", "x0", "y0", "x1", "y1"}`` (single crop),
-        or ``{"specs": [{"name", "x0", "y0", "x1", "y1"}, ...]}``
-        (batched, one deskew pass). ``pad`` (default 40) adds px on all
-        sides; ``out_dir`` defaults to ``work/<stem>/crops``.
+        meta.json), ``{"line": K}`` (one detected text line K, geometry
+        from meta.json's per-line entries -- ``{"band": N, "line": K}``
+        also works, the line geometry wins), ``{"name", "x0", "y0",
+        "x1", "y1"}`` (single rectangle), or ``{"specs": [...]}``
+        (batched, one deskew pass; specs may use ``{"name", "band": N}``
+        or ``{"name", "line": K}`` instead of coordinates). ``pad``
+        (default 40) adds px on all sides; ``out_dir`` defaults to
+        ``work/<stem>/crops``. The script reports which meta.json bands
+        each crop overlaps in its manifest entries.
         """
         stage = self._stages.get(job.id)
         if stage is None or stage.scan is None:
@@ -1152,7 +1353,14 @@ class AgentRuntime:
         except ValueError as e:
             return {"error": str(e)}
         argv += ["--out-dir", str(out_host)]
-        if "band" in args:
+        if "line" in args:
+            try:
+                line = int(args["line"])
+            except (TypeError, ValueError):
+                return {"error": "line must be an integer"}
+            argv += ["--line", str(line)]
+            argv += ["--name", str(args.get("name") or f"line_{line:02d}_full")]
+        elif "band" in args:
             try:
                 argv += ["--band", str(int(args["band"]))]
             except (TypeError, ValueError):
@@ -1163,12 +1371,20 @@ class AgentRuntime:
             if not isinstance(specs, list) or not specs:
                 return {"error": "specs must be a non-empty list"}
             for spec in specs:
+                if not isinstance(spec, dict) or "name" not in spec:
+                    return {"error": f"bad spec (needs 'name'): {spec!r}"}
                 try:
-                    argv += ["--spec",
-                             f"{spec['name']}:{int(spec['x0'])}:{int(spec['y0'])}:"
-                             f"{int(spec['x1'])}:{int(spec['y1'])}"]
+                    if "band" in spec:
+                        argv += ["--band-spec", f"{spec['name']}:{int(spec['band'])}"]
+                    elif "line" in spec:
+                        argv += ["--line-spec", f"{spec['name']}:{int(spec['line'])}"]
+                    else:
+                        argv += ["--spec",
+                                 f"{spec['name']}:{int(spec['x0'])}:{int(spec['y0'])}:"
+                                 f"{int(spec['x1'])}:{int(spec['y1'])}"]
                 except (KeyError, TypeError, ValueError):
-                    return {"error": f"bad spec (needs name/x0/y0/x1/y1): {spec!r}"}
+                    return {"error": f"bad spec (needs name + band/line or "
+                                     f"x0/y0/x1/y1): {spec!r}"}
         elif all(k in args for k in ("x0", "y0", "x1", "y1")):
             try:
                 argv += [str(int(args[k])) for k in ("x0", "y0", "x1", "y1")]
@@ -1176,10 +1392,14 @@ class AgentRuntime:
                 return {"error": "x0/y0/x1/y1 must be integers"}
             argv += ["--name", str(args.get("name") or f"crop_{args['x0']}_{args['y0']}_{args['x1']}_{args['y1']}")]
         else:
-            return {"error": "crop needs 'band', 'specs', or x0/y0/x1/y1"}
+            return {"error": "crop needs 'line', 'band', 'specs', or x0/y0/x1/y1"}
         result = self._run_tool_script(job, sandbox, "crop.py", argv)
         if result.get("ok"):
             result["out_dir"] = str(out_dir)
+            # A crop resets the read_image duplicate-view warning.
+            ctx = self.store.get_ml_context(job.id)
+            ctx.state["crop_count"] = int(ctx.state.get("crop_count", 0)) + 1
+            self.store.set_ml_context(job.id, ctx)
         return result
 
     def _tool_validate(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
@@ -1189,6 +1409,13 @@ class AgentRuntime:
         percentages, structural errors) and ``ok``. ``strict`` also
         gates on the hard bar (>=90% certain, <=5% uncertain, <=5%
         gave_up); the ~95% figure is an aim, never a gate.
+
+        Read-back gate: the file must have been read with ``read_file``
+        after the last ``write_file`` to it -- agents skipped this
+        self-check repeatedly, hand-counting stats instead. With
+        ``promotions`` given, validate.py checks the promotion log's
+        indices/fields, and the runtime cross-checks each cited crop
+        against the crop manifest and the agent's own read history.
         """
         path = args.get("path")
         if not isinstance(path, str) or not path.strip():
@@ -1199,10 +1426,141 @@ class AgentRuntime:
             return {"error": str(e)}
         if not target.is_file():
             return {"error": f"no such file: {path}"}
+        ctx = self.store.get_ml_context(job.id)
+        if path not in list(ctx.state.get("verified_reads", [])):
+            return {"error": f"read-back gate: read {path} with read_file "
+                             "after your last write before validating it "
+                             "-- re-read the file you wrote and check it, "
+                             "then call validate again"}
         argv = [str(target)]
         if args.get("strict"):
             argv.append("--strict")
-        return self._run_tool_script(job, sandbox, "validate.py", argv)
+        promotions = args.get("promotions")
+        if promotions:
+            try:
+                prom_host = self._workspace_path(sandbox.workspace, str(promotions))
+            except ValueError as e:
+                return {"error": str(e)}
+            if not prom_host.is_file():
+                return {"error": f"no such promotions file: {promotions}"}
+            argv += ["--promotions", str(prom_host)]
+        result = self._run_tool_script(job, sandbox, "validate.py", argv)
+        if promotions and result.get("ok") is not None:
+            crosscheck = self._crosscheck_promotions(
+                job, sandbox, target, prom_host)
+            result["promotion_crosscheck"] = crosscheck
+            if crosscheck["problems"]:
+                result["ok"] = False
+                result["promotion_problems"] = crosscheck["problems"]
+        return result
+
+    def _crosscheck_promotions(self, job: Job, sandbox: Sandbox,
+                               target: Path, prom_host: Path) -> dict:
+        """Verify a promotion log against the crop manifest + read history.
+
+        A promotion's cited crop must exist in some ``crops/manifest.json``
+        under the workspace (i.e. the crop tool actually produced it) and
+        must have been read with ``read_image`` (i.e. the agent actually
+        looked at the evidence it cites). Indices are re-checked here
+        too, since validate.py's own check is a second opinion.
+        """
+        try:
+            prom_data = json.loads(prom_host.read_text(encoding="utf-8"))
+        except Exception as e:
+            return {"checked": 0, "problems": [f"promotions file unreadable: {e}"]}
+        entries = prom_data.get("promotions") if isinstance(prom_data, dict) \
+            else prom_data
+        if not isinstance(entries, list):
+            return {"checked": 0, "problems": ["promotions must be a list or "
+                                                '{"promotions": [...]}']}
+        try:
+            data = json.loads(target.read_text(encoding="utf-8"))
+        except Exception as e:
+            return {"checked": 0, "problems": [f"transcription unreadable: {e}"]}
+        manifest_files: set[str] = set()
+        for manifest in sandbox.workspace.rglob("manifest.json"):
+            try:
+                for entry in json.loads(manifest.read_text(encoding="utf-8")):
+                    if isinstance(entry, dict) and entry.get("file"):
+                        manifest_files.add(str(entry["file"]))
+            except Exception:
+                continue
+        ctx = self.store.get_ml_context(job.id)
+        read_paths = set(ctx.state.get("image_reads", {}).keys())
+        problems: list[str] = []
+        for i, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                problems.append(f"entry {i}: not an object: {entry!r}")
+                continue
+            try:
+                word = (data["recipes"][entry["recipe"]]
+                        ["sections"][entry["section"]]
+                        ["lines"][entry["line"]]["words"][entry["word_index"]])
+            except (KeyError, IndexError, TypeError):
+                problems.append(f"entry {i}: bad indices {entry!r}")
+                continue
+            if entry.get("text") and word.get("text") != entry["text"]:
+                problems.append(
+                    f"entry {i}: text {entry['text']!r} != word at "
+                    f"recipes[{entry['recipe']}].sections[{entry['section']}]"
+                    f".lines[{entry['line']}].words[{entry['word_index']}] "
+                    f"{word.get('text')!r}")
+            crop = str(entry.get("crop") or "")
+            if not crop:
+                problems.append(f"entry {i}: no 'crop' cited")
+            elif Path(crop).name not in manifest_files:
+                problems.append(f"entry {i}: cited crop {crop!r} is not in "
+                                "any crop manifest")
+            elif crop not in read_paths:
+                problems.append(f"entry {i}: cited crop {crop!r} was never "
+                                "read with read_image")
+        return {"checked": len(entries), "problems": problems}
+
+    def _tool_find_uncertain(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
+        """List uncertain words in a transcription JSON (resolve helper).
+
+        Text-only stages need the uncertain set without paging through
+        the whole file or scripting around it -- this walks the JSON
+        host-side and returns each uncertain word with its indices,
+        text and candidates, plus status counts.
+        """
+        path = args.get("path")
+        if not isinstance(path, str) or not path.strip():
+            return {"error": "find_uncertain requires args.path"}
+        try:
+            target = self._workspace_path(sandbox.workspace, path)
+        except ValueError as e:
+            return {"error": str(e)}
+        if not target.is_file():
+            return {"error": f"no such file: {path}"}
+        try:
+            data = json.loads(target.read_text(encoding="utf-8"))
+        except Exception as e:
+            return {"error": f"{type(e).__name__}: {e}"}
+        uncertain: list[dict[str, Any]] = []
+        gave_up: list[dict[str, Any]] = []
+        counts = {"certain": 0, "uncertain": 0, "gave_up": 0}
+        for ri, recipe in enumerate(data.get("recipes", [])):
+            for si, section in enumerate(recipe.get("sections", [])):
+                for li, line in enumerate(section.get("lines", [])):
+                    for wi, word in enumerate(line.get("words", [])):
+                        status = word.get("status")
+                        if status in counts:
+                            counts[status] += 1
+                        if status == "uncertain":
+                            uncertain.append({
+                                "recipe": ri, "section": si, "line": li,
+                                "word_index": wi, "text": word.get("text"),
+                                "candidates": word.get("candidates")})
+                        elif status == "gave_up":
+                            gave_up.append({
+                                "recipe": ri, "section": si, "line": li,
+                                "word_index": wi, "text": word.get("text")})
+        result: dict[str, Any] = {"path": path, "counts": counts,
+                                  "uncertain": uncertain}
+        if args.get("include_gave_up"):
+            result["gave_up"] = gave_up
+        return result
 
     def _tool_make_view(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
         """Secondary double-check view of an image (toolkit/make_view.py).

@@ -209,9 +209,20 @@ python -m orchestrator.cookbook run /tmp/synth.png --parallel 2 \
 ```
 
 `run_pages` caps concurrency at 3 ML jobs (the serving pod's slots
-usually bind first). `read_trace` reads another ML job's trace from
-the database only (persisted ML context); trace-review jobs use it to
-report where a previous agent got confused.
+usually bind first), and the scheduler enforces a global in-flight cap
+of 1 ML agent job by default (`cloudctl settings max_in_flight_ml N`)
+so UI-queued jobs obey the same GPU limit. `read_trace` reads another
+ML job's trace from the database only (persisted ML context);
+trace-review jobs use it to report where a previous agent got
+confused.
+
+Runtime-enforced guards (not prompt pleas): repeated-phrase loop
+detection discards looping replies before dispatch, identical-call
+streaks are refused, `validate` requires a read-back of the file after
+the last write, and image attachments are capped per request via
+`MLJobSpec.max_trajectory_attachments` (the agent-managed image pool,
+default 10) -- the cap that keeps request bodies under the server's
+size limit on long runs.
 
 ## Tests
 

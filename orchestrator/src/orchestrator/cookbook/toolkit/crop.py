@@ -99,6 +99,17 @@ def parse_band_spec(spec):
     return name, int(idx)
 
 
+def parse_line_spec(spec):
+    name, idx = spec.split(":")
+    return name, int(idx)
+
+
+def bands_overlapped(meta, x0, y0, x1, y1):
+    """Indices of meta.json bands whose [y0, y1] intersects [y0, y1]."""
+    return [i for i, b in enumerate(meta.get("bands", []))
+            if b["y0"] < y1 and y0 < b["y1"]]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("scan")
@@ -114,6 +125,11 @@ def main():
                          "work/<stem>/meta.json, full width")
     ap.add_argument("--band-spec", action="append", default=[],
                     help="multi-crop: NAME:BAND_INDEX (repeatable)")
+    ap.add_argument("--line", type=int, default=None,
+                    help="single crop: whole Kth text line (0-based) from "
+                         "work/<stem>/meta.json per-line geometry")
+    ap.add_argument("--line-spec", action="append", default=[],
+                    help="multi-crop: NAME:LINE_INDEX (repeatable)")
     args = ap.parse_args()
 
     stem = os.path.splitext(os.path.basename(args.scan))[0]
@@ -132,11 +148,24 @@ def main():
         b = bands[idx]
         return name, (0, b["y0"], 10 ** 9, b["y1"])  # x1 clamped to W below
 
-    if args.band_spec:
-        jobs = [band_job(*parse_band_spec(s)) for s in args.band_spec]
+    def line_job(name, idx):
+        lines = meta.get("lines", [])
+        if not lines:
+            raise SystemExit("--line: meta.json has no per-line geometry "
+                             "(run prep.py again)")
+        if not 0 <= idx < len(lines):
+            raise SystemExit(f"--line {idx}: meta.json has {len(lines)} lines")
+        ln = lines[idx]
+        return name, (ln.get("x0", 0), ln["y0"], ln.get("x1", 10 ** 9), ln["y1"])
+
+    if args.band_spec or args.line_spec:
+        jobs = [band_job(*parse_band_spec(s)) for s in args.band_spec] + \
+               [line_job(*parse_line_spec(s)) for s in args.line_spec]
     elif args.band is not None:
         jobs = [band_job(args.name or f"band_{args.band:02d}_full",
                          args.band)]
+    elif args.line is not None:
+        jobs = [line_job(args.name or f"line_{args.line:02d}_full", args.line)]
     elif args.spec:
         jobs = [parse_spec(s) for s in args.spec]
     elif len(args.coords) == 4:
@@ -162,12 +191,15 @@ def main():
         fname = name + ".jpg"
         im.crop(box).convert("RGB").save(
             os.path.join(args.out_dir, fname), quality=95)
+        overlap = bands_overlapped(meta, x0, y0, x1, y1)
         entries.append({"name": name, "file": fname,
                         "box_full_res": list(box),
                         "requested": [x0, y0, x1, y1],
+                        "bands_overlapped": overlap,
                         "pad": args.pad, "deskew_deg": angle,
                         "image_size": [W, H]})
-        print(f"wrote {os.path.join(args.out_dir, fname)} box={box}")
+        print(f"wrote {os.path.join(args.out_dir, fname)} box={box} "
+              f"bands_overlapped={overlap}")
     with open(manifest, "w") as f:
         json.dump(entries, f, indent=1)
 

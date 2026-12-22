@@ -334,3 +334,17 @@ def test_cloudctl_wait_terminal(db):
     store.update_status(job.id, JobStatus.SUCCEEDED)
     assert main(["--db", str(store.path), "wait", job.id, "--poll", "0.1"]) == 0
     assert "succeeded" in capsys.readouterr().out
+
+
+def test_cloudctl_settings_round_trip(db):
+    store, capsys = db
+    assert main(["--db", str(store.path), "settings"]) == 0
+    assert '"max_in_flight_ml": "1"' in capsys.readouterr().out
+    assert main(["--db", str(store.path), "settings", "max_in_flight_ml", "2"]) == 0
+    assert "max_in_flight_ml = 2" in capsys.readouterr().out
+    app = OrchestratorApp(store)
+    assert app.max_in_flight_ml() == 2
+    assert main(["--db", str(store.path), "settings", "max_in_flight_ml", "0"]) == 2
+    assert main(["--db", str(store.path), "settings", "nope", "1"]) == 2
+    assert main(["--db", str(store.path), "settings", "archive_threshold_h", "12"]) == 0
+    assert app.archive_threshold_h() == 12.0

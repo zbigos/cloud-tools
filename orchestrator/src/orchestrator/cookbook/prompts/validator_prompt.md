@@ -29,8 +29,13 @@ Inputs (read only these):
 - `/workspace/out/{stem}.resolutions.json` — the resolve pass output.
 - `/workspace/out/{stem}-resolved.json.contradictions.json` — the
   contradictions sidecar (may not exist if resolve found none).
+  **Probe it explicitly with `read_file` first** — a "no such file"
+  result is the expected absence signal. Never assume it is absent
+  without the attempt, and record in your report whether it was
+  present.
 - `{work_dir}/bands_view/band_XX.jpg` — band views.
-- `{work_dir}/meta.json` — band geometry.
+- `{work_dir}/meta.json` — band geometry and per-line geometry
+  (`lines[]`).
 - `vocabulary.md` — domain glossary. Use it to judge candidate
   plausibility (regional flour types, `spirytus`, `zaczyn`, units);
   glyphs still decide.
@@ -52,12 +57,12 @@ before you accept any promotion.
   `meta.json` are the source of truth, and a home-grown detector just
   burns crop-guessing loops.
 - Never sleep or poll; let slow tool calls finish.
-- Use only the structured tools: `read_image`, `evict_image`, `crop`,
-  `validate`, `make_view`, `read_file`, `write_file`, `report_status`,
-  `send_message`. You have no shell access. Images live in a 10-slot
-  pool you manage (see the `read_image` docs): place them with
-  `slot` + `comment`, keep related views together, and evict in
-  batches, not one by one.
+- {tools}
+  You have no shell access. Images live in a 10-slot pool you manage
+  (see the `read_image` docs): place them with `slot` + `comment`,
+  keep related views together, and evict in batches, not one by one.
+- Report status at phase boundaries: after reading the inputs, before
+  the `validate` cross-check, and before writing your report.
 
 ## Checks (in this order)
 1. **Every `uncertain` word**: re-read it at 1:1 (whole line first).
@@ -67,9 +72,13 @@ before you accept any promotion.
    glyph justification from the crop.
 2. **Every `gave_up` word**: re-read at 1:1. Is it really unreadable,
    or did a reading get missed?
-3. **Promotion audit**: for every entry in the promotion log, re-crop
-   the whole line and verify the promotion was glyph-justified, not
-   threshold pressure. Flag unjustified promotions.
+3. **Promotion audit**: first run `validate` on `{transcript}` with
+   `promotions` set to `/workspace/out/{stem}.promotions.json` — the
+   runtime cross-checks every entry's indices, that its cited crop is
+   in the crop manifest, and that the crop was actually read. Then
+   re-crop the whole line for every entry and verify the promotion
+   was glyph-justified, not threshold pressure. Flag unjustified
+   promotions.
 4. **Exhaustive `certain` checks** (not sampling): re-read at 1:1
    every word in the ingredient sections (`Składniki`), every word in
    the last three lines of the page, and every word flagged by a line
@@ -88,6 +97,10 @@ without writing the file fails the stage:
 ```json
 {"verdict": "accept" | "revise",
  "stats_checked": {"uncertain": N, "gave_up": N, "certain_spot_checked": N},
+ "coverage": [
+   {"recipe": 0, "section": 1, "line": 2, "words_checked": 5,
+    "crop": "crops/line02_full.jpg"}
+ ],
  "issues": [
    {"recipe": 0, "section": 1, "line": 2, "word_index": 3,
     "kind": "wrong_reading|ranking|should_promote|should_give_up|missing_underline|consistency",
@@ -96,6 +109,12 @@ without writing the file fails the stage:
  ]}
 ```
 
-`accept` only if there are no issues that would change a word's text or
-status. Report back the verdict, issue count by kind, and the single
-biggest risk you see in this transcription approach.
+`stats_checked` must come from the `validate` tool's output (read the
+transcript back first — the read-back gate applies to you too), never
+from hand-counting. `coverage` is mandatory: one entry per line you
+actually re-read at 1:1, with the crop you used. `certain_spot_checked`
+must equal the sum of `words_checked` over `coverage` — a count that
+does not match the coverage list is an over-claim and will be treated
+as one. `accept` only if there are no issues that would change a
+word's text or status. Report back the verdict, issue count by kind,
+and the single biggest risk you see in this transcription approach.

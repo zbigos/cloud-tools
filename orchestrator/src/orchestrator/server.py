@@ -47,6 +47,7 @@ SCHEDULER_KEY = "scheduler_running"
 AUTO_POD_KEY = "auto_pod_creation"
 ARCHIVE_THRESHOLD_KEY = "archive_threshold_h"
 DEFAULT_ARCHIVE_THRESHOLD_H = 24.0
+MAX_IN_FLIGHT_ML_KEY = "max_in_flight_ml"
 ACTIVE_STATUSES = (JobStatus.ALLOCATING, JobStatus.PROVISIONING, JobStatus.SETUP,
                    JobStatus.RUNNING, JobStatus.COLLECTING, JobStatus.DESTROYING)
 
@@ -120,6 +121,25 @@ class OrchestratorApp:
         if not (0 < hours <= 24 * 365):
             raise ValueError(f"archive threshold must be 0 < h <= {24 * 365}, got {hours}")
         self.store.set_setting(ARCHIVE_THRESHOLD_KEY, str(hours))
+
+    def max_in_flight_ml(self) -> int:
+        """Global cap on concurrently running ML agent jobs.
+
+        The serving GPU overloads with more than one image-heavy job
+        at a time, so the scheduler -- not only the cookbook driver's
+        --parallel -- enforces a cap. Default 1; raise it (e.g. via
+        ``cloudctl settings``) when the instance can take more.
+        """
+        try:
+            value = int(self.store.get_setting(MAX_IN_FLIGHT_ML_KEY, "1"))
+        except (TypeError, ValueError):
+            return 1
+        return max(1, value)
+
+    def set_max_in_flight_ml(self, value: int) -> None:
+        if not (1 <= value <= 16):
+            raise ValueError(f"max in-flight ML jobs must be 1..16, got {value}")
+        self.store.set_setting(MAX_IN_FLIGHT_ML_KEY, str(value))
 
     # -- notifications -----------------------------------------------------------
     def _transition(self, job_id: str, status: JobStatus, **kw: Any) -> Job:
@@ -265,10 +285,19 @@ class OrchestratorApp:
         """
         if self.agent_runtime is None:
             return
+        # Global in-flight cap: the serving GPU overloads with several
+        # image-heavy jobs at once, and jobs queued via the UI must
+        # obey the same limit as driver-scheduled ones. Excess RUNNING
+        # jobs simply wait for a free slot on a later tick.
+        in_flight = len(self._ml_workers)
+        cap = self.max_in_flight_ml()
         for job in self.store.list_jobs(kind=JobKind.ML, status=JobStatus.RUNNING):
             if job.id in self._ml_workers:
                 continue
+            if in_flight >= cap:
+                break
             self._ml_workers.add(job.id)
+            in_flight += 1
             threading.Thread(target=self._run_ml_job, args=(job.id,), daemon=True).start()
 
     def _run_ml_job(self, job_id: str) -> None:

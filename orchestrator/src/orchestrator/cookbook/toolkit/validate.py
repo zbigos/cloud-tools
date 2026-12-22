@@ -6,6 +6,7 @@ recipes[] -> sections[] -> lines[] -> words[{text, status, candidates,
 underlined}]. Statuses: certain / uncertain / gave_up.
 
 Usage: python3 -I tools/validate.py <transcription.json> [--strict]
+                                       [--promotions <promotions.json>]
 
 Project bar (stricter than schema.json where noted):
   uncertain words must have exactly 3 candidates (schema allows 1-3).
@@ -13,6 +14,12 @@ Exits 1 on structural errors. --strict additionally gates on the HARD
 bar (>=90% certain, <=5% uncertain, <=5% gave_up). The ~95% certain
 figure is an aim only and is never gated on: subagents must not promote
 uncertain words to certain just to pass a number.
+
+--promotions additionally cross-checks a promotion log against the
+transcription: every entry's indices must resolve to a word, its text
+must match that word, and it must cite a crop file plus a reason. The
+runtime's validate tool goes further and checks the cited crop is in a
+crop manifest and was actually read.
 """
 import argparse, json, sys
 
@@ -20,10 +27,48 @@ VALID = {"certain", "uncertain", "gave_up"}
 DIACRITICS = set("ąćęłńóśźżĄĆĘŁŃÓŚŹŻ")
 
 
+def check_promotions(data, prom_path):
+    """Promotion-log errors: indices, text, crop citation, reason."""
+    errors = []
+    try:
+        with open(prom_path, encoding="utf-8") as f:
+            prom_data = json.load(f)
+    except Exception as e:
+        return [f"promotions file unreadable: {e}"]
+    entries = prom_data.get("promotions") if isinstance(prom_data, dict) \
+        else prom_data
+    if not isinstance(entries, list):
+        return ["promotions must be a list or {'promotions': [...]}"]
+    for i, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            errors.append(f"promotion {i}: not an object: {entry!r}")
+            continue
+        try:
+            word = (data["recipes"][entry["recipe"]]
+                    ["sections"][entry["section"]]
+                    ["lines"][entry["line"]]["words"][entry["word_index"]])
+        except (KeyError, IndexError, TypeError):
+            errors.append(f"promotion {i}: bad indices {entry!r}")
+            continue
+        if entry.get("text") and word.get("text") != entry["text"]:
+            errors.append(
+                f"promotion {i}: text {entry['text']!r} != word at "
+                f"recipes[{entry['recipe']}].sections[{entry['section']}]"
+                f".lines[{entry['line']}].words[{entry['word_index']}] "
+                f"{word.get('text')!r}")
+        if not entry.get("crop"):
+            errors.append(f"promotion {i}: no 'crop' cited")
+        if not entry.get("reason"):
+            errors.append(f"promotion {i}: no 'reason' given")
+    return errors
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("path")
     ap.add_argument("--strict", action="store_true")
+    ap.add_argument("--promotions", default=None,
+                    help="promotion log to cross-check against this file")
     args = ap.parse_args()
 
     with open(args.path, encoding="utf-8") as f:
@@ -110,6 +155,15 @@ def main():
             print(f"    - {e}")
     else:
         print("  structural checks: PASS")
+    if args.promotions:
+        prom_errors = check_promotions(data, args.promotions)
+        if prom_errors:
+            print(f"  PROMOTION LOG ERRORS ({len(prom_errors)}):")
+            for e in prom_errors[:40]:
+                print(f"    - {e}")
+            errors.extend(prom_errors)
+        else:
+            print("  promotion log: PASS")
     if errors or (args.strict and not thresholds_ok):
         sys.exit(1)
 

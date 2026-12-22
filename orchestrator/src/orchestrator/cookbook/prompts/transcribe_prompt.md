@@ -27,7 +27,9 @@ You are transcribing ONE page of 1950s Polish handwritten cooking recipes
 - `{work_dir}/top.jpg`, `{work_dir}/bottom.jpg` — halves at page scale,
   if you need a second look at a region.
 - `{work_dir}/meta.json` — dimensions, deskew angle, ink bounding box,
-  band geometry (y-coordinates in the full-res image).
+  band geometry (y-coordinates in the full-res image), and per-line
+  geometry (`lines[]`: y0/y1, x0/x1, owning band) for `{"line": K}`
+  crops.
 - `vocabulary.md` — domain glossary (regional flour types,
   historical/regional terms, units, handwriting quirks). Read it
   before transcribing. It is a prior for candidate plausibility only:
@@ -65,21 +67,30 @@ mention any view that genuinely helped in your report so it can be
 harvested into the shared tooling.
 
 ## Working rules
+- **Anti-loop (first, always):** if you notice yourself repeating a
+  thought, a phrase, or the same tool call, stop immediately — mark
+  the word `gave_up` or move to the next line. The runtime detects
+  repeated phrases and identical calls and discards them, so a loop
+  costs you a turn even before you notice it. One `gave_up` is worth
+  far more than a loop.
 - Never use `sleep` or polling loops to wait for anything. If a tool
   call is slow, let it finish; do not sleep and re-check.
-- Use only the structured tools: `read_image`, `evict_image`, `crop`,
-  `validate`, `make_view`, `read_file`, `write_file`, `report_status`,
-  `send_message`. You have no shell access.
-- Crop coordinates come ONLY from `meta.json` band geometry (y0/y1) or
-  from a band you have already read. Never estimate line positions from
-  `page.jpg` or from a page-wide grid guess. Display-pixel → full-res
-  estimates run ~150–200 display px too far left, and projection cores
-  miss ascenders/descenders by the same amount — use `--band N` for
-  whole-band crops and generous margins (e.g. `--pad 200`) for zooms.
+- {tools}
+  You have no shell access.
+- Crop coordinates come ONLY from `meta.json`: band geometry (y0/y1)
+  and per-line geometry (`lines[]`: y0/y1, x0/x1, and the band each
+  line belongs to). Never estimate line positions from `page.jpg` or
+  from a page-wide grid guess. Display-pixel → full-res estimates run
+  ~150–200 display px too far left, and projection cores miss
+  ascenders/descenders by the same amount — prefer `{"line": K}` for a
+  single line and `{"band": N}` for a whole band, and generous
+  margins (e.g. `"pad": 200`) for zooms.
 - Beware the frequent-word prior: do not default a fuzzy word to the
   page's most common word (e.g. `mąki`, `drożdży`) unless the glyphs
   actually support it. A second independent run over-read `mąki` four
   times and `drożdży` three times.
+- Report status at phase boundaries: after reading the inputs, before
+  the first `validate`, and before your final summary.
 
 ## Reading order
 1. `page.jpg` once, to see the layout (title, sections, margins).
@@ -99,6 +110,11 @@ harvested into the shared tooling.
 
        {"tool": "crop", "args": {"band": 3, "name": "band03_full", "pad": 200}}
 
+   For one detected line (geometry from `meta.json` `lines[]` — no
+   coordinate math at all):
+
+       {"tool": "crop", "args": {"line": 4, "name": "line04", "pad": 200}}
+
    For one rectangle:
 
        {"tool": "crop", "args": {"name": "lineNN", "x0": 0, "y0": 500,
@@ -106,18 +122,24 @@ harvested into the shared tooling.
 
    If you need several crops at once, use ONE `specs` call instead of
    many single calls (each single call re-loads and re-deskews the scan,
-   ~10-15 s each):
+   ~10-15 s each). Specs accept `{"band": N}` or `{"line": K}` instead
+   of coordinates:
 
        {"tool": "crop", "args": {"specs": [
-           {"name": "line01", "x0": 0, "y0": 500, "x1": 6600, "y1": 1000},
-           {"name": "line02", "x0": 0, "y0": 1100, "x1": 6600, "y1": 1600}],
+           {"name": "line01", "line": 1},
+           {"name": "line02", "line": 2}],
           "pad": 200}}
 
    Crops land in `{work_dir}/crops/` (tracked in a manifest). Then zoom
    further on the word only if the whole-line crop still does not
    settle it.
 4. Assemble the JSON with `write_file` (build large files in several
-   `append` calls, one section at a time). Before finishing, re-read
+   `append` calls, one section at a time). **1:1-per-line rule:** before
+   any word in a line is marked `certain`, you must have viewed *that
+   line* at 1:1 in this run and re-derived its reading from the crop —
+   do not carry the band draft over. A whole-band crop confirms only
+   the lines you actually re-read from it, one by one; it is never a
+   rubber stamp for every word in the band. Before finishing, re-read
    your own file with `read_file` and check that every `uncertain` word
    has exactly 3 candidates and that `text == candidates[0]`, and count
    your certain / uncertain / gave_up words from the file you wrote —
@@ -135,15 +157,20 @@ harvested into the shared tooling.
    list.
 6. Self-check before finishing with the `validate` tool:
 
-       {"tool": "validate", "args": {"path": "{out}"}}
+       {"tool": "validate", "args": {"path": "{out}",
+                                     "promotions": "{promotions}"}}
 
-   Fix every structural error it reports. The confidence figures are an
-   **aim** (~95% certain, ≤5% uncertain, ≤5% gave_up), not a gate:
-   if you are below aim, re-read the flagged lines at 1:1 — but **never
-   promote an uncertain word to certain just to reach a number**. An
-   honest uncertain with 3 ranked candidates is worth far more than a
-   guessed "certain" (a half-glass of milk misread as butter is worse
-   than three options). Report your final percentages honestly.
+   The `validate` tool refuses to run until you have read the file back
+   with `read_file` after your last write — that read-back is a hard
+   gate, not a suggestion. Fix every structural error it reports. The
+   confidence figures are an **aim** (~95% certain, ≤5% uncertain,
+   ≤5% gave_up), not a gate: if you are below aim, re-read the flagged
+   lines at 1:1 — but **never promote an uncertain word to certain
+   just to reach a number**. An honest uncertain with 3 ranked
+   candidates is worth far more than a guessed "certain" (a half-glass
+   of milk misread as butter is worse than three options). Report your
+   final percentages honestly, and quote `validate`'s word counts
+   verbatim in your final summary.
 
 ## Output
 Write `{out}` as JSON in exactly the format of `schema.json`
@@ -189,6 +216,15 @@ Notes on the format:
 - For `gave_up`, set `text` to `?`. Explain what the word looks like in
   the line's optional `note` field or in `annotations`.
 - For `uncertain`, `text` must equal `candidates[0]`.
+- **Punctuation tokenization:** punctuation attached to a word stays
+  attached (`Pączki:`, `mąki.`); a free-standing punctuation token
+  (spaced on both sides, e.g. ` . ` or ` : `) is its own word with its
+  own status. Never split attached punctuation into a separate word
+  and never glue a spaced one onto a neighbour.
+- **Subtitle:** derive it from evidence on this page (book/page if
+  visible, handwritten vs printed). Never copy the example subtitle
+  above verbatim — it is a format illustration, not this page's
+  metadata. If there is no evidence for a subtitle, omit the field.
 - Polish only: do not fill the optional English `en` field.
 - `scan.src` points at `{stem}.jpg` (the driver copies the prepared
   `page.jpg` next to the generated HTML). Do NOT set `views`: the

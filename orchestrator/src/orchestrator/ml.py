@@ -119,6 +119,12 @@ class MLJobSpec(JobSpec):
     model: str                       # serving preset / model name, e.g. "glimmer-1.5-1.8Mctx"
     system_prompt: str | None = None
     max_turns: int | None = None
+    # Cap on image attachments sent on the wire in one request (the
+    # agent's image-pool size). The 413 that killed a real cookbook run
+    # was ~16MB of base64 images accumulating in the trajectory, not
+    # the token count -- so cap attachments, not prompt_tokens, and
+    # leave long (500k-token) text runs free. None = IMAGE_POOL_SIZE.
+    max_trajectory_attachments: int | None = None
     allowed_tools: tuple[str, ...] = ()
     inputs: tuple[str, ...] = ()     # artifact ids
     output_dir: str | None = None    # host dir for the job's outputs
@@ -133,6 +139,9 @@ class MLJobSpec(JobSpec):
         _require_nonempty(self.model, "model")
         if self.max_turns is not None:
             _require_positive(self.max_turns, "max_turns")
+        if self.max_trajectory_attachments is not None:
+            _require_positive(self.max_trajectory_attachments,
+                              "max_trajectory_attachments")
 
     def to_dict(self) -> dict:
         return _jsonable(self)
@@ -143,13 +152,15 @@ class MLJobSpec(JobSpec):
     @classmethod
     def from_dict(cls, data: dict) -> "MLJobSpec":
         _check_keys(data,
-                    {"prompt", "model", "system_prompt", "max_turns", "allowed_tools",
+                    {"prompt", "model", "system_prompt", "max_turns",
+                     "max_trajectory_attachments", "allowed_tools",
                      "inputs", "output_dir", "context"},
                     {"prompt", "model"}, "MLJobSpec")
         return cls(
             prompt=data["prompt"], model=data["model"],
             system_prompt=data.get("system_prompt"),
             max_turns=data.get("max_turns"),
+            max_trajectory_attachments=data.get("max_trajectory_attachments"),
             allowed_tools=tuple(data.get("allowed_tools", [])),
             inputs=tuple(data.get("inputs", [])),
             output_dir=data.get("output_dir"),

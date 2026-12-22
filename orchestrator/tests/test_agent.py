@@ -408,6 +408,33 @@ def test_runtime_records_real_context_tokens(tmp_path):
     assert store.get_ml_context(job.id).state["context_tokens"] == 98765
 
 
+def test_read_trace_span_returns_only_the_slice(tmp_path):
+    replies = [
+        json.dumps({"tool": "report_status",
+                    "args": {"message": "one", "progress_pct": 10}}),
+        json.dumps({"tool": "report_status",
+                    "args": {"message": "two", "progress_pct": 50}}),
+        json.dumps({"tool": "report_status",
+                    "args": {"message": "three", "progress_pct": 90}}),
+        json.dumps({"final": "first done"}),
+        json.dumps({"tool": "read_trace",
+                    "args": {"job_id": "__TARGET__", "format": "text",
+                             "start_turn": 2, "end_turn": 3}}),
+        json.dumps({"final": "reviewed"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    first = _ml_job(store)
+    assert runtime.run(first.id).status is JobStatus.SUCCEEDED
+    replies[4] = replies[4].replace("__TARGET__", first.id)
+    second = _ml_job(store)
+    assert runtime.run(second.id).status is JobStatus.SUCCEEDED
+    results = [m for m in store.get_ml_context(second.id).messages
+               if m.name == "read_trace"]
+    assert results
+    assert "[turn 2]" in results[0].content and "[turn 3]" in results[0].content
+    assert "[turn 1]" not in results[0].content and "[turn 4]" not in results[0].content
+
+
 def test_runtime_fails_fast_on_repeated_unparseable_replies(tmp_path):
     from orchestrator.agent import MAX_CONSECUTIVE_PARSE_FAILURES
     replies = ['prose, not JSON'] * (MAX_CONSECUTIVE_PARSE_FAILURES + 2)

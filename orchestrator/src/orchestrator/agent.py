@@ -92,11 +92,15 @@ Tools (args are exact):
   png, webp). The image is attached to your next turn; read ONE image at
   a time, never several in a row, or their order gets confused.
 - read_trace {"job_id": ..., "format": "text"|"json"} -- read another
-  agent job's trace from the database (its persisted conversation: every
-  action, tool result and status report, in order). The full trace is
-  also written to traces/<job_id>.<ext> in your workspace; the inline
-  result is truncated. Use it to review what a previous agent did and
-  where it got confused.
+  agent job's trace from the database (its persisted conversation:
+  every action, tool result and status report, plus the raw-reply
+  reasoning trace per turn). Use spans to fetch only what you need
+  instead of paging through a dump: {"start_turn": N, "end_turn": M}
+  slices the reasoning trace, {"start_message": N, "end_message": M}
+  slices the conversation (both 1-based, inclusive). The full trace
+  is also written to traces/<job_id>.<ext> in your workspace; the
+  inline result is truncated. Use it to review what a previous agent
+  did and where it got confused.
 - crop {"band": N} -- 1:1 crop of whole band N (0-based, from
   meta.json) into work/<stem>/crops; or {"name", "x0", "y0", "x1",
   "y1"} for one rectangle; or {"specs": [...]} to batch several in
@@ -775,14 +779,33 @@ class AgentRuntime:
             return {"error": f"job {target_id} is a {target.kind.value} job; "
                              "only ML jobs have traces"}
         ctx = self.store.get_ml_context(target_id)
+        # Span selection: start_turn/end_turn slice the raw-reply trace,
+        # start_message/end_message slice the canonical messages (both
+        # inclusive, 1-based). A span returns just that slice inline --
+        # no paging through a dumped file with read_file.
+        def _slice(items: list, start: Any, end: Any) -> list:
+            try:
+                lo = int(start) - 1 if start is not None else 0
+                hi = int(end) if end is not None else len(items)
+            except (TypeError, ValueError):
+                raise ValueError("span bounds must be integers")
+            return items[max(0, lo):max(lo, min(hi, len(items)))]
+
+        try:
+            messages = _slice(ctx.messages, args.get("start_message"),
+                              args.get("end_message"))
+            trace = _slice(ctx.state.get("trace", []), args.get("start_turn"),
+                           args.get("end_turn"))
+        except ValueError as e:
+            return {"error": str(e)}
         record = {
             "job_id": target.id, "name": target.name, "status": target.status.value,
             "model": target.spec.model, "summary": ctx.summary, "version": ctx.version,
-            "messages": [m.to_dict() for m in ctx.messages],
+            "messages": [m.to_dict() for m in messages],
             # Raw replies + reasoning per turn, as recorded by the
             # runtime (ctx.state["trace"]). This is what shows where an
             # agent got confused; the canonical messages above do not.
-            "trace": ctx.state.get("trace", []),
+            "trace": trace,
         }
         dest_dir = sandbox.workspace / "traces"
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -796,7 +819,7 @@ class AgentRuntime:
                      f"version={record['version']}"]
             if record["summary"]:
                 lines.append(f"summary: {record['summary']}")
-            for m in ctx.messages:
+            for m in messages:
                 suffix = f" [images: {', '.join(i.get('path', '?') for i in m.images)}]" \
                     if m.images else ""
                 lines.append(f"{m.role}: {m.content}{suffix}")
@@ -810,7 +833,8 @@ class AgentRuntime:
             text = "\n".join(lines)
         dest.write_text(text, encoding="utf-8")
         return {"ok": True, "job_id": target.id, "name": target.name,
-                "status": target.status.value, "messages": len(ctx.messages),
+                "status": target.status.value, "messages": len(messages),
+                "trace_entries": len(trace),
                 "path": f"traces/{dest.name}", "format": fmt,
                 "trace": _truncate(text)}
 

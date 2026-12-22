@@ -957,6 +957,68 @@ def test_read_image_occupied_slot_relocates_to_free_slot(tmp_path):
     assert pool[0]["path"] == "a.jpg" and pool[1]["path"] == "b.jpg"
 
 
+def test_read_image_batch_places_all_in_one_call(tmp_path):
+    """{"paths": [...]} loads several images in one turn, in order."""
+    replies = [
+        json.dumps({"tool": "write_file",
+                    "args": {"path": "a.jpg", "content": "fake"}}),
+        json.dumps({"tool": "write_file",
+                    "args": {"path": "b.jpg", "content": "fake"}}),
+        json.dumps({"tool": "write_file",
+                    "args": {"path": "c.jpg", "content": "fake"}}),
+        json.dumps({"tool": "read_image", "args": {"paths": [
+            {"path": "a.jpg", "slot": 1, "comment": "first"},
+            "b.jpg",
+            {"path": "c.jpg", "slot": 3, "comment": "third"},
+        ]}}),
+        json.dumps({"final": "done"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    done = runtime.run(_ml_job(store).id)
+    assert done.status is JobStatus.SUCCEEDED
+    results = [m for m in store.get_ml_context(done.id).messages
+               if m.name == "read_image"]
+    assert len(results) == 1  # one tool result for the whole batch
+    assert '"placed": 3' in results[0].content
+    assert '"slot": 1' in results[0].content
+    assert '"slot": 2' in results[0].content  # b.jpg took the first free slot
+    assert '"slot": 3' in results[0].content
+    pool = store.get_ml_context(done.id).state["image_pool"]
+    assert [e["path"] if e else None for e in pool[:3]] == ["a.jpg", "b.jpg", "c.jpg"]
+    # Each image landed as its own user message for the next turn.
+    user_images = [m for m in store.get_ml_context(done.id).messages
+                   if m.role == "user" and m.images]
+    assert len(user_images) == 3
+
+
+def test_read_image_batch_partial_failure_and_relocation(tmp_path):
+    """A missing file fails only its entry; an occupied slot relocates."""
+    replies = [
+        json.dumps({"tool": "write_file",
+                    "args": {"path": "a.jpg", "content": "fake"}}),
+        json.dumps({"tool": "write_file",
+                    "args": {"path": "b.jpg", "content": "fake"}}),
+        json.dumps({"tool": "read_image", "args": {"path": "a.jpg", "slot": 1}}),
+        json.dumps({"tool": "read_image", "args": {"paths": [
+            {"path": "b.jpg", "slot": 1},      # occupied by a.jpg -> relocate
+            {"path": "missing.jpg"},            # no such file
+        ]}}),
+        json.dumps({"final": "done"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    done = runtime.run(_ml_job(store).id)
+    assert done.status is JobStatus.SUCCEEDED
+    results = [m for m in store.get_ml_context(done.id).messages
+               if m.name == "read_image"]
+    batch = results[1].content
+    assert '"relocated"' in batch and '"requested_slot": 1' in batch
+    assert '"slot": 2' in batch
+    assert "no such file: missing.jpg" in batch
+    assert '"placed": 1' in batch
+    pool = store.get_ml_context(done.id).state["image_pool"]
+    assert pool[0]["path"] == "a.jpg" and pool[1]["path"] == "b.jpg"
+
+
 def test_find_uncertain_lists_uncertain_words(tmp_path):
     data = {"recipes": [{"sections": [{"heading": "Składniki", "lines": [
         {"words": [{"text": "mąki", "status": "certain"},

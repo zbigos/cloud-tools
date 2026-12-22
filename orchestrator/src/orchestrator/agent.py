@@ -127,8 +127,12 @@ _TOOL_DOCS: dict[str, str] = {
   is free, the image is placed in the free slot instead and the
   result says so ("relocated"). Only pooled images are visible, so keep
   related views together (a wide band and its zoom in neighbouring
-  slots). Read ONE image at a time, never several in a row. Reading
-  an 11th image fails -- evict first. Results report the pool.""",
+  slots). To view several related images at once use
+  {"paths": [{"path": ..., "slot": N, "comment": "..."}, ...]} -- each
+  entry is placed independently and the result reports every slot, so
+  batch the overview sweep or L/R halves of one band; read single
+  images when you need to react to one before choosing the next.
+  Reading an 11th image fails -- evict first. Results report the pool.""",
     "evict_image": """evict_image {"slots": [1, 4, 7]} or {"all": true} -- remove pooled
   images. Evict in ONE batch call, not one by one: each eviction
   changes the prompt prefix and costs a full re-evaluation of the
@@ -982,38 +986,42 @@ class AgentRuntime:
         return [{"slot": i + 1, "path": e["path"], "comment": e.get("comment") or ""}
                 for i, e in enumerate(pool) if isinstance(e, dict) and e]
 
-    def _tool_read_image(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
-        target = self._workspace_path(sandbox.workspace, args["path"])
+    def _place_image(self, job: Job, sandbox: Sandbox, pool: list,
+                     path: str, slot: Any, comment: str) -> tuple[dict, bool]:
+        """Place one image in ``pool`` (mutated in place).
+
+        Returns ``(result, placed)``; ``placed`` is True only when a new
+        pool entry was written (the caller then attaches the image as a
+        user message). An occupied named slot relocates to the first free
+        slot instead of failing; only a truly full pool errors.
+        """
+        target = self._workspace_path(sandbox.workspace, path)
+        rel = str(Path(path))
         media_type = self._IMAGE_MEDIA_TYPES.get(target.suffix.lower())
         if media_type is None:
-            return {"error": f"not a viewable image: {args['path']!r} "
-                             f"(supported: {', '.join(sorted(self._IMAGE_MEDIA_TYPES))})"}
+            return {"error": f"not a viewable image: {path!r} "
+                             f"(supported: {', '.join(sorted(self._IMAGE_MEDIA_TYPES))})",
+                    "path": rel}, False
         if not target.is_file():
-            return {"error": f"no such file: {args['path']}"}
+            return {"error": f"no such file: {path}", "path": rel}, False
         size = self._pool_size(job)
-        pool = self._pool(job)
-        rel = str(Path(args["path"]))
+        free = [i for i, e in enumerate(pool) if not (isinstance(e, dict) and e)]
         relocated_from: int | None = None
         relocated_over: str | None = None
-        slot = args.get("slot")
         if slot is not None:
             try:
                 slot = int(slot)
             except (TypeError, ValueError):
-                return {"error": f"slot must be an integer 1..{size}"}
+                return {"error": f"slot must be an integer 1..{size}",
+                        "path": rel}, False
             if not 1 <= slot <= size:
-                return {"error": f"slot must be 1..{size}, got {slot}"}
+                return {"error": f"slot must be 1..{size}, got {slot}",
+                        "path": rel}, False
             existing = pool[slot - 1]
             if isinstance(existing, dict) and existing and existing.get("path") == rel:
                 return {"ok": True, "path": rel, "slot": slot,
-                        "note": "already in the pool; no change",
-                        "pool": self._pool_summary(pool)}
+                        "note": "already in the pool; no change"}, False
             if isinstance(existing, dict) and existing:
-                # Occupied by a different image: relocate to the first
-                # free slot instead of failing -- the agent usually just
-                # misremembered which slot was free. Only fail when the
-                # pool really is full.
-                free = [i for i, e in enumerate(pool) if not (isinstance(e, dict) and e)]
                 if not free:
                     return {"error": f"slot {slot} already holds {existing['path']} "
                                      f"and the image pool is full ({size}/{size}) -- "
@@ -1021,11 +1029,11 @@ class AgentRuntime:
                                      "several at once, not one by one (each "
                                      "single eviction breaks the cached prompt "
                                      "prefix and costs a full re-evaluation). "
-                                     f"Current pool: {self._pool_summary(pool)}"}
+                                     f"Current pool: {self._pool_summary(pool)}",
+                            "path": rel}, False
                 relocated_from, relocated_over = slot, existing["path"]
                 slot = free[0] + 1
         else:
-            free = [i for i, e in enumerate(pool) if not (isinstance(e, dict) and e)]
             if not free:
                 return {"error": f"image pool is full ({size}/{size}) -- "
                                  f"trajectory attachment cap. Evict some slots "
@@ -1033,44 +1041,100 @@ class AgentRuntime:
                                  "once, not one by one (each single eviction "
                                  "breaks the cached prompt prefix and costs a "
                                  "full re-evaluation). "
-                                 f"Current pool: {self._pool_summary(pool)}"}
+                                 f"Current pool: {self._pool_summary(pool)}",
+                        "path": rel}, False
             slot = free[0] + 1
         pool[slot - 1] = {"path": rel, "media_type": media_type,
-                          "comment": str(args.get("comment") or "")}
-        self._save_pool(job.id, pool)
-        # Re-read warning: reading the same path again with no crop in
-        # between is a duplicate view (measured: same band twice, same
-        # 9-band batch twice). Crop work resets the counter.
-        ctx = self.store.get_ml_context(job.id)
-        reads = dict(ctx.state.get("image_reads", {}))
-        crop_count = int(ctx.state.get("crop_count", 0))
-        warning = None
-        if reads.get(rel) == crop_count:
-            warning = (f"re-reading {rel} with no crop in between -- this "
-                       "is a duplicate view. If you need it again, crop a "
-                       "different region or use make_view; do not re-read "
-                       "the same file to re-see the same pixels.")
-        reads[rel] = crop_count
-        ctx.state["image_reads"] = reads
-        self.store.set_ml_context(job.id, ctx)
-        # Attach the image as a user message so it lands in the next turn's
-        # context; the inline result only confirms the attachment.
-        self.store.append_message(job.id, ChatMessage(
-            "user", f"[image: {rel}] (pool slot {slot})",
-            images=({"path": rel, "media_type": media_type, "slot": slot},)))
+                          "comment": str(comment or "")}
         result: dict[str, Any] = {"ok": True, "path": rel, "slot": slot,
                 "bytes": target.stat().st_size, "media_type": media_type,
-                "note": f"image in pool slot {slot}; visible from your next turn",
-                "pool": self._pool_summary(pool)}
+                "note": f"image in pool slot {slot}; visible from your next turn"}
         if relocated_from is not None:
             result["relocated"] = {"requested_slot": relocated_from,
                                    "occupied_by": relocated_over}
             result["note"] = (f"requested slot {relocated_from} already held "
                               f"{relocated_over}, so this image went into free "
                               f"slot {slot} instead; visible from your next turn")
-        if warning:
-            result["warning"] = warning
-        return result
+        return result, True
+
+    def _tool_read_image(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
+        """Read one image, or a batch via ``paths``.
+
+        Batch entries are path strings or ``{"path", "slot", "comment"}``
+        dicts; each is placed independently (a missing file or full pool
+        fails only that entry), then every placed image is attached as
+        its own user message in order. The batch result reports each
+        placement so the agent can tell the images apart by slot.
+        """
+        if isinstance(args.get("paths"), list):
+            items: list[dict] = []
+            for entry in args["paths"]:
+                if isinstance(entry, str):
+                    items.append({"path": entry})
+                elif isinstance(entry, dict) and "path" in entry:
+                    items.append(entry)
+                else:
+                    items.append({"_invalid": entry})
+            batch = True
+        elif "path" in args:
+            items = [args]
+            batch = False
+        else:
+            return {"error": "read_image needs 'path' or a list of 'paths'"}
+
+        pool = self._pool(job)
+        results: list[dict] = []
+        placed: list[tuple[str, str, int]] = []  # (path, media_type, slot)
+        for item in items:
+            if "_invalid" in item:
+                results.append({"error": f"invalid read_image entry: {item['_invalid']!r} "
+                                         "(expected a path string or a dict with 'path')"})
+                continue
+            result, was_placed = self._place_image(
+                job, sandbox, pool, str(item["path"]),
+                item.get("slot"), str(item.get("comment") or ""))
+            results.append(result)
+            if was_placed:
+                placed.append((result["path"], result["media_type"], result["slot"]))
+        if placed:
+            self._save_pool(job.id, pool)
+            # Re-read warning: reading the same path again with no crop in
+            # between is a duplicate view (measured: same band twice, same
+            # 9-band batch twice). Crop work resets the counter.
+            ctx = self.store.get_ml_context(job.id)
+            reads = dict(ctx.state.get("image_reads", {}))
+            crop_count = int(ctx.state.get("crop_count", 0))
+            for rel, _media, _slot in placed:
+                if reads.get(rel) == crop_count:
+                    for result in results:
+                        if result.get("path") == rel and result.get("ok"):
+                            result["warning"] = (
+                                f"re-reading {rel} with no crop in between -- "
+                                "this is a duplicate view. If you need it "
+                                "again, crop a different region or use "
+                                "make_view; do not re-read the same file to "
+                                "re-see the same pixels.")
+                reads[rel] = crop_count
+            ctx.state["image_reads"] = reads
+            self.store.set_ml_context(job.id, ctx)
+            # Attach each image as its own user message so it lands in the
+            # next turn's context; the inline result only confirms them.
+            for rel, media_type, slot in placed:
+                self.store.append_message(job.id, ChatMessage(
+                    "user", f"[image: {rel}] (pool slot {slot})",
+                    images=({"path": rel, "media_type": media_type, "slot": slot},)))
+        if not batch:
+            result = results[0]
+            if "error" not in result:
+                result["pool"] = self._pool_summary(pool)
+            return result
+        return {"ok": all(r.get("ok") for r in results),
+                "images": results,
+                "placed": len(placed),
+                "note": (f"{len(placed)} of {len(results)} image(s) placed; "
+                         "visible from your next turn") if placed
+                        else "no images placed",
+                "pool": self._pool_summary(pool)}
 
     def _tool_evict_image(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
         """Evict pooled images. Batch evictions in ONE call.

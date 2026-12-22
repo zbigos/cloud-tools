@@ -861,6 +861,45 @@ def test_runtime_fails_after_repeated_loops(tmp_path):
     assert "looping replies" in (done.error or "")
 
 
+def test_detect_fuzzy_loop_flags_numbered_enumeration_spiral():
+    from orchestrator.agent import _detect_fuzzy_loop
+    spiral = "\n".join(
+        f'{n}. Line {n}: "1 łyżeczka mąki wrocławskej" — s21: '
+        f'"1 łyżeczka mąki wrocławskej" — yes.' for n in range(167, 173))
+    loop = _detect_fuzzy_loop(spiral)
+    assert loop and loop["fuzzy"] is True and loop["count"] == 6
+    # Three near-duplicates are below threshold.
+    assert _detect_fuzzy_loop("\n".join(spiral.splitlines()[:3])) is None
+    # A genuine numbered list differs in content, not just counters.
+    assert _detect_fuzzy_loop(
+        "1. mąki\n2. cukru\n3. jajka\n4. mleka") is None
+    # Single-line prose is the verbatim detector's job, not fuzzy's.
+    assert _detect_fuzzy_loop("one long line with no breaks") is None
+    # Case / quote differences alone still normalize away.
+    assert _detect_fuzzy_loop(
+        '1. "MĄKI" wrocławska\n2. mąki wrocławska\n3. Mąki wrocławska\n'
+        '4. mąki wrocławska') is not None
+
+
+def test_runtime_intervenes_on_fuzzy_enumeration_loop(tmp_path):
+    spiral = "\n".join(
+        f'{n}. Line {n}: "1 łyżeczka mąki wrocławskej" — s21: '
+        f'"1 łyżeczka mąki wrocławskej" — yes.' for n in range(160, 168))
+    replies = [
+        spiral,
+        json.dumps({"tool": "report_status", "args": {"message": "recovered"}}),
+        json.dumps({"final": "done"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    done = runtime.run(_ml_job(store).id)
+    assert done.status is JobStatus.SUCCEEDED
+    ctx = store.get_ml_context(done.id)
+    assert any("near-duplicate lines" in m.content for m in ctx.messages)
+    assert any(m.name == "loop" for m in ctx.messages)
+    # The spiralling reply is in the trace only, never executed.
+    assert "160. Line 160" in ctx.state["trace"][0]["reply"]
+
+
 def test_runtime_refuses_identical_call_streak(tmp_path):
     call = json.dumps({"tool": "report_status",
                        "args": {"message": "same", "progress_pct": 10}})

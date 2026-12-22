@@ -459,6 +459,49 @@ def _detect_loop(text: str) -> dict[str, Any] | None:
     return None
 
 
+def _normalize_fuzzy_line(line: str) -> str:
+    """Normalize a line for near-duplicate comparison.
+
+    Counters, digits, case, and leading enumeration markers carry no
+    content, so a spiral that only increments a line number
+    (``167. Line 167: "…"``, ``168. Line 168: "…"``) normalizes to the
+    same string every time.
+    """
+    normalized = re.sub(r"\d+", "", line.lower())
+    normalized = re.sub(r"^\s*[-*•·.)\]]+\s*", "", normalized)
+    normalized = normalized.replace('"', "").replace("'", "")
+    return " ".join(normalized.split())
+
+
+def _detect_fuzzy_loop(text: str) -> dict[str, Any] | None:
+    """Detect near-duplicate lines in a raw reply (enumeration spirals).
+
+    ``_detect_loop`` only sees verbatim n-gram repeats; a model can
+    spiral by re-emitting the same line with an incremented counter
+    (measured: 172 numbered "checks" of one ingredient). This flags
+    runs of >=4 consecutive lines that are identical after
+    ``_normalize_fuzzy_line``. Returns the same shape as
+    ``_detect_loop`` plus ``"fuzzy": True``.
+    """
+    pairs = [(raw, _normalize_fuzzy_line(raw)) for raw in text.splitlines()
+             if raw.strip()]
+    i = 0
+    while i < len(pairs):
+        if len(pairs[i][1].split()) < 2:
+            i += 1
+            continue
+        count = 1
+        j = i + 1
+        while j < len(pairs) and pairs[j][1] == pairs[i][1]:
+            count += 1
+            j += 1
+        if count >= 4:
+            return {"unit": pairs[i][0].strip()[:120], "count": count,
+                    "unit_words": len(pairs[i][1].split()), "fuzzy": True}
+        i = j
+    return None
+
+
 _TEMPLATE_TOOL_RE = re.compile(
     r"assistant to=([A-Za-z_][\w]*)<\s*\|message\|>\s*(\{)", re.DOTALL)
 _TEMPLATE_NON_TOOLS = {"self", "commentary", "user", "system"}
@@ -622,7 +665,7 @@ class AgentRuntime:
                 return self._fail(job, f"chat backend error: {e}")
             turn += 1
             reply = reply_obj.content
-            loop = _detect_loop(reply)
+            loop = _detect_loop(reply) or _detect_fuzzy_loop(reply)
             if loop is not None:
                 # Discard before parsing: a looping reply is a symptom,
                 # not an action. The raw reply stays in the trace only.
@@ -633,20 +676,34 @@ class AgentRuntime:
                         job, f"{loop_failures} consecutive looping replies "
                              f"(last: {loop['unit']!r} x{loop['count']}); "
                              "see ctx.state['trace'] for the raw replies")
+                if loop.get("fuzzy"):
+                    marker = (f"[reply discarded: near-duplicate lines -- "
+                              f"the same line repeated {loop['count']} times "
+                              f"(counters aside)]")
+                    nudge = (f"loop: your last reply repeated the same line "
+                             f"{loop['count']} times in a row (only the "
+                             f"counter changed). Stop enumerating and take a "
+                             "different action now: change the tool, the "
+                             "arguments, or the approach -- or, if the work "
+                             "is genuinely stuck, use gave_up / a final "
+                             "summary instead of spinning. Do not re-send a "
+                             "reply that re-lists the same line.")
+                else:
+                    marker = (f"[reply discarded: loop detected -- "
+                              f"{loop['unit']!r} repeated "
+                              f"{loop['count']} times]")
+                    nudge = (f"loop: your last reply repeated {loop['unit']!r} "
+                             f"{loop['count']} times in a row. Stop repeating "
+                             "and take a different action now: change the "
+                             "tool, the arguments, or the approach -- or, if "
+                             "the work is genuinely stuck, use gave_up / a "
+                             "final summary instead of spinning. Do not "
+                             "re-send a reply that contains the repeated "
+                             "phrase.")
                 self.store.append_message(job_id, ChatMessage(
-                    "assistant",
-                    f"[reply discarded: loop detected -- {loop['unit']!r} "
-                    f"repeated {loop['count']} times]"))
+                    "assistant", marker))
                 self.store.append_message(job_id, ChatMessage(
-                    "tool",
-                    f"loop: your last reply repeated {loop['unit']!r} "
-                    f"{loop['count']} times in a row. Stop repeating and "
-                    "take a different action now: change the tool, the "
-                    "arguments, or the approach -- or, if the work is "
-                    "genuinely stuck, use gave_up / a final summary "
-                    "instead of spinning. Do not re-send a reply that "
-                    "contains the repeated phrase.",
-                    name="loop"))
+                    "tool", nudge, name="loop"))
                 ctx = self.store.get_ml_context(job_id)
                 continue
             try:

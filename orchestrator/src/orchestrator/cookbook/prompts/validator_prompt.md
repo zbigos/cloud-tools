@@ -45,9 +45,10 @@ Use the `crop` tool for 1:1 crops. Whole-line crops are mandatory
 before you accept any promotion.
 
 ## Working rules
-- Read images ONE AT A TIME via `read_image`, never in parallel —
-  parallel image results return out of order and crops get
-  mis-attributed.
+- Batch related views via `read_image` `{"paths": [...]}` — results
+  come back in the order requested, each labelled by path and pool
+  slot, so crops cannot be mis-attributed. Read a single image when
+  you need to react to one before choosing the next.
 - Crop coordinates come ONLY from `meta.json` band geometry. Prefer
   the `crop` tool's `{"band": N}` form for whole-band crops; for
   zooms use generous margins (`"pad": 200`) — display-pixel estimates

@@ -43,12 +43,16 @@ previous attempt at this page.
 
 ## Viewing images
 Use the `read_image` tool for every image (`page.jpg`, bands, crops).
-Read images **ONE AT A TIME, never in parallel** — parallel image
-results can return out of order and bands get mis-assigned. Images
-live in a 10-slot pool you manage: give each `read_image` a `slot`
-(1-10) and a short `comment` (e.g. `"band 3, lines 5-6"`), and keep
-related views together — a wide band and its 1:1 zoom in neighbouring
-slots. When the pool is full, evict old images with `evict_image` in
+Batch related views in one call — `{"paths": [...]}` loads several
+images at once, in the order requested, each labelled by path and
+pool slot, so bands cannot be mis-assigned. Batch the overview sweep
+(all bands) or the L/R halves of one band; read a single image when
+you need to react to one before choosing the next. Images live in a
+10-slot pool you manage: give each `read_image` a `slot` (1-10) and a
+short `comment` (e.g. `"band 3, lines 5-6"`), and keep related views
+together — a wide band and its 1:1 zoom in neighbouring slots. If a
+named slot is occupied and another is free, the image is placed in
+the free slot instead and the result says so ("relocated"). When the pool is full, evict old images with `evict_image` in
 **one batch call** (evicting one by one breaks the cached prompt
 prefix each turn and costs a full re-evaluation). Each image carries
 a narrow grayscale strip on its left edge: black at the page top,
@@ -96,7 +100,8 @@ harvested into the shared tooling.
 1. `page.jpg` once, to see the layout (title, sections, margins).
 2. `bands_view/` in order, transcribing line by line. Use the overlap
    between adjacent bands to disambiguate a line cut at a boundary.
-   Each `read_image` call shows you exactly one band.
+   A batch `read_image` shows several bands at once, in the order
+   requested — transcribe them in that order.
 3. For any line containing a word you cannot settle from the band view,
    re-crop the **whole line** at 1:1 and re-read it before marking any
    word uncertain — single-word crops lose the context that settles most

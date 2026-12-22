@@ -24,6 +24,7 @@ import os
 import shutil
 import signal
 import subprocess
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -57,23 +58,33 @@ def sandbox_available() -> bool:
 
 
 class BwrapSandbox:
-    """Bubblewrap jail: workspace read-write, system read-only, no network."""
+    """Bubblewrap jail: workspace read-write, system read-only, no network.
 
-    def __init__(self, workspace: Path | str) -> None:
+    ``ro_binds`` adds read-only mounts of host paths at fixed guest paths
+    (e.g. a scan the agent's tools read on its behalf, never directly).
+    """
+
+    def __init__(self, workspace: Path | str,
+                 ro_binds: Iterable[tuple[Path | str, str]] = ()) -> None:
         if shutil.which("bwrap") is None:
             raise RuntimeError(
                 "bwrap not found on PATH; install bubblewrap to run agent sandboxes")
         self.workspace = Path(workspace)
         self.workspace.mkdir(parents=True, exist_ok=True)
+        self.ro_binds = [(str(host), guest) for host, guest in ro_binds]
 
     def _argv(self, command: str) -> list[str]:
         ws = str(self.workspace)
-        return [
+        argv = [
             "bwrap",
             "--unshare-all",          # user, mount, pid, ipc, uts, net
             "--die-with-parent", "--new-session",
             "--clearenv", "--setenv", "PATH", "/usr/bin:/bin",
             "--bind", ws, "/workspace",
+        ]
+        for host, guest in self.ro_binds:
+            argv += ["--ro-bind", host, guest]
+        argv += [
             "--ro-bind", "/usr", "/usr",
             "--symlink", "usr/bin", "/bin",
             "--symlink", "usr/lib", "/lib",
@@ -84,6 +95,7 @@ class BwrapSandbox:
             "--chdir", "/workspace",
             "sh", "-c", command,
         ]
+        return argv
 
     def exec(self, command: str, *, timeout_s: float = 60.0) -> ExecResult:
         proc = subprocess.Popen(

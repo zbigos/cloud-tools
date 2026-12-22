@@ -9,12 +9,19 @@ description = "Job schema and SQLite-backed state store for CPU and ML-agent job
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []  # stdlib only (sqlite3, dataclasses, json)
+# The structured toolkit tools (crop/make_view) subprocess the daemon's
+# Python running prep/crop/make_view scripts, which need PIL + numpy.
+# make_views.py additionally needs opencv/scipy (run by the driver with
+# --venv-python, not the daemon).
+[project.optional-dependencies]
+tools = ["pillow", "numpy"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/orchestrator"]  # includes templates/*.html (package data)
 
 [project.scripts]
 orchestrator = "orchestrator.cli:main"
+cloudctl = "orchestrator.cloudctl:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

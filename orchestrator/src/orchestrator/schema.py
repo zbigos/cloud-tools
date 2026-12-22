@@ -215,6 +215,7 @@ class Job:
     exit_code: int | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    archived: bool = False  # manually archived via cloudctl; hidden from dashboard sections
 
     def __post_init__(self) -> None:
         _require_nonempty(self.id, "id")

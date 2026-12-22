@@ -52,10 +52,11 @@ def main(argv: list[str] | None = None) -> int:
                           cpu_executor=executor)
     if args.agent_http:
         from .agent import AgentRuntime, HttpChatBackend
+        from .cookbook import prepare_hook
         app.agent_runtime = AgentRuntime(
             store, app.router, backend=HttpChatBackend(args.agent_http),
             transition=app._transition, notify_progress=app.notify_progress,
-            agents_root=args.agents_dir)
+            agents_root=args.agents_dir, prepare=prepare_hook)
         print(f"agent runtime: HTTP chat backend at {args.agent_http}", flush=True)
     server = make_server(app, args.host, args.port)
     print(f"orchestrator on http://{args.host}:{server.server_address[1]} "

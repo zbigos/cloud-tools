@@ -1,0 +1,188 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/cookbook-transcription.schema.json",
+  "title": "Cookbook transcription page",
+  "description": "Structured transcription of one scanned handwritten Polish recipe page. Rendered to HTML by tools/make_page.py. Every word carries a confidence status: certain (90% target), uncertain (top-3 candidates), or gave_up (unreadable).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["recipes"],
+  "properties": {
+    "title": {
+      "type": "string",
+      "description": "Header <h1> and the start of the <title>. If omitted, derived by joining the words of the first section headed 'Tytuł'."
+    },
+    "subtitle": {
+      "type": "string",
+      "description": "Muted line under the header, e.g. 'książka 1, strona 1 · przepis ręcznie pisany, ok. lat 50.'"
+    },
+    "page_label": {
+      "type": "string",
+      "default": "strona 1",
+      "description": "Suffix of the <title> ('{title} — {page_label}')."
+    },
+    "page_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "description": "localStorage key prefix ('{page_id}-state'). Defaults to a slug of page_label. Keep unique per generated page."
+    },
+    "scan": {
+      "type": ["object", "null"],
+      "description": "Scan panel (left column). Omit or null to render the transcription full-width.",
+      "additionalProperties": false,
+      "properties": {
+        "src": { "type": "string", "description": "Default image shown (the plain scan)." },
+        "alt": { "type": "string", "default": "Handwritten recipe page" },
+        "views": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Buttons under the image; clicking swaps the image. If omitted, derived from src as Strona / Ramki (stem_boxes.ext) / Pewność (stem_certainty.ext). Exactly one view should have active=true (defaults to the first).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["label", "src"],
+            "properties": {
+              "label": { "type": "string" },
+              "src": { "type": "string" },
+              "active": { "type": "boolean", "default": false }
+            }
+          }
+        },
+        "checks": {
+          "type": "array",
+          "description": "Checkboxes overlaid on the scan. Defaults to sprawdzone / ugotowane with ids check-sprawdzone / check-ugotowane (the ids the script persists).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$" },
+              "label": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "recipes": {
+      "type": "array",
+      "minItems": 1,
+      "description": "One entry per recipe on the scan. With more than one, each recipe's title is rendered as a heading before its sections.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sections"],
+        "properties": {
+          "title": { "type": "string", "description": "Recipe title; rendered as a heading only when the page has multiple recipes." },
+          "sections": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["heading", "lines"],
+              "properties": {
+                "heading": { "type": "string", "description": "Section heading, e.g. 'Tytuł', 'Składniki', 'Przygotowanie'." },
+                "lines": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["words"],
+                    "properties": {
+                      "words": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": { "$ref": "#/$defs/word" }
+                      },
+                      "en": { "type": "string", "description": "Optional English translation of the line, rendered muted under the Polish." },
+                      "note": { "type": "string", "description": "Optional red editorial note under the line." }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Plain-text bullet notes (language notes, abbreviations) rendered in the notes section."
+    },
+    "notes_title": {
+      "type": "string",
+      "default": "Uwagi językowe · polszczyzna ok. lat 50.",
+      "description": "Heading of the notes section; only used when notes is non-empty."
+    },
+    "annotations": {
+      "type": "array",
+      "description": "Marginalia and glyphs found on the scan, rendered in their own section. Distinct from 'notes' (general language notes).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["marginalia", "glyph", "crossed_out", "other"],
+            "default": "other",
+            "description": "marginalia = handwritten note in the margin; glyph = a symbol/mark whose meaning is unclear; crossed_out = struck-through text; other = anything else."
+          },
+          "text": { "type": "string", "description": "Transcription of the marginal text or the glyph itself (e.g. '✓', '→')." },
+          "description": { "type": "string", "description": "Optional guess/explanation, rendered after an em dash." }
+        }
+      }
+    },
+    "annotations_title": {
+      "type": "string",
+      "default": "Uwagi i glify na marginesie",
+      "description": "Heading of the annotations section; only used when annotations is non-empty."
+    },
+    "footer": {
+      "type": ["object", "string", "null"],
+      "description": "Footer. As an object: 'source' is wrapped in <code> after 'Źródło:' and 'text' follows it. As a plain string it is rendered verbatim (escaped). Omit for no footer.",
+      "anyOf": [
+        { "type": "string" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "source": { "type": "string", "description": "e.g. 'data/book1/pages/page1.png (10200×14031 px).'" },
+            "text": { "type": "string" }
+          }
+        },
+        { "type": "null" }
+      ]
+    }
+  },
+  "$defs": {
+    "word": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "status"],
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "The word as read, including attached punctuation. For 'gave_up' it is ignored and '?' is rendered. For 'uncertain', should normally equal candidates[0]."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["certain", "uncertain", "gave_up"],
+          "description": "certain = confident reading (green underline, title 'pewne'). uncertain = plausible but not sure (yellow underline, top-3 candidates in the title). gave_up = unreadable (red underline, rendered as '?')."
+        },
+        "candidates": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1,
+          "maxItems": 3,
+          "description": "Top-3 candidate readings, best first. Required (in practice) for status 'uncertain'; ignored otherwise. Rendered as 'prawdopodobne: a / b / c' in the word's title tooltip."
+        },
+        "underlined": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when grandma underlined this word in the original handwriting. Renders as a text underline in addition to the confidence border."
+        }
+      }
+    }
+  }
+}

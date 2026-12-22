@@ -57,6 +57,17 @@ def test_usage_from_event_merges_anthropic_split_events():
     assert tunnel.usage_from_event({"type": "content_block_delta"}) is None
 
 
+def test_log_lines_include_job_id_when_present():
+    req = tunnel.format_request_log("POST", "/v1/chat/completions", {"messages": []},
+                                    job_id="abc123")
+    assert "job=abc123" in req
+    done = tunnel.format_completion_log(
+        "POST", "/v1/chat/completions",
+        tunnel.TokenUsage(prompt_tokens=98765, completion_tokens=42,
+                          total_tokens=98807), 1.5, job_id="abc123")
+    assert "job=abc123" in done and "prompt=98765" in done
+
+
 def test_log_lines():
     body = {"messages": [{"role": "user", "content": "hi\nthere"}]}
     assert "latest message: 'hi there'" in tunnel.format_request_log("POST", "/v1/chat/completions", body)

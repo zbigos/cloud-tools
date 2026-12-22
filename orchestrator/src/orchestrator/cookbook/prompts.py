@@ -34,7 +34,7 @@ TOOL_DOCS: dict[str, str] = {
     "read_image": "view an image in the 10-slot pool (slot + comment)",
     "evict_image": "evict pooled images, in one batch call",
     "read_file": "read a text file (start_line/max_lines paging)",
-    "write_file": "write a file (append in < 4000-char chunks)",
+    "write_file": "write a file (overwrite, or append to extend)",
     "crop": "1:1 deskewed crop: {\"band\": N}, {\"line\": K}, coords, or batched specs",
     "validate": "structural check of a transcription JSON (read the file back first)",
     "find_uncertain": "list uncertain words in a transcription JSON with indices",

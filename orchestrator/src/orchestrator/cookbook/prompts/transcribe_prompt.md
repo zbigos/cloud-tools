@@ -133,8 +133,9 @@ harvested into the shared tooling.
    Crops land in `{work_dir}/crops/` (tracked in a manifest). Then zoom
    further on the word only if the whole-line crop still does not
    settle it.
-4. Assemble the JSON with `write_file` (build large files in several
-   `append` calls, one section at a time). **1:1-per-line rule:** before
+4. Assemble the JSON with `write_file` (one-shot or `append` calls —
+   they cost the same history; append only if a write is likely to
+   truncate). **1:1-per-line rule:** before
    any word in a line is marked `certain`, you must have viewed *that
    line* at 1:1 in this run and re-derived its reading from the crop —
    do not carry the band draft over. A whole-band crop confirms only

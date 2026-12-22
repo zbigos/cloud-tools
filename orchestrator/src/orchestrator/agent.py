@@ -113,7 +113,8 @@ Finish only with {"final": ...} once the work is verified, not merely attempted.
 _TOOL_DOCS: dict[str, str] = {
     "write_file": """write_file {"path": ..., "content": ..., "append": false} -- writes a
   file under /workspace (overwrites by default; pass "append": true to
-  add to an existing file). Build large files in several append calls.""",
+  add to an existing file). One-shot or appends cost the same history;
+  a truncated write keeps a valid prefix you can read back and extend.""",
     "read_file": """read_file {"path": ..., "start_line": N, "max_lines": M} -- read a text
   file. Long files are truncated at 8000 chars; when the result has
   "truncated": true, call again with "start_line": <next_start_line>
@@ -302,9 +303,15 @@ class HttpChatBackend:
 
     base_url: str            # e.g. http://127.0.0.1:8088 (podctl model tunnel)
     api_key: str | None = None
-    timeout_s: float = 300.0
+    # Generous on purpose: with reasoning_format="none" the reasoning
+    # lives inside the reply, so max_tokens must cover pondering *and*
+    # the action (a band read + a write chunk). Chunked vs one-shot
+    # writes cost the same history bytes, so the ceiling is not a
+    # chunking discipline. timeout_s must cover a full max_tokens
+    # generation, or a long-but-good reply becomes a timeout retry.
+    timeout_s: float = 900.0
     temperature: float = 0.2
-    max_tokens: int = 8192
+    max_tokens: int = 32768
     # llama-server's native reasoning parser (the default) 500s with
     # "does not match the expected peg-native format" when a reasoning
     # model's generation doesn't follow its chat-template channel
@@ -887,12 +894,12 @@ class AgentRuntime:
         result: dict[str, Any] = {"ok": True, "path": args["path"],
                                   "bytes": len(content.encode()),
                                   "append": bool(args.get("append"))}
-        if len(content) > 4000:
+        if len(content) > 12000:
             result["size_hint"] = (
-                f"large write ({len(content)} chars): generation truncates "
-                "at max_tokens, so build large files in smaller append "
-                "calls (< 4000 chars each) -- a truncated write leaves "
-                "the file half-written")
+                f"large write ({len(content)} chars): a single generation "
+                "this long risks truncation mid-write. The file keeps a "
+                "valid prefix -- read it back and append the remainder "
+                "if needed, or split the next write.")
         return result
 
     def _tool_read_file(self, job: Job, sandbox: Sandbox, args: dict) -> dict:

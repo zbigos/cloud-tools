@@ -26,7 +26,7 @@ import json
 import threading
 import time
 from typing import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Protocol
 from urllib.parse import parse_qs, urlparse
@@ -45,6 +45,8 @@ from .store import JobError, JobStore
 
 SCHEDULER_KEY = "scheduler_running"
 AUTO_POD_KEY = "auto_pod_creation"
+ARCHIVE_THRESHOLD_KEY = "archive_threshold_h"
+DEFAULT_ARCHIVE_THRESHOLD_H = 24.0
 ACTIVE_STATUSES = (JobStatus.ALLOCATING, JobStatus.PROVISIONING, JobStatus.SETUP,
                    JobStatus.RUNNING, JobStatus.COLLECTING, JobStatus.DESTROYING)
 
@@ -106,6 +108,18 @@ class OrchestratorApp:
 
     def set_auto_pod_creation(self, enabled: bool) -> None:
         self.store.set_setting(AUTO_POD_KEY, "1" if enabled else "0")
+
+    def archive_threshold_h(self) -> float:
+        """Terminal jobs older than this many hours move to the Archive tab."""
+        try:
+            return float(self.store.get_setting(ARCHIVE_THRESHOLD_KEY, DEFAULT_ARCHIVE_THRESHOLD_H))
+        except (TypeError, ValueError):
+            return DEFAULT_ARCHIVE_THRESHOLD_H
+
+    def set_archive_threshold_h(self, hours: float) -> None:
+        if not (0 < hours <= 24 * 365):
+            raise ValueError(f"archive threshold must be 0 < h <= {24 * 365}, got {hours}")
+        self.store.set_setting(ARCHIVE_THRESHOLD_KEY, str(hours))
 
     # -- notifications -----------------------------------------------------------
     def _transition(self, job_id: str, status: JobStatus, **kw: Any) -> Job:
@@ -449,11 +463,35 @@ class OrchestratorApp:
                 continue
             ctx = self.store.get_ml_context(j["id"])
             reports = ctx.state.get("status_reports") or []
+            # Real prompt size from the server's usage block when the
+            # runtime recorded one; estimate only for jobs without one
+            # (scripted backends, pre-usage runs).
             agents.append({**j, "turns": len(ctx.messages),
+                           "context_tokens": ctx.state.get("context_tokens")
+                           or _estimate_context_tokens(ctx),
+                           "context_estimated": "context_tokens" not in ctx.state,
                            "last_report": reports[-1]["message"] if reports else "—"})
+        # Archive split: manually archived jobs (cloudctl archive), and
+        # terminal jobs finished longer than the threshold ago, leave the
+        # dashboard's Agents / Recently finished tables and live on the
+        # /archive page instead. Non-terminal jobs never archive by age.
+        cutoff = now - timedelta(hours=self.archive_threshold_h())
+
+        def _archived(j: dict) -> bool:
+            if j.get("archived"):
+                return True
+            if j["status"] not in {"succeeded", "failed", "cancelled"}:
+                return False
+            try:
+                return datetime.fromisoformat(j["updated_at"]) < cutoff
+            except (KeyError, TypeError, ValueError):
+                return False
+
+        finished = [j for j in jobs if j["status"] in {"succeeded", "failed", "cancelled"}]
         return {
             "scheduler_running": self.scheduler_running(),
             "auto_pod_creation": self.auto_pod_creation(),
+            "archive_threshold_h": self.archive_threshold_h(),
             "dry_run": isinstance(self.backend, DryRunBackend),
             "pods": pods,
             # Orchestrator-managed pods also appear in podctl's list once
@@ -464,10 +502,14 @@ class OrchestratorApp:
             "external_pods": [p.to_dict() for p in externals
                               if p.instance_id not in {q["instance_id"] for q in pods if q.get("instance_id")}
                               and p.instance_id not in {j.get("instance_id") for j in jobs if j.get("instance_id")}],
-            "pending": [j for j in jobs if j["status"] == JobStatus.QUEUED.value],
-            "active": [j for j in jobs if j["status"] in {s.value for s in ACTIVE_STATUSES}],
-            "finished": [j for j in jobs if j["status"] in {"succeeded", "failed", "cancelled"}][-20:],
-            "agents": agents[-20:],
+            "pending": [j for j in jobs if j["status"] == JobStatus.QUEUED.value
+                        and not _archived(j)],
+            "active": [j for j in jobs if j["status"] in {s.value for s in ACTIVE_STATUSES}
+                       and not _archived(j)],
+            "finished": [j for j in finished if not _archived(j)][-20:],
+            "archived": [j for j in finished if _archived(j)][-100:],
+            "agents": [j for j in agents if not _archived(j)][-20:],
+            "archived_agents": [j for j in agents if _archived(j)][-100:],
             "burn_per_hr": sum(p["rate_per_hr"] or 0 for p in pods
                                if p["status"] in ("provisioning", "running")),
             "notifications": [n.to_dict() for n in self.store.list_notifications(limit=15)],
@@ -511,8 +553,65 @@ def _bar(pct: Any) -> str:
     return "[" + "█" * filled + "░" * (10 - filled) + "]"
 
 
+def _pretty(content: str) -> str:
+    """Pretty-print JSON-looking content, decoding \\uXXXX and \\n escapes.
+
+    Stored canonical actions / tool results are JSON strings; rendering
+    them raw shows escape sequences instead of the Polish text and
+    real newlines. Non-JSON content passes through verbatim.
+    """
+    try:
+        parsed = json.loads(content)
+    except (ValueError, TypeError):
+        return content
+    if isinstance(parsed, (dict, list)):
+        return json.dumps(parsed, ensure_ascii=False, indent=2)
+    return content
+
+
+# Fallback estimate only, for jobs whose backend reported no usage:
+# vision token allowance per attached image (bands/crops are 3500px
+# wide) plus the standard chars/4 text heuristic.
+_IMAGE_TOKENS_EST = 1500
+
+
+def _estimate_context_tokens(ctx: Any) -> int:
+    chars = sum(len(m.content) for m in ctx.messages)
+    images = sum(len(m.images) for m in ctx.messages)
+    return -(-chars // 4) + _IMAGE_TOKENS_EST * images  # ceil(chars / 4)
+
+
+def _fmt_context(tokens: int, *, estimated: bool = False) -> str:
+    mark = "~" if estimated else ""
+    if tokens >= 1000:
+        return f"{mark}{tokens / 1000:g}k tok"
+    return f"{mark}{tokens} tok"
+
+
 def _fmt_dt(dt: Any) -> str:
     return _esc(dt) if dt else "—"
+
+
+def _elapsed(dt: Any, since: Any) -> str:
+    """Time from ``since`` to ``dt`` (ISO strings or datetimes), e.g. '12m 03s'."""
+    def _parse(value: Any):
+        if isinstance(value, datetime):
+            return value
+        if isinstance(value, str):
+            try:
+                return datetime.fromisoformat(value)
+            except ValueError:
+                return None
+        return None
+    start, end = _parse(since), _parse(dt)
+    if start is None or end is None:
+        return "—"
+    seconds = max(0.0, (end - start).total_seconds())
+    if seconds < 60:
+        return f"{int(seconds)}s"
+    if seconds < 3600:
+        return f"{int(seconds // 60)}m {int(seconds % 60):02d}s"
+    return f"{int(seconds // 3600)}h {int((seconds % 3600) // 60):02d}m"
 
 
 def _age(dt: Any) -> str:
@@ -589,9 +688,11 @@ def render_dashboard(app: OrchestratorApp) -> str:
         "name_link": f'<a href="/job/{_esc(j["id"])}">{_esc(j.get("name"))}</a>',
         "model": _esc(j.get("spec", {}).get("model") or "—"),
         "status": _esc(j["status"]), "turns": _esc(j.get("turns", 0)),
+        "context": _esc(_fmt_context(j.get("context_tokens", 0),
+                                     estimated=j.get("context_estimated", False))),
         "last_report": _esc(j.get("last_report") or "—"),
         "updated_at": _age(j.get("updated_at")),
-    }) for j in state["agents"]) or _empty(6, "No ML jobs.")
+    }) for j in state["agents"]) or _empty(7, "No ML jobs.")
     finished = "".join(render("finished_row.html", {
         "name": _esc(j.get("name")), "kind": _esc(j["kind"]), "status": _esc(j["status"]),
         "finished_at": _fmt_dt(j.get("finished_at")), "error": _esc(j.get("error") or ""),
@@ -605,6 +706,7 @@ def render_dashboard(app: OrchestratorApp) -> str:
     shape_opts = "".join(render("option.html", {"value": _esc(s), "label": _esc(s)}) for s in seen_shapes)
     sched, auto = state["scheduler_running"], state["auto_pod_creation"]
     return render("dashboard.html", {
+        "archive_threshold_h": f"{state['archive_threshold_h']:g}",
         "scheduler_state": "RUNNING" if sched else "STOPPED",
         "auto_state": "ALLOWED" if auto else "DISALLOWED",
         "burn": f"{state['burn_per_hr']:g}",
@@ -622,6 +724,28 @@ def render_dashboard(app: OrchestratorApp) -> str:
     })
 
 
+def render_archive(app: OrchestratorApp) -> str:
+    """Terminal jobs older than the archive threshold (default 24 h)."""
+    state = app.state()
+    agent_rows = "".join(render("agent_row.html", {
+        "name_link": f'<a href="/job/{_esc(j["id"])}">{_esc(j.get("name"))}</a>',
+        "model": _esc(j.get("spec", {}).get("model") or "—"),
+        "status": _esc(j["status"]), "turns": _esc(j.get("turns", 0)),
+        "context": _esc(_fmt_context(j.get("context_tokens", 0),
+                                     estimated=j.get("context_estimated", False))),
+        "last_report": _esc(j.get("last_report") or "—"),
+        "updated_at": _age(j.get("updated_at")),
+    }) for j in state["archived_agents"]) or _empty(7, "No archived agents.")
+    finished = "".join(render("finished_row.html", {
+        "name": _esc(j.get("name")), "kind": _esc(j["kind"]), "status": _esc(j["status"]),
+        "finished_at": _fmt_dt(j.get("finished_at")), "error": _esc(j.get("error") or ""),
+    }) for j in state["archived"]) or _empty(5, "Nothing archived yet.")
+    return render("archive.html", {
+        "threshold_h": _esc(f"{state['archive_threshold_h']:g}"),
+        "agent_rows": agent_rows, "finished_rows": finished,
+    })
+
+
 def render_ml_job(app: OrchestratorApp, job_id: str) -> str:
     """One ML job, inspected: input, trajectory, output.
 
@@ -636,12 +760,20 @@ def render_ml_job(app: OrchestratorApp, job_id: str) -> str:
     message_rows = "".join(render("message_row.html", {
         "index": i + 1, "role": _esc(m.role),
         "tool_name": f" ({_esc(m.name)})" if m.name else "",
-        "content": _esc(m.content),
-    }) for i, m in enumerate(ctx.messages)) or _empty(3, "No messages yet.")
+        "elapsed": _elapsed(m.created_at, job.created_at),
+        "content": _esc(_pretty(m.content)),
+    }) for i, m in enumerate(ctx.messages)) or _empty(4, "No messages yet.")
     report_rows = "".join(render("report_row.html", {
         "at": _age(r.get("at")), "progress_pct": _esc(r.get("progress_pct") or "—"),
         "message": _esc(r.get("message", "")),
     }) for r in ctx.state.get("status_reports", [])) or _empty(3, "No status reports yet.")
+    trace_rows = "".join(render("trace_row.html", {
+        "turn": _esc(e.get("turn")),
+        "action": _esc(json.dumps(e.get("action"), ensure_ascii=False)
+                       if e.get("action") is not None else "— (discarded)"),
+        "reasoning": _esc(e.get("reasoning") or "—"),
+        "reply": _esc(_pretty(e.get("reply") or "")),
+    }) for e in ctx.state.get("trace", [])) or _empty(4, "No trace recorded yet.")
     children = [j for j in app.store.list_jobs() if j.parent_job_id == job_id]
     child_rows = "".join(render("child_row.html", {
         "name": _esc(j.name), "kind": _esc(j.kind.value), "status": _esc(j.status.value),
@@ -663,7 +795,8 @@ def render_ml_job(app: OrchestratorApp, job_id: str) -> str:
         "inputs": _esc(", ".join(spec.inputs) or "—"), "output_dir": _esc(spec.output_dir or "—"),
         "workspace": _esc(workspace),
         "turn_count": len(ctx.messages), "version": ctx.version,
-        "message_rows": message_rows,
+        "message_rows": message_rows, "trace_rows": trace_rows,
+        "trace_count": len(ctx.state.get("trace", [])),
         "summary": _esc(ctx.summary or "—"),
         "report_rows": report_rows, "child_rows": child_rows,
     })
@@ -747,6 +880,8 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
                            "application/json")
             elif urlparse(self.path).path == "/notifications":
                 self._send(render_notifications(app).encode(), "text/html; charset=utf-8")
+            elif urlparse(self.path).path == "/archive":
+                self._send(render_archive(app).encode(), "text/html; charset=utf-8")
             elif urlparse(self.path).path.startswith("/job/"):
                 try:
                     body = render_ml_job(app, urlparse(self.path).path.removeprefix("/job/"))
@@ -790,6 +925,8 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
                       multi: dict[str, list[str]]) -> None:
             if action == "scheduler":
                 app.set_scheduler_running(form["value"] == "start")
+            elif action == "archive-threshold":
+                app.set_archive_threshold_h(float(form["hours"]))
             elif action == "auto_pod_creation":
                 app.set_auto_pod_creation(form["value"] == "on")
             elif action == "kickoff-pod":

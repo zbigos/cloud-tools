@@ -17,6 +17,8 @@
  code { font-family:'Courier New', Courier, monospace; }
  a { color:#000; }
  .note { font-style:italic; }
+ details.trace-box { border:2px solid #000; padding:.5rem 1rem 1rem; margin-top:1.5rem; background:#fff; }
+ details.trace-box summary { cursor:pointer; font-size:1rem; }
 </style></head>
 <body>
 <header><h1>{{name}}</h1>
@@ -32,7 +34,16 @@ Created: {{created_at}} · Updated: {{updated_at}} · Progress: {{bar}} {{progre
 
 <h2>Trajectory</h2>
 <p class="note">{{turn_count}} messages, context version {{version}}.</p>
-<table><tr><th>#</th><th>Role</th><th>Message</th></tr>{{message_rows}}</table>
+<table><tr><th>#</th><th>Elapsed</th><th>Role</th><th>Message</th></tr>{{message_rows}}</table>
+
+<details open class="trace-box">
+<summary><b>Reasoning trace</b> — {{trace_count}} turns (click to hide/show)</summary>
+<p class="note">Verbatim model output per turn, as recorded in the database
+(raw reply + any separately reported reasoning). The trajectory above
+keeps only canonical actions; this shows what the model actually
+emitted, including prompt echoes and discarded replies.</p>
+<table><tr><th>Turn</th><th>Action</th><th>Reasoning</th><th>Reply</th></tr>{{trace_rows}}</table>
+</details>
 
 <h2>Output</h2>
 <p><b>Summary:</b></p><pre>{{summary}}</pre>

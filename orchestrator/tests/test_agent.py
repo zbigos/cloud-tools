@@ -18,9 +18,10 @@ class FakeSandbox:
     """Runs commands locally in the workspace dir; confinement is tested
     separately against the real bwrap backend."""
 
-    def __init__(self, workspace):
+    def __init__(self, workspace, ro_binds=()):
         self.workspace = Path(workspace)
         self.workspace.mkdir(parents=True, exist_ok=True)
+        self.ro_binds = list(ro_binds)
         self.commands = []
 
     def exec(self, command, *, timeout_s=60.0):
@@ -268,7 +269,7 @@ def test_http_backend_forwards_tool_message_name(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     reply = HttpChatBackend("http://127.0.0.1:9").complete(
         [ChatMessage("tool", '{"ok": true}', name="send_message")], model="m")
-    assert reply == "ok"
+    assert reply.content == "ok" and reply.reasoning is None
     assert seen["payload"]["messages"] == [
         {"role": "tool", "content": '{"ok": true}', "name": "send_message"}]
     # Raw-text mode sidesteps llama-server's peg-native reasoning parser.
@@ -285,6 +286,28 @@ def test_extract_json_skips_prompt_echo_and_control_tokens():
     )
     assert _extract_json(raw) == {"tool": "exec", "args": {"command": "ls -la"}}
     assert _extract_json('```json\n{"final": "done"}\n```') == {"final": "done"}
+
+
+def test_extract_json_accepts_chat_template_tool_form():
+    """The model sometimes answers in chat-template style: self/commentary
+    turns, then `assistant to=<tool>` with bare JSON args. Take the LAST
+    tool message and wrap it as an action."""
+    from orchestrator.agent import _extract_json
+    raw = (
+        ' to=self<|message|>Need read meta, vocabulary, schema, page.'
+        '<|eom|><|start|>assistant to=commentary<|message|>'
+        'Starting transcription — first reading the glossary.'
+        '<|eom|><|start|>assistant to=read_file<|message|>{"path": "vocabulary.md"}'
+    )
+    assert _extract_json(raw) == {"tool": "read_file",
+                                  "args": {"path": "vocabulary.md"}}
+    # Spaced marker variant also accepted.
+    assert _extract_json('< |start|>assistant to=read_file< |message|>{"path": "vocabulary.md"}') == {
+        "tool": "read_file", "args": {"path": "vocabulary.md"}}
+    # Wrapped form still wins over an earlier bare one.
+    raw2 = ('<|start|>assistant to=read_file<|message|>{"path": "wrong.md"}\n'
+            '{"tool": "crop", "args": {"band": 0}}')
+    assert _extract_json(raw2) == {"tool": "crop", "args": {"band": 0}}
 
 
 def test_http_backend_retries_5xx(monkeypatch):
@@ -314,8 +337,88 @@ def test_http_backend_retries_5xx(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setattr("orchestrator.agent.time.sleep", lambda s: None)
     assert HttpChatBackend("http://127.0.0.1:9").complete(
-        [ChatMessage("user", "hi")]) == "recovered"
+        [ChatMessage("user", "hi")]).content == "recovered"
     assert len(attempts) == 2
+
+
+def test_http_backend_captures_reasoning_content(monkeypatch):
+    import urllib.request
+    from orchestrator.agent import HttpChatBackend
+    from orchestrator.ml import ChatMessage
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps({"choices": [{"message": {
+                "content": '{"final": "done"}',
+                "reasoning_content": "thinking about it"}}],
+                "usage": {"prompt_tokens": 12345, "completion_tokens": 42,
+                          "total_tokens": 12387}}).encode()
+
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        lambda req, timeout=None: FakeResponse())
+    reply = HttpChatBackend("http://127.0.0.1:9").complete(
+        [ChatMessage("user", "hi")])
+    assert reply.content == '{"final": "done"}'
+    assert reply.reasoning == "thinking about it"
+    assert reply.prompt_tokens == 12345 and reply.completion_tokens == 42
+
+
+def test_runtime_records_raw_replies_and_reasoning_in_trace(tmp_path):
+    class ReasoningBackend:
+        def complete(self, messages, *, model=None, job_id=None):
+            from orchestrator.agent import BackendReply
+            return BackendReply(content='{"final": "done"}',
+                                reasoning="first I check the layout")
+
+    store = JobStore(tmp_path / "jobs.db")
+    runtime = AgentRuntime(
+        store, Router(store), backend=ReasoningBackend(),
+        transition=lambda jid, st, **kw: store.update_status(jid, st, **kw),
+        notify_progress=lambda jid, pct: store.set_progress(jid, pct),
+        sandbox_factory=FakeSandbox, agents_root=tmp_path / "agents")
+    job = _ml_job(store)
+    assert runtime.run(job.id).status is JobStatus.SUCCEEDED
+    trace = store.get_ml_context(job.id).state["trace"]
+    assert len(trace) == 1 and trace[0]["turn"] == 1
+    assert trace[0]["reasoning"] == "first I check the layout"
+    assert trace[0]["reply"] == '{"final": "done"}'
+    assert trace[0]["action"] == {"final": "done"}
+
+
+def test_runtime_records_real_context_tokens(tmp_path):
+    class UsageBackend:
+        def complete(self, messages, *, model=None, job_id=None):
+            from orchestrator.agent import BackendReply
+            return BackendReply(content='{"final": "done"}', prompt_tokens=98765)
+
+    store = JobStore(tmp_path / "jobs.db")
+    runtime = AgentRuntime(
+        store, Router(store), backend=UsageBackend(),
+        transition=lambda jid, st, **kw: store.update_status(jid, st, **kw),
+        notify_progress=lambda jid, pct: store.set_progress(jid, pct),
+        sandbox_factory=FakeSandbox, agents_root=tmp_path / "agents")
+    job = _ml_job(store)
+    assert runtime.run(job.id).status is JobStatus.SUCCEEDED
+    assert store.get_ml_context(job.id).state["context_tokens"] == 98765
+
+
+def test_runtime_fails_fast_on_repeated_unparseable_replies(tmp_path):
+    from orchestrator.agent import MAX_CONSECUTIVE_PARSE_FAILURES
+    replies = ['prose, not JSON'] * (MAX_CONSECUTIVE_PARSE_FAILURES + 2)
+    store, backend, runtime = _runtime(tmp_path, replies)
+    job = _ml_job(store)
+    done = runtime.run(job.id)
+    assert done.status is JobStatus.FAILED
+    assert "unparseable" in (done.error or "")
+    # Only the circuit-breaker count of turns ran, not all canned replies.
+    assert len(backend.calls) == MAX_CONSECUTIVE_PARSE_FAILURES
+    assert store.get_ml_context(job.id).state["trace"]
 
 
 def test_ml_job_adopts_running_external_pod_instead_of_creating(tmp_path):

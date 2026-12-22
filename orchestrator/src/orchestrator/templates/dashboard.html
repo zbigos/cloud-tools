@@ -2,6 +2,14 @@
 <html lang="en"><head><meta charset="utf-8">
 <title>Orchestrator</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+// Auto-refresh every second, but not while a form field has focus, so
+// typing a prompt or a threshold is not wiped by the reload.
+setInterval(() => {
+  const el = document.activeElement;
+  if (!el || el.tagName === "BODY") location.reload();
+}, 1000);
+</script>
 <style>
  body { background:#fff; color:#000; font-family: 'Times New Roman', Times, serif; margin:0; }
  header { background:#000; color:#fff; padding:1.2rem 1.5rem; border-bottom:4px solid #fff; outline:4px solid #000; }
@@ -23,7 +31,7 @@
 </style></head>
 <body>
 <header><h1>Orchestrator</h1>
-<p><a href="/notifications">Notifications</a> · <a href="/api/notifications">/api/notifications</a></p>
+<p><a href="/archive">Archive</a> · <a href="/notifications">Notifications</a> · <a href="/api/notifications">/api/notifications</a></p>
 <p>Scheduler: <b>{{scheduler_state}}</b> ·
 Automatic pod creation: <b>{{auto_state}}</b> ·
 Current burn: <b>${{burn}}/hr</b></p></header>
@@ -33,6 +41,13 @@ Current burn: <b>${{burn}}/hr</b></p></header>
     <b>Scheduler</b><br>
     <button type="submit" name="value" value="start" {{sched_start_disabled}}>Start scheduler</button>
     <button type="submit" name="value" value="stop" {{sched_stop_disabled}}>Stop scheduler</button>
+  </form>
+  <form method="post" action="/action/archive-threshold">
+    <b>Archive threshold</b><br>
+    <label>Hours <input type="number" name="hours" value="{{archive_threshold_h}}" min="1" step="1"></label>
+    <button type="submit">Set archive threshold</button>
+    <span class="note">Terminal jobs finished longer than this leave the Agents /
+    Recently finished tables and move to the <a href="/archive">Archive</a> tab.</span>
   </form>
   <form method="post" action="/action/auto_pod_creation">
     <b>Automatic pod creation</b><br>
@@ -82,7 +97,7 @@ catalogue estimates otherwise.</p>
 <h2>Agents</h2>
 <p class="note">ML jobs and what the agent last reported. Full reports also land on
 the <a href="/notifications">notifications</a> page.</p>
-<table><tr><th>Name</th><th>Model</th><th>Status</th><th>Turns</th>
+<table><tr><th>Name</th><th>Model</th><th>Status</th><th>Turns</th><th>Context</th>
 <th>Last status report</th><th>Updated</th></tr>{{agent_rows}}</table>
 
 <h2>Recently finished</h2>

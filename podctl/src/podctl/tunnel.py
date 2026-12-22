@@ -239,15 +239,20 @@ def should_log(method: str, path: str) -> bool:
     return method.upper() in {"POST", "PUT", "PATCH"} or is_generation_path(path)
 
 
-def format_request_log(method: str, path: str, body) -> str:
+def format_request_log(method: str, path: str, body, job_id: str | None = None) -> str:
     line = f"-> {method} {urlsplit(path).path}"
+    if job_id:
+        line += f"  job={job_id}"
     if (msg := latest_message(body)) is not None:
         line += f"  latest message: {_truncate(msg)!r}"
     return line
 
 
-def format_completion_log(method: str, path: str, usage: TokenUsage | None, elapsed_s: float) -> str:
+def format_completion_log(method: str, path: str, usage: TokenUsage | None, elapsed_s: float,
+                          job_id: str | None = None) -> str:
     line = f"<- {method} {urlsplit(path).path}  done in {elapsed_s:.2f}s"
+    if job_id:
+        line += f"  job={job_id}"
     if usage is None:
         return f"{line}: usage unavailable"
     parts = [f"reasoning={usage.reasoning_tokens if usage.reasoning_tokens is not None else '?'}",
@@ -336,12 +341,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         body = self._read_body()
         loggable = should_log(self.command, self.path)
         forward, is_stream = prepare_forward_body(body, self.path)
+        job_id = self.headers.get("X-Orchestrator-Job-Id")
         if server.log_requests and loggable:
             try:
                 server.say(format_request_log(self.command, self.path,
-                                              json.loads(body) if body else None))
+                                              json.loads(body) if body else None,
+                                              job_id=job_id))
             except ValueError:
-                server.say(format_request_log(self.command, self.path, None))
+                server.say(format_request_log(self.command, self.path, None,
+                                              job_id=job_id))
 
         started = time.monotonic()
         headers_sent = False
@@ -409,7 +417,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         finally:
             conn.close()
         if server.log_requests and loggable:
-            server.say(format_completion_log(self.command, self.path, usage, time.monotonic() - started))
+            server.say(format_completion_log(self.command, self.path, usage,
+                                             time.monotonic() - started, job_id=job_id))
 
     def _relay_stream(self, resp: http.client.HTTPResponse) -> TokenUsage | None:
         """Forward SSE chunks as they arrive; accumulate any usage events.

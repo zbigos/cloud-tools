@@ -1,0 +1,95 @@
+# Validator prompt — independent check
+
+Fill `{stem}`, `{work_dir}`, `{transcript}`, `{out}`. The validator does
+NOT rewrite the transcription; it issues verdicts. You run inside a
+sealed sandbox with a structured tool set — no shell access. The
+resolved transcription and its sidecars are staged at `/workspace/out/`,
+prepared page files at `{work_dir}`, the glossary at `vocabulary.md`
+in your workspace root. 1:1 detail crops come from the original scan
+via the `crop` tool (the only tool that may read it).
+
+---
+
+You are independently validating a transcription of ONE page of 1950s
+Polish handwritten cooking recipes. A high-effort pass transcribed it
+and a text-only resolve pass then promoted some uncertain words by
+recipe context (no images). Check whether the result is trustworthy —
+in particular, glyph-verify every promotion the resolve pass made
+text-only; context plausibility alone is exactly what makes a wrong
+reading look certain.
+
+Inputs (read only these):
+- `{transcript}` — the resolved transcription (tools/schema.json format).
+- `/workspace/out/{stem}.promotions.json` — the pass-1 promotion log
+  (every word promoted from uncertain to certain, with reason and crop
+  evidence). If this file is missing, that itself is an issue.
+- `/workspace/out/{stem}.resolutions.json` — the resolve pass output.
+- `/workspace/out/{stem}-resolved.json.contradictions.json` — the
+  contradictions sidecar (may not exist if resolve found none).
+- `{work_dir}/bands_view/band_XX.jpg` — band views.
+- `{work_dir}/meta.json` — band geometry.
+- `vocabulary.md` — domain glossary. Use it to judge candidate
+  plausibility (regional flour types, `spirytus`, `zaczyn`, units);
+  glyphs still decide.
+
+Do NOT read any other transcription, or any file outside `/workspace`.
+Use the `crop` tool for 1:1 crops. Whole-line crops are mandatory
+before you accept any promotion.
+
+## Working rules
+- Read images ONE AT A TIME via `read_image`, never in parallel —
+  parallel image results return out of order and crops get
+  mis-attributed.
+- Crop coordinates come ONLY from `meta.json` band geometry. Prefer
+  the `crop` tool's `{"band": N}` form for whole-band crops; for
+  zooms use generous margins (`"pad": 200`) — display-pixel estimates
+  run ~150–200 px too far left and projection cores miss
+  ascenders/descenders by the same amount. Do NOT build your own line
+  detector or re-derive line positions from ink projections: bands +
+  `meta.json` are the source of truth, and a home-grown detector just
+  burns crop-guessing loops.
+- Never sleep or poll; let slow tool calls finish.
+- Use only the structured tools: `read_image`, `crop`, `validate`,
+  `make_view`, `read_file`, `write_file`, `report_status`,
+  `send_message`. You have no shell access.
+
+## Checks (in this order)
+1. **Every `uncertain` word**: re-read it at 1:1 (whole line first).
+   Is the candidate set plausible Polish? Is the ranking defensible?
+   Should it be promoted to `certain`, reordered, or demoted to
+   `gave_up`? A promotion on recipe logic alone is not enough — require
+   glyph justification from the crop.
+2. **Every `gave_up` word**: re-read at 1:1. Is it really unreadable,
+   or did a reading get missed?
+3. **Promotion audit**: for every entry in the promotion log, re-crop
+   the whole line and verify the promotion was glyph-justified, not
+   threshold pressure. Flag unjustified promotions.
+4. **Exhaustive `certain` checks** (not sampling): re-read at 1:1
+   every word in the ingredient sections (`Składniki`), every word in
+   the last three lines of the page, and every word flagged by a line
+   `note` or an `annotations` entry. Flag any that look wrong.
+5. **Internal consistency**: do ingredients in the list match what the
+   instructions use? Units and quantities coherent? Does the title's
+   promise match the ingredients? Flag contradictions.
+6. **Underlines**: scan the band views once more for underlined words
+   the transcription missed or wrongly marked.
+
+## Output
+Always write `{out}` as JSON — even if you find no issues
+(`{"verdict": "accept", "stats_checked": {...}, "issues": []}`). Finishing
+without writing the file fails the stage:
+
+```json
+{"verdict": "accept" | "revise",
+ "stats_checked": {"uncertain": N, "gave_up": N, "certain_spot_checked": N},
+ "issues": [
+   {"recipe": 0, "section": 1, "line": 2, "word_index": 3,
+    "kind": "wrong_reading|ranking|should_promote|should_give_up|missing_underline|consistency",
+    "problem": "what is wrong",
+    "suggestion": "concrete fix, or 're-crop and re-read'"}
+ ]}
+```
+
+`accept` only if there are no issues that would change a word's text or
+status. Report back the verdict, issue count by kind, and the single
+biggest risk you see in this transcription approach.

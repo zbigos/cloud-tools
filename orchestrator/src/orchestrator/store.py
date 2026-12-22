@@ -20,7 +20,7 @@ import os
 import sqlite3
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
@@ -143,6 +143,11 @@ class JobStore:
                          "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
             conn.commit()
 
+    def list_settings(self) -> dict[str, str]:
+        with self._connect() as conn:
+            return {row["key"]: row["value"]
+                    for row in conn.execute("SELECT key, value FROM meta ORDER BY key")}
+
     # -- notifications ---------------------------------------------------------
     def record_notification(self, notification: Any) -> None:
         """Persist a notification (see ``orchestrator.notifications``)."""
@@ -199,6 +204,7 @@ class JobStore:
             provider=row["provider"], shape=row["shape"], error=row["error"],
             exit_code=row["exit_code"], started_at=_parse(row["started_at"]),
             finished_at=_parse(row["finished_at"]),
+            archived=bool(row["archived"]) if "archived" in row.keys() else False,
         )
 
     # -- jobs ---------------------------------------------------------------
@@ -256,6 +262,50 @@ class JobStore:
         sql += " ORDER BY created_at, id" + (f" LIMIT {int(limit)}" if limit else "")
         with self._connect() as conn:
             return [self._job_from_row(r) for r in conn.execute(sql, params)]
+
+    def requeue(self, job_id: str) -> Job:
+        """Return a terminal job to ``queued`` so the scheduler re-runs it.
+
+        Intentionally bypasses ``ALLOWED_TRANSITIONS`` (a failed/cancelled
+        job has no outgoing edges): the persisted ML context is kept, so
+        the agent runtime resumes from its last turn instead of starting
+        over. Raises ``ValueError`` for a non-terminal job.
+        """
+        job = self.get_job(job_id)
+        if not job.is_terminal:
+            raise ValueError(f"job {job_id} is {job.status.value}, not terminal; "
+                             "only terminal jobs can be requeued")
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE jobs SET status = ?, error = NULL, exit_code = NULL, "
+                "finished_at = NULL, updated_at = ? WHERE id = ?",
+                (JobStatus.QUEUED.value, _iso(_now()), job_id))
+            conn.commit()
+        return self.get_job(job_id)
+
+    def set_archived(self, job_ids: list[str], *, archived: bool = True,
+                     include_non_terminal: bool = False) -> list[str]:
+        """Flag/unflag jobs as manually archived; returns ids actually changed.
+
+        Non-terminal jobs are refused unless ``include_non_terminal`` is
+        set (archived jobs are hidden from the dashboard's Pending /
+        Active sections too). Nothing is deleted: archived jobs keep
+        their contexts and traces and show on the /archive tab.
+        """
+        if not job_ids:
+            return []
+        jobs = {j.id: j for j in self.list_jobs()}
+        targets = [jobs[jid] for jid in job_ids if jid in jobs]
+        if not include_non_terminal:
+            targets = [j for j in targets if j.is_terminal]
+        ids = [j.id for j in targets if j.archived != archived]
+        if not ids:
+            return []
+        with self._connect() as conn:
+            conn.executemany("UPDATE jobs SET archived = ? WHERE id = ?",
+                             [(1 if archived else 0, i) for i in ids])
+            conn.commit()
+        return ids
 
     def children(self, parent_job_id: str) -> list[Job]:
         return self.list_jobs(parent_job_id=parent_job_id)
@@ -553,6 +603,8 @@ class JobStore:
         return stored
 
     def append_message(self, job_id: str, message: ChatMessage) -> MLContext:
+        if message.created_at is None:
+            message = replace(message, created_at=_iso(_now()))
         context = self.get_ml_context(job_id)
         context.messages.append(message)
         return self.set_ml_context(job_id, context)

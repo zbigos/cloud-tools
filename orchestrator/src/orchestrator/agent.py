@@ -33,13 +33,18 @@ demos.
 
 from __future__ import annotations
 
+import base64
+import http.client
 import json
+import re
 import shutil
+import subprocess
+import sys
 import time
 import urllib.error
 from dataclasses import replace
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,12 +59,22 @@ from .store import JobStore
 
 MAX_TOOL_OUTPUT_CHARS = 8000
 
+# Consecutive unparseable replies before the run fails fast. A model
+# echoing its prompt or emitting the wrong JSON shape does not recover
+# by being told the same hint 24 times (measured on cookbook jobs).
+MAX_CONSECUTIVE_PARSE_FAILURES = 3
+
 DEFAULT_SYSTEM_PROMPT = """You are an autonomous agent working inside a sealed local sandbox.
 
 Your whole reply each turn is exactly ONE JSON object -- one message, no
 prose, no commentary, nothing before or after it:
     {"tool": "<name>", "args": {...}}   to use a tool
     {"final": "<summary>"}             when the task is complete
+Format discipline: never write chat-template markers -- no
+"to=self", "to=commentary", "< |start|>", "< |message|>" or
+"< |eom|>" -- and never emit bare JSON arguments such as
+{"path": "..."} on their own. Always wrap the arguments as
+{"tool": "<name>", "args": {...}}. One reply, one JSON object.
 If a tool errors, read the error and adapt; do not repeat a failing call unchanged.
 
 JSON rules that bite:
@@ -73,8 +88,30 @@ Tools (args are exact):
   file under /workspace (overwrites by default; pass "append": true to
   add to an existing file). Build large files in several append calls.
 - read_file {"path": ...}
+- read_image {"path": ...} -- view an image file under /workspace (jpg,
+  png, webp). The image is attached to your next turn; read ONE image at
+  a time, never several in a row, or their order gets confused.
+- read_trace {"job_id": ..., "format": "text"|"json"} -- read another
+  agent job's trace from the database (its persisted conversation: every
+  action, tool result and status report, in order). The full trace is
+  also written to traces/<job_id>.<ext> in your workspace; the inline
+  result is truncated. Use it to review what a previous agent did and
+  where it got confused.
+- crop {"band": N} -- 1:1 crop of whole band N (0-based, from
+  meta.json) into work/<stem>/crops; or {"name", "x0", "y0", "x1",
+  "y1"} for one rectangle; or {"specs": [...]} to batch several in
+  one deskew pass. Optional "pad" (default 40) and "out_dir". Use it
+  instead of shelling out to crop.py -- the coordinates still come
+  only from meta.json.
+- validate {"path": ..., "strict": false} -- structural check of a
+  transcription JSON (counts, confidence percentages, errors).
+- make_view {"path": ..., "kind": "binarize"|"invert"|"contrast"} --
+  a secondary double-check view of an image (writes
+  <name>.<kind>.jpg). Double-checks only; the grayscale crop is the
+  primary evidence.
 - exec {"command": ..., "timeout_s": 60} -- run a shell command inside
-  the sandbox. Keep commands short and bounded.
+  the sandbox. Keep commands short and bounded. (Some jobs do not
+  allow it -- use the structured tools above instead.)
 - report_status {"message": ..., "progress_pct": 0-100} -- report
   progress; use it often.
 - send_message {"message": ..., "to": "operator"} -- message the operator.
@@ -117,7 +154,8 @@ the network.
 
 Finish only with {"final": ...} once the work is verified, not merely attempted."""
 
-TOOL_NAMES = ("write_file", "read_file", "exec", "report_status",
+TOOL_NAMES = ("write_file", "read_file", "read_image", "read_trace", "crop",
+              "validate", "make_view", "exec", "report_status",
               "send_message", "spawn_cpu_job", "spawn_ml_job", "job_status")
 # MLJobSpec.allowed_tools may use the older short name for spawning.
 TOOL_ALIASES = {"cpu_job": "spawn_cpu_job", "ml_job": "spawn_ml_job"}
@@ -129,10 +167,68 @@ MAX_ML_SPAWN_DEPTH = 2
 
 # ---------------------------------------------------------------- backends --
 
+@dataclass
+class BackendReply:
+    """One model turn: the raw reply text plus any reasoning the server
+    reported separately (``reasoning_content`` / ``reasoning`` fields).
+
+    With ``reasoning_format: "none"`` the reasoning is inline in
+    ``content`` instead, and ``reasoning`` stays ``None``. The server's
+    ``usage`` block, when present, gives the *real* prompt/completion
+    token counts -- the runtime records all of it in the job's
+    persisted trace (see ``AgentRuntime._record_trace``) so a run can
+    be inspected after the fact from the database alone.
+    """
+
+    content: str
+    reasoning: str | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+
+
+def _usage_int(usage: dict, *keys: str) -> int | None:
+    for key in keys:
+        value = usage.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
+
+
 class ChatBackend(Protocol):
-    def complete(self, messages: list[ChatMessage], *, model: str | None = None) -> str:
-        """Return the model's raw reply text for the given conversation."""
+    def complete(self, messages: list[ChatMessage], *, model: str | None = None,
+                 job_id: str | None = None) -> BackendReply:
+        """Return the model's raw reply for the given conversation."""
         ...
+
+
+def _wire_message(message: ChatMessage) -> dict[str, Any]:
+    """One message as sent over HTTP.
+
+    Plain messages keep the simple ``content`` string. Messages with
+    images send OpenAI-style content parts (text first, then one
+    ``image_url`` part per image). Images must already be in wire form
+    (``{"url": "data:...", "media_type": ...}``); the runtime resolves
+    stored path references before calling the backend.
+    """
+    wire: dict[str, Any] = {"role": message.role}
+    if message.name:
+        wire["name"] = message.name
+    if message.tool_call_id:
+        wire["tool_call_id"] = message.tool_call_id
+    if not message.images:
+        wire["content"] = message.content
+        return wire
+    parts: list[dict[str, Any]] = []
+    if message.content:
+        parts.append({"type": "text", "text": message.content})
+    for image in message.images:
+        if "url" not in image:
+            raise RuntimeError(
+                f"image not resolved to a data URI before sending: {image!r}")
+        parts.append({"type": "image_url",
+                      "image_url": {"url": image["url"]}})
+    wire["content"] = parts
+    return wire
 
 
 @dataclass
@@ -151,13 +247,13 @@ class HttpChatBackend:
     # extracting the JSON ourselves (see _extract_json) sidesteps it.
     reasoning_format: str | None = "none"
 
-    def complete(self, messages: list[ChatMessage], *, model: str | None = None) -> str:
+    def complete(self, messages: list[ChatMessage], *, model: str | None = None,
+                 job_id: str | None = None) -> str:
         payload: dict[str, Any] = {
             "model": model or "glimmer-1.5",
             # Tool results must carry their name: llama.cpp's chat template
             # rejects a tool message with neither a name nor a tool_call_id.
-            "messages": [{"role": m.role, "content": m.content,
-                          **({"name": m.name} if m.name else {})} for m in messages],
+            "messages": [_wire_message(m) for m in messages],
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
             "stream": False,
@@ -168,7 +264,8 @@ class HttpChatBackend:
             self.base_url.rstrip("/") + "/v1/chat/completions",
             data=json.dumps(payload).encode(),
             headers={"Content-Type": "application/json",
-                     **({"Authorization": f"Bearer {self.api_key}"} if self.api_key else {})},
+                     **({"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}),
+                     **({"X-Orchestrator-Job-Id": job_id} if job_id else {})},
             method="POST")
         last_error: Exception | None = None
         for attempt, delay in enumerate((0.0, 2.0, 6.0)):
@@ -185,15 +282,27 @@ class HttpChatBackend:
                     continue
                 detail = e.read().decode(errors="replace")[:500]
                 raise RuntimeError(f"chat backend HTTP {e.code}: {detail}") from e
-            except urllib.error.URLError as e:
+            except (urllib.error.URLError, http.client.HTTPException,
+                    ConnectionResetError) as e:
+                # URLError: unreachable; HTTPException covers a dropped
+                # connection mid-response ("Remote end closed connection
+                # without response") -- the tunnel/GPU does this under
+                # parallel load. Retrying is cheap; failing the job is not.
                 if attempt < 2:
                     last_error = e
                     continue
-                raise RuntimeError(f"chat backend unreachable at {self.base_url}: {e.reason}") from e
+                raise RuntimeError(f"chat backend unreachable at {self.base_url}: {e}") from e
         else:  # pragma: no cover - loop always breaks or raises
             raise RuntimeError(f"chat backend failed: {last_error}")
         try:
-            return str(body["choices"][0]["message"]["content"])
+            message = body["choices"][0]["message"]
+            reasoning = message.get("reasoning_content") or message.get("reasoning")
+            usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+            return BackendReply(
+                content=str(message["content"]),
+                reasoning=str(reasoning) if reasoning else None,
+                prompt_tokens=_usage_int(usage, "prompt_tokens", "input_tokens"),
+                completion_tokens=_usage_int(usage, "completion_tokens", "output_tokens"))
         except (KeyError, IndexError, TypeError) as e:
             raise RuntimeError(f"unexpected chat backend response: {str(body)[:300]!r}") from e
 
@@ -206,13 +315,14 @@ class ScriptedBackend:
     calls: list[list[ChatMessage]] = field(default_factory=list)
     _index: int = field(default=0, repr=False)
 
-    def complete(self, messages: list[ChatMessage], *, model: str | None = None) -> str:
+    def complete(self, messages: list[ChatMessage], *, model: str | None = None,
+                 job_id: str | None = None) -> BackendReply:
         self.calls.append(list(messages))
         if self._index >= len(self.replies):
             raise RuntimeError("ScriptedBackend: no more canned replies")
         reply = self.replies[self._index]
         self._index += 1
-        return reply
+        return BackendReply(content=reply)
 
 
 # ------------------------------------------------------------------- runtime --
@@ -229,11 +339,21 @@ def _parse_error_hint(reply: str) -> str:
         return ("no JSON object found in your reply. Reply with exactly one "
                 "JSON object and nothing else, e.g. "
                 '{"tool": "report_status", "args": {"message": "..."}}.')
+    if "|start|>" in reply or "assistant to=" in reply:
+        return ("your reply used chat-template markers (to=self / "
+                "to=commentary / <|start|> ...) and bare JSON arguments. "
+                "Reply with exactly one object and no markers, e.g. "
+                '{"tool": "read_file", "args": {"path": "vocabulary.md"}}.')
     return ("a JSON object was present but none parsed as an action "
             '{"tool": ...} / {"final": ...}. Common causes: literal line '
             "breaks inside string values (escape them as \\n), prose or "
             "other text around the JSON, or more than one message. Send "
             "exactly one JSON object, nothing before or after it.")
+
+
+_TEMPLATE_TOOL_RE = re.compile(
+    r"assistant to=([A-Za-z_][\w]*)<\s*\|message\|>\s*(\{)", re.DOTALL)
+_TEMPLATE_NON_TOOLS = {"self", "commentary", "user", "system"}
 
 
 def _extract_json(text: str) -> Any:
@@ -245,6 +365,11 @@ def _extract_json(text: str) -> Any:
     real action. Scan every ``{`` and return the first object that
     decodes and looks like an action -- ``{"tool": ...}`` or
     ``{"final": ...}``.
+
+    Fallback: the model sometimes answers in chat-template style,
+    emitting ``< |start|>assistant to=<tool>< |message|>{bare args}``
+    (with self/commentary turns before it). Take the LAST such tool
+    message and wrap its bare args as ``{"tool": ..., "args": ...}``.
     """
     # strict=False tolerates literal line breaks inside string values:
     # models write multi-line file contents that way constantly, and
@@ -255,7 +380,7 @@ def _extract_json(text: str) -> Any:
     while True:
         start = text.find("{", pos)
         if start < 0:
-            raise ValueError("no JSON object in reply")
+            break
         try:
             obj, end = decoder.raw_decode(text[start:])
         except json.JSONDecodeError:
@@ -264,6 +389,38 @@ def _extract_json(text: str) -> Any:
         if isinstance(obj, dict) and ("tool" in obj or "final" in obj):
             return obj
         pos = start + 1
+    # Template-style fallback: last `assistant to=<tool>` message.
+    candidate = None
+    for match in _TEMPLATE_TOOL_RE.finditer(text):
+        tool = match.group(1)
+        if tool in _TEMPLATE_NON_TOOLS:
+            continue
+        try:
+            args, _ = decoder.raw_decode(text[match.end() - 1:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(args, dict):
+            candidate = {"tool": tool, "args": args}
+    if candidate is not None:
+        return candidate
+    raise ValueError("no JSON object in reply")
+
+
+@dataclass
+class StageContext:
+    """Host-side inputs a ``prepare`` hook stages for one job's run.
+
+    Structured tools (``crop``, ``validate``, ``make_view``) run the
+    canonical toolkit scripts host-side -- never through the agent's
+    shell -- so they need host paths, not guest binds. ``ro_binds``
+    are still passed to the sandbox factory for any job that wants
+    read-only mounts.
+    """
+
+    ro_binds: list[tuple[Path | str, str]] = field(default_factory=list)
+    toolkit: Path | None = None   # host dir with crop.py / validate.py / ...
+    scan: Path | None = None      # host path to the original scan (crop)
+    stem: str | None = None       # page stem, for default crop out-dir
 
 
 class AgentRuntime:
@@ -272,9 +429,12 @@ class AgentRuntime:
     def __init__(self, store: JobStore, router: Router, *, backend: ChatBackend,
                  transition: Callable[..., Job] | None = None,
                  notify_progress: Callable[[str, float], Job] | None = None,
-                 sandbox_factory: Callable[[Path], Sandbox] | None = None,
+                 sandbox_factory: Callable[..., Sandbox] | None = None,
                  agents_root: Path | str | None = None,
-                 default_timeout_s: float = 60.0) -> None:
+                 default_timeout_s: float = 60.0,
+                 prepare: Callable[[Job, Path], StageContext | None] | None = None,
+                 tool_python: str | None = None,
+                 ) -> None:
         self.store = store
         self.router = router
         self.backend = backend
@@ -288,10 +448,22 @@ class AgentRuntime:
             agents_root = Path.home() / ".local" / "share" / "orchestrator" / "agents"
         self.agents_root = Path(agents_root)
         self.default_timeout_s = default_timeout_s
+        # Optional staging hook: called once per run with (job, workspace)
+        # before the loop. It may copy inputs into the workspace and
+        # returns a StageContext for the structured tools.
+        self._prepare = prepare
+        self._tool_python = tool_python or sys.executable
+        self._stages: dict[str, StageContext] = {}  # live runs, by job id
 
     # -- main loop -----------------------------------------------------------
 
     def run(self, job_id: str) -> Job:
+        try:
+            return self._run(job_id)
+        finally:
+            self._stages.pop(job_id, None)
+
+    def _run(self, job_id: str) -> Job:
         job = self.store.get_job(job_id)
         if job.kind is not JobKind.ML:
             raise ValueError(f"job {job_id} is a {job.kind.value} job; only ML jobs run here")
@@ -307,8 +479,18 @@ class AgentRuntime:
             ctx = self.store.get_ml_context(job_id)
 
         workspace = self.agents_root / job_id / "workspace"
-        sandbox = self._sandbox_factory(workspace)
+        stage = StageContext()
+        if self._prepare is not None:
+            try:
+                prepared = self._prepare(job, workspace)
+            except Exception as e:  # staging failure must not kill the run silently
+                return self._fail(job, f"prepare failed: {e}")
+            if prepared is not None:
+                stage = prepared
+        self._stages[job_id] = stage
+        sandbox = self._sandbox_factory(workspace, ro_binds=stage.ro_binds)
         turn = 0
+        parse_failures = 0
         while True:
             # Re-read the spec each turn so an operator can adjust it
             # (e.g. raise max_turns) on a job that is already running.
@@ -317,25 +499,41 @@ class AgentRuntime:
             if spec.max_turns is not None and turn >= spec.max_turns:
                 return self._fail(job, f"max_turns ({spec.max_turns}) exceeded")
             try:
-                reply = self.backend.complete(ctx.messages, model=spec.model)
+                reply_obj = self.backend.complete(
+                    self._wire_messages(job_id, ctx.messages), model=spec.model,
+                    job_id=job_id)
             except Exception as e:  # backend down, script exhausted, ...
                 return self._fail(job, f"chat backend error: {e}")
             turn += 1
+            reply = reply_obj.content
             try:
                 action = _extract_json(reply)
             except ValueError:
                 # Store a marker, not the raw reply: raw generations carry
                 # chat-template control tokens and prompt echoes that the
-                # model then imitates in later turns.
+                # model then imitates in later turns. The raw reply (and
+                # any separately reported reasoning) is recorded in the
+                # persisted trace (ctx.state["trace"]) so the run can be
+                # inspected after the fact without polluting history.
+                parse_failures += 1
+                self._record_trace(job_id, turn, reply_obj, action=None)
+                if parse_failures >= MAX_CONSECUTIVE_PARSE_FAILURES:
+                    return self._fail(
+                        job, f"{parse_failures} consecutive unparseable replies; "
+                             "see ctx.state['trace'] for the raw replies")
                 self.store.append_message(job_id, ChatMessage(
                     "assistant", "[reply discarded: not a single JSON action]"))
                 self.store.append_message(job_id, ChatMessage(
                     "tool", f"error: {_parse_error_hint(reply)}", name="parse"))
                 ctx = self.store.get_ml_context(job_id)
                 continue
+            parse_failures = 0
+            self._record_trace(job_id, turn, reply_obj, action=action)
             # Store the canonical action, not the raw reply (see above).
+            # ensure_ascii=False keeps Polish diacritics readable in the
+            # stored history and on the job page.
             self.store.append_message(job_id, ChatMessage(
-                "assistant", json.dumps(action, default=str)))
+                "assistant", json.dumps(action, default=str, ensure_ascii=False)))
             if isinstance(action, dict) and "final" in action:
                 self._finish(job, str(action["final"]))
                 return self.store.get_job(job_id)
@@ -343,7 +541,7 @@ class AgentRuntime:
                 result = self._dispatch(job, sandbox, str(action.get("tool", "")),
                                         action.get("args") if isinstance(action.get("args"), dict) else {})
                 self.store.append_message(job_id, ChatMessage(
-                    "tool", _truncate(json.dumps(result, default=str)),
+                    "tool", _truncate(json.dumps(result, default=str, ensure_ascii=False)),
                     name=str(action.get("tool", ""))))
             else:
                 self.store.append_message(job_id, ChatMessage(
@@ -352,6 +550,62 @@ class AgentRuntime:
             ctx = self.store.get_ml_context(job_id)
 
     # -- helpers -------------------------------------------------------------
+
+    def _record_trace(self, job_id: str, turn: int, reply_obj: BackendReply,
+                      *, action: Any) -> None:
+        """Persist one turn's raw reply + reasoning in ctx.state["trace"].
+
+        The conversation history keeps only canonical actions (see the
+        loop), but inspection needs what the model actually emitted --
+        including reasoning and prompt echoes. The trace is a ring of
+        the last 50 turns, each capped so a pathological reply cannot
+        bloat the database without bound.
+        """
+        cap = 16000
+        entry = {
+            "turn": turn,
+            "reasoning": (reply_obj.reasoning or "")[:cap],
+            "reply": reply_obj.content[:cap],
+            "action": action,
+            "prompt_tokens": reply_obj.prompt_tokens,
+            "completion_tokens": reply_obj.completion_tokens,
+        }
+        if len(reply_obj.content) > cap:
+            entry["reply_truncated"] = True
+        ctx = self.store.get_ml_context(job_id)
+        trace = list(ctx.state.get("trace", []))
+        trace.append(entry)
+        ctx.state["trace"] = trace[-50:]
+        if reply_obj.prompt_tokens is not None:
+            # Latest real context size, for the dashboard's Agents table.
+            ctx.state["context_tokens"] = reply_obj.prompt_tokens
+        self.store.set_ml_context(job_id, ctx)
+
+    def _wire_messages(self, job_id: str, messages: list[ChatMessage]) -> list[ChatMessage]:
+        """Resolve stored image path references to data URIs for sending.
+
+        The store keeps ``{"path": ..., "media_type": ...}`` (relative to
+        the job's workspace); the backend wants a ``data:`` URL. Messages
+        without path references pass through unchanged.
+        """
+        workspace = self.agents_root / job_id / "workspace"
+        out: list[ChatMessage] = []
+        for message in messages:
+            if not any("path" in image for image in message.images):
+                out.append(message)
+                continue
+            images: list[dict] = []
+            for image in message.images:
+                if "path" in image:
+                    data = (workspace / image["path"]).read_bytes()
+                    images.append({"url": "data:"
+                                         f"{image['media_type']};base64,"
+                                         + base64.b64encode(data).decode(),
+                                   "media_type": image["media_type"]})
+                else:
+                    images.append(dict(image))
+            out.append(replace(message, images=tuple(images)))
+        return out
 
     def _ensure_running(self, job: Job) -> Job:
         """Advance a queued/provisioning job to RUNNING along legal edges.
@@ -460,7 +714,105 @@ class AgentRuntime:
         target = self._workspace_path(sandbox.workspace, args["path"])
         if not target.is_file():
             return {"error": f"no such file: {args['path']}"}
-        return {"path": args["path"], "content": _truncate(target.read_text(errors="replace"))}
+        lines = target.read_text(errors="replace").splitlines(keepends=True)
+        try:
+            start = max(0, int(args.get("start_line", 0) or 0))
+            max_lines = args.get("max_lines")
+            max_lines = max(1, int(max_lines)) if max_lines is not None else None
+        except (TypeError, ValueError):
+            return {"error": "start_line / max_lines must be integers"}
+        window = lines[start:] if max_lines is None else lines[start:start + max_lines]
+        result: dict[str, Any] = {"path": args["path"],
+                                  "content": _truncate("".join(window)),
+                                  "lines": len(lines)}
+        if start or max_lines is not None:
+            result["start_line"] = start
+            result["returned_lines"] = len(window)
+        return result
+
+    _IMAGE_MEDIA_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                          ".png": "image/png", ".webp": "image/webp"}
+
+    def _tool_read_image(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
+        target = self._workspace_path(sandbox.workspace, args["path"])
+        media_type = self._IMAGE_MEDIA_TYPES.get(target.suffix.lower())
+        if media_type is None:
+            return {"error": f"not a viewable image: {args['path']!r} "
+                             f"(supported: {', '.join(sorted(self._IMAGE_MEDIA_TYPES))})"}
+        if not target.is_file():
+            return {"error": f"no such file: {args['path']}"}
+        # Attach the image as a user message so it lands in the next turn's
+        # context; the inline result only confirms the attachment.
+        self.store.append_message(job.id, ChatMessage(
+            "user", f"[image: {args['path']}]",
+            images=({"path": str(Path(args["path"])), "media_type": media_type},)))
+        return {"ok": True, "path": args["path"], "bytes": target.stat().st_size,
+                "media_type": media_type,
+                "note": "image attached; it is visible from your next turn"}
+
+    def _tool_read_trace(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
+        """Read another ML job's trace -- database values only.
+
+        The trace is the target job's persisted ML context: every message
+        in order (system/user prompts, canonical assistant actions, tool
+        results). Nothing is fetched from any gateway or log file. The
+        full trace is written to ``traces/<job_id>.<ext>`` in this job's
+        workspace; the inline ``trace`` field is truncated.
+        """
+        target_id = str(args.get("job_id", ""))
+        if not target_id:
+            return {"error": "read_trace requires args.job_id"}
+        if target_id == job.id:
+            return {"error": "read_trace cannot read your own trace; use your conversation"}
+        fmt = str(args.get("format", "json")).lower()
+        if fmt not in ("json", "text"):
+            return {"error": f"format must be 'json' or 'text', got {fmt!r}"}
+        try:
+            target = self.store.get_job(target_id)
+        except Exception as e:
+            return {"error": f"{type(e).__name__}: {e}"}
+        if target.kind is not JobKind.ML:
+            return {"error": f"job {target_id} is a {target.kind.value} job; "
+                             "only ML jobs have traces"}
+        ctx = self.store.get_ml_context(target_id)
+        record = {
+            "job_id": target.id, "name": target.name, "status": target.status.value,
+            "model": target.spec.model, "summary": ctx.summary, "version": ctx.version,
+            "messages": [m.to_dict() for m in ctx.messages],
+            # Raw replies + reasoning per turn, as recorded by the
+            # runtime (ctx.state["trace"]). This is what shows where an
+            # agent got confused; the canonical messages above do not.
+            "trace": ctx.state.get("trace", []),
+        }
+        dest_dir = sandbox.workspace / "traces"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        if fmt == "json":
+            dest = dest_dir / f"{target_id}.json"
+            text = json.dumps(record, ensure_ascii=False, indent=2)
+        else:
+            dest = dest_dir / f"{target_id}.txt"
+            lines = [f"job {record['job_id']} ({record['name']}) "
+                     f"status={record['status']} model={record['model']} "
+                     f"version={record['version']}"]
+            if record["summary"]:
+                lines.append(f"summary: {record['summary']}")
+            for m in ctx.messages:
+                suffix = f" [images: {', '.join(i.get('path', '?') for i in m.images)}]" \
+                    if m.images else ""
+                lines.append(f"{m.role}: {m.content}{suffix}")
+            if record["trace"]:
+                lines.append("--- raw reply trace (reasoning + verbatim replies) ---")
+                for entry in record["trace"]:
+                    lines.append(f"[turn {entry.get('turn')}] action={entry.get('action')}")
+                    if entry.get("reasoning"):
+                        lines.append(f"  reasoning: {entry['reasoning']}")
+                    lines.append(f"  reply: {entry.get('reply', '')}")
+            text = "\n".join(lines)
+        dest.write_text(text, encoding="utf-8")
+        return {"ok": True, "job_id": target.id, "name": target.name,
+                "status": target.status.value, "messages": len(ctx.messages),
+                "path": f"traces/{dest.name}", "format": fmt,
+                "trace": _truncate(text)}
 
     def _tool_exec(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
         result: ExecResult = sandbox.exec(str(args["command"]),
@@ -501,6 +853,150 @@ class AgentRuntime:
                          job_id=job.id, kind=JobKind.ML,
                          payload={"to": to, "message": message})
         return {"ok": True, "to": to}
+
+    # -- structured toolkit tools (host-side, no agent shell) ----------------
+    def _run_tool_script(self, job: Job, sandbox: Sandbox, script: str,
+                         argv: list[str], *, timeout_s: float = 300.0) -> dict:
+        """Run a toolkit script host-side with the workspace as CWD.
+
+        The agent never runs Python itself: these tools wrap the
+        canonical scripts (crop.py, validate.py, make_view.py) so the
+        prompt rules (meta.json geometry, deskew cache, manifest) hold
+        by construction. CWD is the workspace so ``work/<stem>/``
+        lookups and the deskew cache resolve exactly as the scripts
+        expect.
+        """
+        stage = self._stages.get(job.id)
+        if stage is None or stage.toolkit is None:
+            return {"error": f"{script} needs a staged toolkit (cookbook stage)"}
+        script_path = stage.toolkit / script
+        if not script_path.is_file():
+            return {"error": f"toolkit script not found: {script_path}"}
+        try:
+            proc = subprocess.run(
+                [self._tool_python, "-I", str(script_path), *argv],
+                cwd=sandbox.workspace, capture_output=True, text=True,
+                timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            return {"error": f"{script} timed out after {timeout_s:.0f}s"}
+        except OSError as e:
+            return {"error": f"could not run {script}: {e}"}
+        return {"returncode": proc.returncode,
+                "stdout": _truncate(proc.stdout), "stderr": _truncate(proc.stderr),
+                "ok": proc.returncode == 0}
+
+    def _tool_crop(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
+        """1:1 detail crop from the original scan, deskewed, JPEG q95.
+
+        Forms (exactly one): ``{"band": N}`` (whole band N, 0-based, from
+        meta.json), ``{"name", "x0", "y0", "x1", "y1"}`` (single crop),
+        or ``{"specs": [{"name", "x0", "y0", "x1", "y1"}, ...]}``
+        (batched, one deskew pass). ``pad`` (default 40) adds px on all
+        sides; ``out_dir`` defaults to ``work/<stem>/crops``.
+        """
+        stage = self._stages.get(job.id)
+        if stage is None or stage.scan is None:
+            return {"error": "crop needs a staged scan (cookbook stage)"}
+        argv = [str(stage.scan)]
+        try:
+            pad = int(args.get("pad", 40))
+        except (TypeError, ValueError):
+            return {"error": "pad must be an integer"}
+        argv += ["--pad", str(pad)]
+        out_dir = args.get("out_dir") or f"work/{stage.stem or ''}/crops"
+        try:
+            out_host = self._workspace_path(sandbox.workspace, str(out_dir))
+        except ValueError as e:
+            return {"error": str(e)}
+        argv += ["--out-dir", str(out_host)]
+        if "band" in args:
+            try:
+                argv += ["--band", str(int(args["band"]))]
+            except (TypeError, ValueError):
+                return {"error": "band must be an integer"}
+            argv += ["--name", str(args.get("name") or f"band_{int(args['band']):02d}_full")]
+        elif "specs" in args:
+            specs = args["specs"]
+            if not isinstance(specs, list) or not specs:
+                return {"error": "specs must be a non-empty list"}
+            for spec in specs:
+                try:
+                    argv += ["--spec",
+                             f"{spec['name']}:{int(spec['x0'])}:{int(spec['y0'])}:"
+                             f"{int(spec['x1'])}:{int(spec['y1'])}"]
+                except (KeyError, TypeError, ValueError):
+                    return {"error": f"bad spec (needs name/x0/y0/x1/y1): {spec!r}"}
+        elif all(k in args for k in ("x0", "y0", "x1", "y1")):
+            try:
+                argv += [str(int(args[k])) for k in ("x0", "y0", "x1", "y1")]
+            except (TypeError, ValueError):
+                return {"error": "x0/y0/x1/y1 must be integers"}
+            argv += ["--name", str(args.get("name") or f"crop_{args['x0']}_{args['y0']}_{args['x1']}_{args['y1']}")]
+        else:
+            return {"error": "crop needs 'band', 'specs', or x0/y0/x1/y1"}
+        result = self._run_tool_script(job, sandbox, "crop.py", argv)
+        if result.get("ok"):
+            result["out_dir"] = str(out_dir)
+        return result
+
+    def _tool_validate(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
+        """Structural check of a transcription JSON (toolkit/validate.py).
+
+        Returns the validator's stdout (word counts, confidence
+        percentages, structural errors) and ``ok``. ``strict`` also
+        gates on the hard bar (>=90% certain, <=5% uncertain, <=5%
+        gave_up); the ~95% figure is an aim, never a gate.
+        """
+        path = args.get("path")
+        if not isinstance(path, str) or not path.strip():
+            return {"error": "validate requires args.path"}
+        try:
+            target = self._workspace_path(sandbox.workspace, path)
+        except ValueError as e:
+            return {"error": str(e)}
+        if not target.is_file():
+            return {"error": f"no such file: {path}"}
+        argv = [str(target)]
+        if args.get("strict"):
+            argv.append("--strict")
+        return self._run_tool_script(job, sandbox, "validate.py", argv)
+
+    def _tool_make_view(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
+        """Secondary double-check view of an image (toolkit/make_view.py).
+
+        ``kind`` is ``binarize`` (threshold), ``invert``, or
+        ``contrast`` (percentile stretch). Writes a new JPEG next to
+        the source (``<name>.<kind>.jpg``) unless ``out`` is given.
+        Double-checks only: the grayscale crop is always the primary
+        evidence.
+        """
+        path = args.get("path")
+        kind = str(args.get("kind", "")).lower()
+        if not isinstance(path, str) or not path.strip():
+            return {"error": "make_view requires args.path"}
+        if kind not in ("binarize", "invert", "contrast"):
+            return {"error": f"kind must be binarize|invert|contrast, got {kind!r}"}
+        try:
+            target = self._workspace_path(sandbox.workspace, path)
+        except ValueError as e:
+            return {"error": str(e)}
+        if not target.is_file():
+            return {"error": f"no such file: {path}"}
+        if args.get("out"):
+            out = str(args["out"])
+        else:  # next to the source: work/.../band00.jpg -> band00.binarize.jpg
+            out = str(target.with_name(f"{target.stem}.{kind}.jpg")
+                      .relative_to(sandbox.workspace))
+        try:
+            out_host = self._workspace_path(sandbox.workspace, out)
+        except ValueError as e:
+            return {"error": str(e)}
+        result = self._run_tool_script(
+            job, sandbox, "make_view.py",
+            [str(target), "--kind", kind, "--out", str(out_host)])
+        if result.get("ok"):
+            result["out"] = str(out)
+        return result
 
     def _tool_spawn_cpu_job(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
         spec_dict = args.get("spec")

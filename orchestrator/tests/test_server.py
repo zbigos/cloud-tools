@@ -37,6 +37,119 @@ def _req(port, method, path, form=None):
     return resp.status, data
 
 
+def _succeed_ml_job(app, prompt="Do the thing."):
+    job = app.store.create_job(
+        MLJobSpec(prompt=prompt, model="glimmer-1.5-1.8Mctx"), owner_id="user:zbign")
+    app.store.update_status(job.id, JobStatus.PROVISIONING)
+    app.store.update_status(job.id, JobStatus.RUNNING)
+    app.store.update_status(job.id, JobStatus.SUCCEEDED)
+    return app.store.get_job(job.id)
+
+
+def _backdate(app, job_id, hours):
+    import sqlite3
+    from datetime import datetime, timedelta, timezone
+    conn = sqlite3.connect(str(app.store.path))
+    conn.execute("UPDATE jobs SET updated_at = ? WHERE id = ?",
+                 ((datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(), job_id))
+    conn.commit()
+    conn.close()
+
+
+def test_archive_threshold_default_and_set(app):
+    assert app.archive_threshold_h() == 24.0
+    app.set_archive_threshold_h(48)
+    assert app.archive_threshold_h() == 48.0
+    with pytest.raises(ValueError):
+        app.set_archive_threshold_h(0)
+
+
+def test_archive_splits_finished_and_agents(client):
+    app, port = client
+    fresh = _succeed_ml_job(app, "fresh job")
+    old = _succeed_ml_job(app, "old job")
+    queued = app.store.create_job(
+        MLJobSpec(prompt="still queued", model="glimmer-1.5-1.8Mctx"),
+        owner_id="user:zbign")
+    _backdate(app, old.id, 25)
+    _backdate(app, queued.id, 72)  # non-terminal: must never archive
+
+    status, body = _req(port, "GET", "/api/state")
+    assert status == 200
+    state = json.loads(body)
+    assert state["archive_threshold_h"] == 24.0
+    assert [j["id"] for j in state["finished"]] == [fresh.id]
+    assert [j["id"] for j in state["archived"]] == [old.id]
+    assert [j["id"] for j in state["agents"]] == [fresh.id, queued.id]
+    assert [j["id"] for j in state["archived_agents"]] == [old.id]
+
+    status, body = _req(port, "GET", "/archive")
+    assert status == 200
+    text = body.decode()
+    assert "Archive" in text and old.name in text
+    assert fresh.name not in text and queued.name not in text
+
+    status, body = _req(port, "GET", "/")
+    text = body.decode()
+    assert "Archive" in text  # nav link + control
+    assert old.name not in text and fresh.name in text
+
+
+def test_archive_threshold_post(client):
+    app, port = client
+    status, _ = _req(port, "POST", "/action/archive-threshold", {"hours": "72"})
+    assert status == 303
+    assert app.archive_threshold_h() == 72.0
+
+
+def test_elapsed_formatting():
+    from datetime import datetime, timedelta, timezone
+    from orchestrator.server import _elapsed
+    start = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+    assert _elapsed(start + timedelta(seconds=45), start) == "45s"
+    assert _elapsed(start + timedelta(minutes=12, seconds=3), start) == "12m 03s"
+    assert _elapsed(start + timedelta(hours=1, minutes=2), start) == "1h 02m"
+    assert _elapsed(None, start) == "—"
+
+
+def test_pretty_decodes_json_escapes_and_indents():
+    from orchestrator.server import _pretty
+    pretty = _pretty(r'{"final": "P\u0105czki: \nnext line"}')
+    assert "Pączki:" in pretty  # unicode escapes decoded
+    assert "\n  \"final\"" in pretty  # indented JSON
+    assert _pretty("plain prose") == "plain prose"
+    assert _pretty('{"not": "pretty"} extra') == '{"not": "pretty"} extra'
+
+
+def test_job_page_shows_reasoning_trace(client):
+    app, port = client
+    from orchestrator.agent import AgentRuntime, BackendReply
+    from orchestrator.notifications import Router
+    from test_agent import FakeSandbox
+
+    class _Backend:
+        def complete(self, messages, *, model=None, job_id=None):
+            return BackendReply(content='{"final": "done"}',
+                                reasoning="checking the layout first")
+
+    runtime = AgentRuntime(
+        app.store, Router(app.store), backend=_Backend(),
+        transition=lambda jid, st, **kw: app.store.update_status(jid, st, **kw),
+        notify_progress=lambda jid, pct: app.store.set_progress(jid, pct),
+        sandbox_factory=FakeSandbox, agents_root="/tmp")
+    job = app.store.create_job(
+        MLJobSpec(prompt="go", model="glimmer-1.5"), owner_id="user:zbign")
+    runtime.run(job.id)
+    status, body = _req(port, "GET", f"/job/{job.id}")
+    assert status == 200
+    import html as _html
+    text = _html.unescape(body.decode())
+    assert '<details open class="trace-box">' in body.decode()
+    assert "Reasoning trace" in text
+    assert "checking the layout first" in text
+    assert '"final": "done"' in text
+
+
 def test_dashboard_renders_tables_and_controls(client):
     _, port = client
     status, body = _req(port, "GET", "/")

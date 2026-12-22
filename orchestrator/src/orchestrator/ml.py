@@ -23,21 +23,39 @@ class ChatMessage:
     content: str
     name: str | None = None
     tool_call_id: str | None = None
+    created_at: str | None = None  # ISO time the message was appended (store stamps it)
+    # Attached images, in two forms:
+    #   stored: {"path": <workspace-relative path>, "media_type": "image/jpeg"}
+    #           -- what the store persists; the runtime resolves the path
+    #           against the job's workspace before sending.
+    #   wire:   {"url": "data:image/jpeg;base64,...", "media_type": "image/jpeg"}
+    #           -- what HttpChatBackend serializes as an image_url part.
+    images: tuple[dict, ...] = ()
 
     def __post_init__(self) -> None:
         if self.role not in ("system", "user", "assistant", "tool"):
             raise ValueError(f"ChatMessage.role must be system/user/assistant/tool, got {self.role!r}")
         if not isinstance(self.content, str):
             raise ValueError(f"ChatMessage.content must be a string, got {self.content!r}")
+        for image in self.images:
+            if not isinstance(image, dict) or not ("path" in image or "url" in image) \
+                    or not isinstance(image.get("media_type"), str):
+                raise ValueError(
+                    f"ChatMessage.images entries must be dicts with a 'path' or 'url' "
+                    f"and a 'media_type', got {image!r}")
 
     def to_dict(self) -> dict:
         return _jsonable(self)
 
     @classmethod
     def from_dict(cls, data: dict) -> "ChatMessage":
-        _check_keys(data, {"role", "content", "name", "tool_call_id"}, {"role", "content"}, "ChatMessage")
+        _check_keys(data, {"role", "content", "name", "tool_call_id", "images",
+                           "created_at"},
+                    {"role", "content"}, "ChatMessage")
         return cls(role=data["role"], content=data["content"],
-                   name=data.get("name"), tool_call_id=data.get("tool_call_id"))
+                   name=data.get("name"), tool_call_id=data.get("tool_call_id"),
+                   images=tuple(data.get("images", [])),
+                   created_at=data.get("created_at"))
 
 
 @dataclass

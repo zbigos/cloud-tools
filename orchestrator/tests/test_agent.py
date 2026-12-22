@@ -408,6 +408,125 @@ def test_runtime_records_real_context_tokens(tmp_path):
     assert store.get_ml_context(job.id).state["context_tokens"] == 98765
 
 
+def test_read_trace_overview_gives_counts_and_index(tmp_path):
+    replies = [
+        json.dumps({"tool": "report_status",
+                    "args": {"message": "one", "progress_pct": 10}}),
+        json.dumps({"final": "first done"}),
+        json.dumps({"tool": "read_trace",
+                    "args": {"job_id": "__TARGET__", "format": "text",
+                             "overview": True}}),
+        json.dumps({"final": "reviewed"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    first = _ml_job(store)
+    assert runtime.run(first.id).status is JobStatus.SUCCEEDED
+    replies[2] = replies[2].replace("__TARGET__", first.id)
+    second = _ml_job(store)
+    assert runtime.run(second.id).status is JobStatus.SUCCEEDED
+    results = [m for m in store.get_ml_context(second.id).messages
+               if m.name == "read_trace"]
+    assert results
+    assert "turns=2" in results[0].content and "turn 1" in results[0].content
+    assert "turn 2" in results[0].content
+    # overview writes no dump file
+    assert not list((tmp_path / "agents" / second.id / "workspace" / "traces").glob("*"))
+
+
+def test_read_trace_dump_to_custom_path(tmp_path):
+    replies = [
+        json.dumps({"tool": "report_status",
+                    "args": {"message": "one", "progress_pct": 10}}),
+        json.dumps({"final": "first done"}),
+        json.dumps({"tool": "read_trace",
+                    "args": {"job_id": "__TARGET__", "format": "text",
+                             "start_turn": 1, "end_turn": 1,
+                             "dump_to": "deep-dive/turn1.txt"}}),
+        json.dumps({"final": "reviewed"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    first = _ml_job(store)
+    assert runtime.run(first.id).status is JobStatus.SUCCEEDED
+    replies[2] = replies[2].replace("__TARGET__", first.id)
+    second = _ml_job(store)
+    assert runtime.run(second.id).status is JobStatus.SUCCEEDED
+    dumped = tmp_path / "agents" / second.id / "workspace" / "deep-dive" / "turn1.txt"
+    assert dumped.is_file() and "[turn 1]" in dumped.read_text()
+    assert "[turn 2]" not in dumped.read_text()
+
+
+def test_wire_messages_evicts_old_images(tmp_path):
+    store = JobStore(tmp_path / "jobs.db")
+    runtime = AgentRuntime(
+        store, Router(store), backend=ScriptedBackend([]),
+        transition=lambda jid, st, **kw: store.update_status(jid, st, **kw),
+        notify_progress=lambda jid, pct: store.set_progress(jid, pct),
+        sandbox_factory=FakeSandbox, agents_root=tmp_path / "agents")
+    from PIL import Image
+    ws = tmp_path / "agents" / "job1" / "workspace"
+    ws.mkdir(parents=True)
+    for name in ("a.jpg", "b.jpg", "c.jpg"):
+        Image.new("RGB", (8, 8), (200, 180, 140)).save(ws / name)
+    messages = [
+        ChatMessage("user", "[image: a.jpg]",
+                    images=({"path": "a.jpg", "media_type": "image/jpeg"},)),
+        ChatMessage("user", "[image: b.jpg]",
+                    images=({"path": "b.jpg", "media_type": "image/jpeg"},)),
+        ChatMessage("user", "[image: c.jpg]",
+                    images=({"path": "c.jpg", "media_type": "image/jpeg"},)),
+    ]
+    wire = runtime._wire_messages("job1", messages)
+    # Only the two most recent attachments keep their data URIs.
+    assert wire[0].images == () and wire[1].images[0]["url"].startswith("data:")
+    assert wire[2].images[0]["url"].startswith("data:")
+
+
+def test_read_file_offset_alias_and_truncation_hint(tmp_path):
+    replies = [
+        json.dumps({"tool": "write_file", "args": {
+            "path": "big.txt", "content": "\n".join(f"line {i}" for i in range(2000))}}),
+        json.dumps({"tool": "read_file", "args": {"path": "big.txt"}}),
+        json.dumps({"tool": "read_file",
+                    "args": {"path": "big.txt", "offset": 100}}),
+        json.dumps({"final": "paged through it"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    job = _ml_job(store)
+    assert runtime.run(job.id).status is JobStatus.SUCCEEDED
+    results = [m for m in store.get_ml_context(job.id).messages
+               if m.name == "read_file"]
+    assert len(results) == 2
+    first = json.loads(results[0].content)
+    assert first["truncated"] is True and first["total_chars"] > 8000
+    assert first["next_start_line"] > 0
+    second = json.loads(results[1].content)
+    assert second["start_line"] == 100 and "line 100" in second["content"]
+
+
+def test_read_trace_reads_database_only(tmp_path):
+    # First job completes with a distinctive action; second reads its trace.
+    replies = [
+        json.dumps({"tool": "report_status",
+                    "args": {"message": "first job marker", "progress_pct": 50}}),
+        json.dumps({"final": "first done"}),
+        json.dumps({"tool": "read_trace",
+                    "args": {"job_id": "__TARGET__", "format": "text"}}),
+        json.dumps({"final": "reviewed"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    first = _ml_job(store)
+    assert runtime.run(first.id).status is JobStatus.SUCCEEDED
+    replies[2] = replies[2].replace("__TARGET__", first.id)
+    second = _ml_job(store)
+    done = runtime.run(second.id)
+    assert done.status is JobStatus.SUCCEEDED
+    trace_file = tmp_path / "agents" / second.id / "workspace" / "traces" / f"{first.id}.txt"
+    assert trace_file.is_file()
+    assert "first job marker" in trace_file.read_text()
+    results = [m for m in store.get_ml_context(second.id).messages if m.name == "read_trace"]
+    assert results and "first done" in results[0].content
+
+
 def test_read_trace_span_returns_only_the_slice(tmp_path):
     replies = [
         json.dumps({"tool": "report_status",

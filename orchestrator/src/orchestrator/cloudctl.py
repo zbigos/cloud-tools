@@ -5,16 +5,22 @@ runtime stays the only writer of job state):
 
     cloudctl jobs [--status running] [--kind ml] [--limit 20]
     cloudctl show <job_id>
-    cloudctl trace <job_id> [--format text|json] [--turn N] [--messages]
+    cloudctl trace <job_id> [--format text|json] [--turn N | --from A --to B]
+                            [--messages] [--dump [PATH]]
     cloudctl state
     cloudctl wait <job_id> [--poll 5]
     cloudctl resume <job_id>
     cloudctl archive --name '*trace-review*' | --older-than 4m [--yes]
     cloudctl unarchive --name '*trace-review*' | --all [--yes]
 
-``trace`` dumps the persisted reasoning trace (raw replies + reasoning
+``trace`` inspects the persisted reasoning trace (raw replies + reasoning
 per turn, recorded by the agent runtime) -- the same database values
-``read_trace`` exposes to review agents, formatted for a human.
+``read_trace`` exposes to review agents. With no span flags it prints a
+compact overview (counts, token totals, per-turn index); a ``--turn`` or
+``--from``/``--to`` span prints those turns in full; ``--messages``
+adds the canonical conversation (the same span bounds slice it by
+1-based message index); ``--dump`` writes the detail view to a file
+(default ``traces/<job_id>.txt``).
 """
 
 from __future__ import annotations
@@ -66,39 +72,196 @@ def _cmd_show(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_trace(args: argparse.Namespace) -> int:
-    store = _open_store(args.db)
-    job = store.get_job(args.job_id)
-    if job.kind.value != "ml":
-        raise SystemExit(f"job {job.id} is a {job.kind.value} job; only ML jobs have traces")
-    ctx: MLContext = store.get_ml_context(job.id)
-    record = {
-        "job_id": job.id, "name": job.name, "status": job.status.value,
-        "model": job.spec.model, "summary": ctx.summary, "version": ctx.version,
-        "trace": ctx.state.get("trace", []),
-    }
-    if args.messages:
-        record["messages"] = [m.to_dict() for m in ctx.messages]
-    if args.format == "json":
-        print(json.dumps(record, indent=2, ensure_ascii=False))
-        return 0
-    lines = [f"job {record['job_id']} ({record['name']}) status={record['status']} "
-             f"model={record['model']} version={record['version']}"]
-    if record["summary"]:
-        lines.append(f"summary: {record['summary']}")
-    if args.messages:
-        for m in ctx.messages:
-            suffix = f" [images: {', '.join(i.get('path', '?') for i in m.images)}]" \
+def _format_elapsed(seconds: float | None) -> str:
+    """Compact duration since job creation, e.g. '45s', '12m 03s', '1h 02m 03s'."""
+    if seconds is None or seconds < 0:
+        return "-"
+    total = int(seconds)
+    if total >= 3600:
+        return f"{total // 3600}h {total % 3600 // 60:02d}m {total % 60:02d}s"
+    if total >= 60:
+        return f"{total // 60}m {total % 60:02d}s"
+    return f"{total}s"
+
+
+def _compact_action(action: object) -> str:
+    """One-token action label for the overview index: tool name, 'final',
+    or 'discarded' for replies that never parsed into an action."""
+    if action is None:
+        return "discarded"
+    if isinstance(action, dict):
+        if "tool" in action:
+            return str(action["tool"])
+        if "final" in action:
+            return "final"
+    return "-"
+
+
+def _parse_iso(value: str | None):
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(value) if value else None
+    except ValueError:
+        return None
+
+
+def _turn_elapsed(job, ctx: MLContext, position: int) -> str:
+    """Seconds between job creation and the assistant message for the
+    trace entry at 0-based ``position`` (the Nth assistant message
+    corresponds to the Nth trace entry, including discarded replies)."""
+    assistants = [m for m in ctx.messages if m.role == "assistant"]
+    if position >= len(assistants):
+        return "-"
+    stamp = _parse_iso(assistants[position].created_at)
+    if stamp is None or stamp.tzinfo is None:
+        return "-"
+    return _format_elapsed((stamp - job.created_at).total_seconds())
+
+
+def _trace_header(job, ctx: MLContext) -> list[str]:
+    lines = [f"job {job.id} ({job.name}) status={job.status.value} "
+             f"model={job.spec.model} version={ctx.version}",
+             f"created={job.created_at.isoformat()} updated={job.updated_at.isoformat()}"]
+    if job.error:
+        lines.append(f"error: {job.error}")
+    if ctx.summary:
+        lines.append(f"summary: {ctx.summary}")
+    return lines
+
+
+def _render_overview(job, ctx: MLContext, trace: list[dict]) -> str:
+    parse_failures = sum(1 for e in trace if e.get("action") is None)
+    disallowed = sum(1 for m in ctx.messages
+                     if m.role == "tool" and "is not allowed" in m.content)
+    lines = _trace_header(job, ctx)
+    lines.append(
+        f"turns={len(trace)} messages={len(ctx.messages)} "
+        f"parse_failures={parse_failures} disallowed_tool_attempts={disallowed}")
+    lines.append(
+        f"total_prompt_tokens={sum(e.get('prompt_tokens') or 0 for e in trace)} "
+        f"total_completion_tokens={sum(e.get('completion_tokens') or 0 for e in trace)} "
+        f"context_tokens={ctx.state.get('context_tokens')} "
+        f"total_reply_chars={sum(len(e.get('reply') or '') for e in trace)}")
+    rows = []
+    for pos, entry in enumerate(trace):
+        rows.append((str(entry.get("turn")), _compact_action(entry.get("action")),
+                     "-" if entry.get("prompt_tokens") is None
+                     else str(entry["prompt_tokens"]),
+                     "-" if entry.get("completion_tokens") is None
+                     else str(entry["completion_tokens"]),
+                     str(len(entry.get("reply") or "")),
+                     str(len(entry.get("reasoning") or "")),
+                     _turn_elapsed(job, ctx, pos)))
+    widths = [max(len(header), *(len(r[i]) for r in rows)) for i, header in enumerate(
+        ("turn", "action", "prompt_tok", "compl_tok", "reply_ch", "reason_ch", "elapsed"))]
+    fmt = "  ".join(f"{{:{w}s}}" for w in widths)
+    lines.append(fmt.format(*("turn", "action", "prompt_tok", "compl_tok",
+                              "reply_ch", "reason_ch", "elapsed")))
+    lines.extend(fmt.format(*row) for row in rows)
+    return "\n".join(lines)
+
+
+def _render_detail(job, ctx: MLContext, trace: list[dict],
+                   messages: list, show_messages: bool,
+                   lo: int | None, hi: int | None) -> str:
+    lines = _trace_header(job, ctx)
+    if show_messages:
+        if lo is None and hi is None:
+            lines.append("--- messages (all) ---")
+        else:
+            lines.append(f"--- messages [{lo or 1}-{hi if hi is not None else 'end'}] ---")
+        if not messages:
+            lines.append("no messages in range")
+        for i, m in enumerate(messages, start=1):
+            suffix = f" [images: {', '.join(x.get('path', '?') for x in m.images)}]" \
                 if m.images else ""
-            lines.append(f"{m.role}: {m.content}{suffix}")
-    for entry in record["trace"]:
-        if args.turn is not None and entry.get("turn") != args.turn:
-            continue
-        lines.append(f"[turn {entry.get('turn')}] action={entry.get('action')}")
+            lines.append(f"[{lo + i - 1 if lo else i}] {m.role}: {m.content}{suffix}")
+    if lo is None and hi is None:
+        lines.append("--- trace (all turns) ---")
+    else:
+        lines.append(f"--- trace turns [{lo or 1}-{hi if hi is not None else 'end'}] ---")
+    if not trace:
+        lines.append("no turns in range")
+    for entry in trace:
+        meta = ""
+        if entry.get("prompt_tokens") is not None:
+            meta += f" prompt_tokens={entry['prompt_tokens']}"
+        if entry.get("completion_tokens") is not None:
+            meta += f" completion_tokens={entry['completion_tokens']}"
+        action = "None" if entry.get("action") is None else \
+            json.dumps(entry["action"], ensure_ascii=False, default=str)
+        lines.append(f"[turn {entry.get('turn')}] action={action}{meta}")
         if entry.get("reasoning"):
             lines.append(f"  reasoning: {entry['reasoning']}")
         lines.append(f"  reply: {entry.get('reply', '')}")
-    print("\n".join(lines))
+    return "\n".join(lines)
+
+
+def _cmd_trace(args: argparse.Namespace) -> int:
+    from .store import JobNotFoundError
+
+    store = _open_store(args.db)
+    try:
+        job = store.get_job(args.job_id)
+    except JobNotFoundError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    if job.kind.value != "ml":
+        print(f"error: job {job.id} is a {job.kind.value} job; only ML jobs have traces",
+              file=sys.stderr)
+        return 1
+    ctx: MLContext = store.get_ml_context(job.id)
+    trace: list[dict] = ctx.state.get("trace", [])
+    if not trace:
+        print(f"error: job {job.id} has no trace entries yet", file=sys.stderr)
+        return 1
+
+    # Span bounds (1-based, inclusive). --turn is an alias for --from=--to=N
+    # and wins if both are given. --from defaults to 1, --to to the end.
+    if args.turn is not None:
+        lo = hi = args.turn
+    else:
+        lo, hi = args.from_, args.to
+    if (lo is not None and lo < 1) or (hi is not None and hi < 1) \
+            or (lo is not None and hi is not None and lo > hi):
+        print(f"error: bad span --from {lo} --to {hi}; bounds are 1-based "
+              f"and --from must not exceed --to", file=sys.stderr)
+        return 2
+    has_span = lo is not None or hi is not None
+
+    def _in_span(number) -> bool:
+        return (lo is None or number >= lo) and (hi is None or number <= hi)
+
+    selected_trace = [e for e in trace if isinstance(e.get("turn"), int)
+                      and _in_span(e["turn"])]
+    selected_messages = [m for i, m in enumerate(ctx.messages, start=1)
+                         if _in_span(i)] if args.messages else []
+
+    if args.format == "json":
+        record = {
+            "job_id": job.id, "name": job.name, "status": job.status.value,
+            "model": job.spec.model, "summary": ctx.summary, "version": ctx.version,
+            "trace": selected_trace,
+        }
+        if args.messages:
+            record["messages"] = [m.to_dict() for m in selected_messages]
+        text = json.dumps(record, indent=2, ensure_ascii=False)
+    elif has_span or args.messages or args.dump is not None:
+        text = _render_detail(job, ctx, selected_trace, selected_messages,
+                              args.messages, lo, hi)
+    else:
+        text = _render_overview(job, ctx, trace)
+    print(text)
+
+    if args.dump is not None:
+        if args.dump is True:
+            ext = "json" if args.format == "json" else "txt"
+            dest = Path("traces") / f"{job.id}.{ext}"
+        else:
+            dest = Path(args.dump)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text + "\n", encoding="utf-8")
+        print(f"wrote {dest}")
     return 0
 
 
@@ -232,13 +395,21 @@ def build_parser() -> argparse.ArgumentParser:
     show.add_argument("job_id")
     show.set_defaults(func=_cmd_show)
 
-    trace = sub.add_parser("trace", help="dump a job's recorded reasoning trace")
+    trace = sub.add_parser("trace", help="inspect a job's recorded reasoning trace")
     trace.add_argument("job_id")
     trace.add_argument("--format", choices=["text", "json"], default="text")
     trace.add_argument("--turn", type=int, default=None,
-                       help="only this turn number")
+                       help="only this turn number (alias for --from N --to N)")
+    trace.add_argument("--from", dest="from_", type=int, default=None, metavar="A",
+                       help="first turn/message in the span (1-based, inclusive)")
+    trace.add_argument("--to", dest="to", type=int, default=None, metavar="B",
+                       help="last turn/message in the span (1-based, inclusive)")
     trace.add_argument("--messages", action="store_true",
-                       help="also include the canonical conversation messages")
+                       help="also include the canonical conversation messages "
+                            "(the same span slices them by message index)")
+    trace.add_argument("--dump", nargs="?", const=True, default=None, metavar="PATH",
+                       help="also write the detail view to PATH "
+                            "(default: traces/<job_id>.txt, or .json with --format json)")
     trace.set_defaults(func=_cmd_trace)
 
     state = sub.add_parser("state", help="store summary (db, job counts, pods)")

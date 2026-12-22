@@ -20,6 +20,9 @@ reading look certain.
 
 Inputs (read only these):
 - `{transcript}` — the resolved transcription (tools/schema.json format).
+  It is large: read it in pages with `read_file` `start_line` /
+  `max_lines` (a single call is truncated at 8000 chars; follow the
+  `next_start_line` field to continue).
 - `/workspace/out/{stem}.promotions.json` — the pass-1 promotion log
   (every word promoted from uncertain to certain, with reason and crop
   evidence). If this file is missing, that itself is an issue.

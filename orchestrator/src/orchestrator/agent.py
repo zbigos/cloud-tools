@@ -59,6 +59,11 @@ from .store import JobStore
 
 MAX_TOOL_OUTPUT_CHARS = 8000
 
+# How many image attachments stay as data URIs in the wire context.
+# Older ones are evicted (see _wire_messages); the agent re-reads an
+# image with read_image if it needs to look at it again.
+MAX_WIRE_IMAGES = 2
+
 # Consecutive unparseable replies before the run fails fast. A model
 # echoing its prompt or emitting the wrong JSON shape does not recover
 # by being told the same hint 24 times (measured on cookbook jobs).
@@ -87,10 +92,16 @@ Tools (args are exact):
 - write_file {"path": ..., "content": ..., "append": false} -- writes a
   file under /workspace (overwrites by default; pass "append": true to
   add to an existing file). Build large files in several append calls.
-- read_file {"path": ...}
+- read_file {"path": ..., "start_line": N, "max_lines": M} -- read a text
+  file. Long files are truncated at 8000 chars; when the result has
+  "truncated": true, call again with "start_line": <next_start_line>
+  to continue from where you left off ("offset" works as an alias).
 - read_image {"path": ...} -- view an image file under /workspace (jpg,
   png, webp). The image is attached to your next turn; read ONE image at
-  a time, never several in a row, or their order gets confused.
+  a time, never several in a row, or their order gets confused. Only
+  the two most recent images stay visible -- older ones are dropped
+  from context once you've used them; call read_image again to look
+  at an older image again.
 - read_trace {"job_id": ..., "format": "text"|"json"} -- read another
   agent job's trace from the database (its persisted conversation:
   every action, tool result and status report, plus the raw-reply
@@ -591,12 +602,24 @@ class AgentRuntime:
         The store keeps ``{"path": ..., "media_type": ...}`` (relative to
         the job's workspace); the backend wants a ``data:`` URL. Messages
         without path references pass through unchanged.
+
+        Only the most recent ``MAX_WIRE_IMAGES`` image attachments are
+        sent as data URIs; older ones are dropped from the wire copy
+        (the stored ``[image: path]`` marker remains). Without eviction
+        every band/crop read stays in the prompt forever -- a 35-image
+        run reached 133k prompt tokens and a ~16MB request body, which
+        the server rejects (413) and which squats the shared KV pool
+        long after the image was used. The agent re-reads with
+        ``read_image`` if it needs to look at an older image again.
         """
         workspace = self.agents_root / job_id / "workspace"
+        # Indices (in attachment order) of the attachments to keep.
+        attached = [i for i, m in enumerate(messages) if m.images]
+        keep = set(attached[-MAX_WIRE_IMAGES:]) if len(attached) > MAX_WIRE_IMAGES else set(attached)
         out: list[ChatMessage] = []
-        for message in messages:
-            if not any("path" in image for image in message.images):
-                out.append(message)
+        for idx, message in enumerate(messages):
+            if not message.images or idx not in keep:
+                out.append(replace(message, images=()) if message.images else message)
                 continue
             images: list[dict] = []
             for image in message.images:
@@ -695,7 +718,11 @@ class AgentRuntime:
 
     def _dispatch(self, job: Job, sandbox: Sandbox, tool: str, args: dict) -> dict:
         if not self._allowed(job, tool):
-            return {"error": f"tool {tool!r} is not allowed for this job"}
+            allowed = job.spec.allowed_tools or TOOL_NAMES
+            return {"error": f"tool {tool!r} is not allowed for this job. "
+                             f"Your allowed tools are: {', '.join(allowed)}. "
+                             "Do not retry with a different spelling of this "
+                             "tool -- use one of the allowed tools instead."}
         handler = getattr(self, f"_tool_{tool}", None)
         if handler is None:
             return {"error": f"unknown tool {tool!r}; available: {', '.join(TOOL_NAMES)}"}
@@ -720,18 +747,37 @@ class AgentRuntime:
             return {"error": f"no such file: {args['path']}"}
         lines = target.read_text(errors="replace").splitlines(keepends=True)
         try:
-            start = max(0, int(args.get("start_line", 0) or 0))
+            # `offset` is accepted as an alias for start_line: models guess
+            # it naturally, and silently ignoring it just re-serves the
+            # same truncated head of the file.
+            start = max(0, int(args.get("start_line", args.get("offset", 0)) or 0))
             max_lines = args.get("max_lines")
             max_lines = max(1, int(max_lines)) if max_lines is not None else None
         except (TypeError, ValueError):
-            return {"error": "start_line / max_lines must be integers"}
-        window = lines[start:] if max_lines is None else lines[start:start + max_lines]
-        result: dict[str, Any] = {"path": args["path"],
-                                  "content": _truncate("".join(window)),
+            return {"error": "start_line / offset / max_lines must be integers"}
+        window = lines[start:] if max_lines is not None else lines[start:]
+        body = "".join(window)
+        result: dict[str, Any] = {"path": args["path"], "content": body,
                                   "lines": len(lines)}
         if start or max_lines is not None:
             result["start_line"] = start
             result["returned_lines"] = len(window)
+        if len(body) > MAX_TOOL_OUTPUT_CHARS // 2:
+            # Say so plainly, and exactly where to resume: the next call
+            # should use this start_line (re-reading the partial line is
+            # harmless). Without this the agent re-reads the same head.
+            result["truncated"] = True
+            result["total_chars"] = len(body)
+        # Cap the content *inside* the result so the whole serialized
+        # result stays under MAX_TOOL_OUTPUT_CHARS: the loop truncates
+        # serialized tool results, and a hint cut off by that truncation
+        # is worse than no hint at all. Shrink until it fits (JSON
+        # escaping of newlines can double the serialized size).
+        while len(json.dumps(result, ensure_ascii=False)) > MAX_TOOL_OUTPUT_CHARS \
+                and len(result["content"]) > 100:
+            result["content"] = result["content"][: len(result["content"]) // 2]
+            result["truncated"] = True
+            result["next_start_line"] = start + result["content"].count("\n")
         return result
 
     _IMAGE_MEDIA_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -759,9 +805,21 @@ class AgentRuntime:
 
         The trace is the target job's persisted ML context: every message
         in order (system/user prompts, canonical assistant actions, tool
-        results). Nothing is fetched from any gateway or log file. The
-        full trace is written to ``traces/<job_id>.<ext>`` in this job's
-        workspace; the inline ``trace`` field is truncated.
+        results) plus the raw-reply reasoning trace per turn
+        (``ctx.state["trace"]``). Nothing is fetched from any gateway or
+        log file.
+
+        Modes:
+        - ``{"overview": true}``: compact index only -- turn/message
+          counts, totals, and one row per turn (action, prompt/completion
+          tokens, reply/reasoning lengths). No dump is written.
+        - Spans (``start_turn``/``end_turn`` for the trace,
+          ``start_message``/``end_message`` for the conversation, both
+          1-based inclusive): return just that slice inline.
+        - ``dump`` (default true, except in overview mode) writes the
+          requested slice (or the full trace) to ``traces/<job_id>.<ext>``
+          -- or ``dump_to`` when given -- and returns its path. The
+          inline ``trace`` field is truncated either way.
         """
         target_id = str(args.get("job_id", ""))
         if not target_id:
@@ -779,10 +837,8 @@ class AgentRuntime:
             return {"error": f"job {target_id} is a {target.kind.value} job; "
                              "only ML jobs have traces"}
         ctx = self.store.get_ml_context(target_id)
-        # Span selection: start_turn/end_turn slice the raw-reply trace,
-        # start_message/end_message slice the canonical messages (both
-        # inclusive, 1-based). A span returns just that slice inline --
-        # no paging through a dumped file with read_file.
+        all_trace = ctx.state.get("trace", [])
+
         def _slice(items: list, start: Any, end: Any) -> list:
             try:
                 lo = int(start) - 1 if start is not None else 0
@@ -791,29 +847,67 @@ class AgentRuntime:
                 raise ValueError("span bounds must be integers")
             return items[max(0, lo):max(lo, min(hi, len(items)))]
 
+        # -- overview: counts + one index row per turn ---------------------
+        if args.get("overview") and not any(
+                args.get(k) is not None
+                for k in ("start_turn", "end_turn", "start_message", "end_message")):
+            index = [{
+                "turn": e.get("turn"), "action": e.get("action"),
+                "prompt_tokens": e.get("prompt_tokens"),
+                "completion_tokens": e.get("completion_tokens"),
+                "reply_chars": len(e.get("reply") or ""),
+                "reasoning_chars": len(e.get("reasoning") or ""),
+            } for e in all_trace]
+            summary = {
+                "job_id": target.id, "name": target.name,
+                "status": target.status.value, "model": target.spec.model,
+                "summary": ctx.summary, "version": ctx.version,
+                "turns": len(all_trace), "messages": len(ctx.messages),
+                "context_tokens": ctx.state.get("context_tokens"),
+                "total_prompt_tokens": sum(e.get("prompt_tokens") or 0 for e in all_trace),
+                "total_completion_tokens": sum(e.get("completion_tokens") or 0
+                                                for e in all_trace),
+                "index": index,
+            }
+            if fmt == "json":
+                return {"ok": True, **summary}
+            lines = [f"job {target.id} ({target.name}) status={target.status.value} "
+                     f"model={target.spec.model} turns={len(all_trace)} "
+                     f"messages={len(ctx.messages)} "
+                     f"context_tokens={summary['context_tokens']} "
+                     f"total_prompt_tokens={summary['total_prompt_tokens']} "
+                     f"total_completion_tokens={summary['total_completion_tokens']}"]
+            if summary["summary"]:
+                lines.append(f"summary: {summary['summary']}")
+            for row in index:
+                lines.append(
+                    f"  turn {row['turn']}: action={row['action']} "
+                    f"prompt_tokens={row['prompt_tokens']} "
+                    f"completion_tokens={row['completion_tokens']} "
+                    f"reply_chars={row['reply_chars']} "
+                    f"reasoning_chars={row['reasoning_chars']}")
+            return {"ok": True, "job_id": target.id, "name": target.name,
+                    "status": target.status.value, "turns": len(all_trace),
+                    "messages": len(ctx.messages),
+                    "context_tokens": summary["context_tokens"],
+                    "trace": _truncate("\n".join(lines))}
+
+        # -- detail: (possibly spanned) messages + trace -------------------
         try:
             messages = _slice(ctx.messages, args.get("start_message"),
                               args.get("end_message"))
-            trace = _slice(ctx.state.get("trace", []), args.get("start_turn"),
-                           args.get("end_turn"))
+            trace = _slice(all_trace, args.get("start_turn"), args.get("end_turn"))
         except ValueError as e:
             return {"error": str(e)}
         record = {
             "job_id": target.id, "name": target.name, "status": target.status.value,
             "model": target.spec.model, "summary": ctx.summary, "version": ctx.version,
             "messages": [m.to_dict() for m in messages],
-            # Raw replies + reasoning per turn, as recorded by the
-            # runtime (ctx.state["trace"]). This is what shows where an
-            # agent got confused; the canonical messages above do not.
             "trace": trace,
         }
-        dest_dir = sandbox.workspace / "traces"
-        dest_dir.mkdir(parents=True, exist_ok=True)
         if fmt == "json":
-            dest = dest_dir / f"{target_id}.json"
             text = json.dumps(record, ensure_ascii=False, indent=2)
         else:
-            dest = dest_dir / f"{target_id}.txt"
             lines = [f"job {record['job_id']} ({record['name']}) "
                      f"status={record['status']} model={record['model']} "
                      f"version={record['version']}"]
@@ -823,20 +917,37 @@ class AgentRuntime:
                 suffix = f" [images: {', '.join(i.get('path', '?') for i in m.images)}]" \
                     if m.images else ""
                 lines.append(f"{m.role}: {m.content}{suffix}")
-            if record["trace"]:
+            if trace:
                 lines.append("--- raw reply trace (reasoning + verbatim replies) ---")
-                for entry in record["trace"]:
-                    lines.append(f"[turn {entry.get('turn')}] action={entry.get('action')}")
+                for entry in trace:
+                    meta = ""
+                    if entry.get("prompt_tokens") is not None:
+                        meta += f" prompt_tokens={entry['prompt_tokens']}"
+                    if entry.get("completion_tokens") is not None:
+                        meta += f" completion_tokens={entry['completion_tokens']}"
+                    lines.append(f"[turn {entry.get('turn')}] action={entry.get('action')}{meta}")
                     if entry.get("reasoning"):
                         lines.append(f"  reasoning: {entry['reasoning']}")
                     lines.append(f"  reply: {entry.get('reply', '')}")
             text = "\n".join(lines)
-        dest.write_text(text, encoding="utf-8")
-        return {"ok": True, "job_id": target.id, "name": target.name,
-                "status": target.status.value, "messages": len(messages),
-                "trace_entries": len(trace),
-                "path": f"traces/{dest.name}", "format": fmt,
-                "trace": _truncate(text)}
+        result: dict[str, Any] = {
+            "ok": True, "job_id": target.id, "name": target.name,
+            "status": target.status.value, "messages": len(messages),
+            "trace_entries": len(trace), "format": fmt,
+            "trace": _truncate(text)}
+        if args.get("dump", True):
+            dump_to = args.get("dump_to")
+            if dump_to:
+                try:
+                    dest = self._workspace_path(sandbox.workspace, str(dump_to))
+                except ValueError as e:
+                    return {"error": str(e)}
+            else:
+                dest = sandbox.workspace / "traces" / f"{target_id}.{'json' if fmt == 'json' else 'txt'}"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(text, encoding="utf-8")
+            result["path"] = str(dest.relative_to(sandbox.workspace))
+        return result
 
     def _tool_exec(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
         result: ExecResult = sandbox.exec(str(args["command"]),

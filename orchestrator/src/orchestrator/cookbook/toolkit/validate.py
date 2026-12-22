@@ -62,6 +62,10 @@ def main():
                             errors.append(
                                 f"{here}: uncertain {text!r} needs exactly 3 "
                                 f"candidate strings, got {c!r}")
+                        elif len(set(c)) != 3:
+                            errors.append(
+                                f"{here}: uncertain {text!r} candidates must be "
+                                f"3 distinct readings, got {c!r}")
                         elif c and c[0] != text:
                             errors.append(
                                 f"{here}: uncertain {text!r} should equal "

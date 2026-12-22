@@ -10,6 +10,7 @@ runtime stays the only writer of job state):
     cloudctl state
     cloudctl wait <job_id> [--poll 5]
     cloudctl resume <job_id>
+    cloudctl scheduler start|stop|status
     cloudctl archive --name '*trace-review*' | --older-than 4m [--yes]
     cloudctl unarchive --name '*trace-review*' | --all [--yes]
 
@@ -330,6 +331,21 @@ def _cmd_settings(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_scheduler(args: argparse.Namespace) -> int:
+    """Start/stop/report the scheduler flag (the ``scheduler_running``
+    meta setting the daemon's tick consults, same as the UI's
+    ``POST /action/scheduler``). Takes effect on the next tick."""
+    from .server import SCHEDULER_KEY
+    store = _open_store(args.db)
+    if args.action == "status":
+        running = store.get_setting(SCHEDULER_KEY, "0") == "1"
+        print("scheduler running" if running else "scheduler stopped")
+        return 0
+    store.set_setting(SCHEDULER_KEY, "1" if args.action == "start" else "0")
+    print(f"scheduler {'running' if args.action == 'start' else 'stopped'}")
+    return 0
+
+
 def _cmd_wait(args: argparse.Namespace) -> int:
     store = _open_store(args.db)
     while True:
@@ -478,6 +494,12 @@ def build_parser() -> argparse.ArgumentParser:
     resume = sub.add_parser("resume", help="requeue a terminal ML job (resumes from context)")
     resume.add_argument("job_id")
     resume.set_defaults(func=_cmd_resume)
+
+    scheduler = sub.add_parser("scheduler",
+                               help="start, stop or report the scheduler "
+                                    "(writes the scheduler_running setting)")
+    scheduler.add_argument("action", choices=["start", "stop", "status"])
+    scheduler.set_defaults(func=_cmd_scheduler)
 
     archive = sub.add_parser(
         "archive", help="flag jobs as archived (hidden from dashboard, kept in /archive)")

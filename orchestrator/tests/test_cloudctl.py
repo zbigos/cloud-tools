@@ -348,3 +348,17 @@ def test_cloudctl_settings_round_trip(db):
     assert main(["--db", str(store.path), "settings", "nope", "1"]) == 2
     assert main(["--db", str(store.path), "settings", "archive_threshold_h", "12"]) == 0
     assert app.archive_threshold_h() == 12.0
+
+
+def test_cloudctl_scheduler_start_stop_status(db):
+    store, capsys = db
+    app = OrchestratorApp(store)
+    assert main(["--db", str(store.path), "scheduler", "status"]) == 0
+    assert "stopped" in capsys.readouterr().out
+    assert main(["--db", str(store.path), "scheduler", "start"]) == 0
+    assert "running" in capsys.readouterr().out
+    assert app.scheduler_running() is True
+    assert main(["--db", str(store.path), "scheduler", "status"]) == 0
+    assert "running" in capsys.readouterr().out
+    assert main(["--db", str(store.path), "scheduler", "stop"]) == 0
+    assert app.scheduler_running() is False

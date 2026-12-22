@@ -123,7 +123,9 @@ _TOOL_DOCS: dict[str, str] = {
   image file under /workspace (jpg, png, webp). Images live in a
   10-slot pool you manage: pass "slot" (1-10) to place one, or omit
   it to take the first free slot, and a "comment" saying what it is
-  (e.g. "band 3, lines 5-6"). Only pooled images are visible, so keep
+  (e.g. "band 3, lines 5-6"). If a named slot is occupied and another
+  is free, the image is placed in the free slot instead and the
+  result says so ("relocated"). Only pooled images are visible, so keep
   related views together (a wide band and its zoom in neighbouring
   slots). Read ONE image at a time, never several in a row. Reading
   an 11th image fails -- evict first. Results report the pool.""",
@@ -991,6 +993,8 @@ class AgentRuntime:
         size = self._pool_size(job)
         pool = self._pool(job)
         rel = str(Path(args["path"]))
+        relocated_from: int | None = None
+        relocated_over: str | None = None
         slot = args.get("slot")
         if slot is not None:
             try:
@@ -1000,13 +1004,26 @@ class AgentRuntime:
             if not 1 <= slot <= size:
                 return {"error": f"slot must be 1..{size}, got {slot}"}
             existing = pool[slot - 1]
-            if isinstance(existing, dict) and existing and existing.get("path") != rel:
-                return {"error": f"slot {slot} already holds {existing['path']}; "
-                                 "evict it with evict_image first, or pick a free slot"}
             if isinstance(existing, dict) and existing and existing.get("path") == rel:
                 return {"ok": True, "path": rel, "slot": slot,
                         "note": "already in the pool; no change",
                         "pool": self._pool_summary(pool)}
+            if isinstance(existing, dict) and existing:
+                # Occupied by a different image: relocate to the first
+                # free slot instead of failing -- the agent usually just
+                # misremembered which slot was free. Only fail when the
+                # pool really is full.
+                free = [i for i, e in enumerate(pool) if not (isinstance(e, dict) and e)]
+                if not free:
+                    return {"error": f"slot {slot} already holds {existing['path']} "
+                                     f"and the image pool is full ({size}/{size}) -- "
+                                     "evict some slots with evict_image first, "
+                                     "several at once, not one by one (each "
+                                     "single eviction breaks the cached prompt "
+                                     "prefix and costs a full re-evaluation). "
+                                     f"Current pool: {self._pool_summary(pool)}"}
+                relocated_from, relocated_over = slot, existing["path"]
+                slot = free[0] + 1
         else:
             free = [i for i, e in enumerate(pool) if not (isinstance(e, dict) and e)]
             if not free:
@@ -1045,6 +1062,12 @@ class AgentRuntime:
                 "bytes": target.stat().st_size, "media_type": media_type,
                 "note": f"image in pool slot {slot}; visible from your next turn",
                 "pool": self._pool_summary(pool)}
+        if relocated_from is not None:
+            result["relocated"] = {"requested_slot": relocated_from,
+                                   "occupied_by": relocated_over}
+            result["note"] = (f"requested slot {relocated_from} already held "
+                              f"{relocated_over}, so this image went into free "
+                              f"slot {slot} instead; visible from your next turn")
         if warning:
             result["warning"] = warning
         return result

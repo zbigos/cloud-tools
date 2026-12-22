@@ -929,6 +929,34 @@ def test_read_image_reread_warning(tmp_path):
     assert "duplicate view" in results[1].content
 
 
+def test_read_image_occupied_slot_relocates_to_free_slot(tmp_path):
+    """Naming an occupied slot with a free slot elsewhere relocates
+    instead of erroring, and the result reports the swap."""
+    replies = [
+        json.dumps({"tool": "write_file",
+                    "args": {"path": "a.jpg", "content": "fake"}}),
+        json.dumps({"tool": "write_file",
+                    "args": {"path": "b.jpg", "content": "fake"}}),
+        json.dumps({"tool": "read_image",
+                    "args": {"path": "a.jpg", "slot": 1, "comment": "first"}}),
+        json.dumps({"tool": "read_image",
+                    "args": {"path": "b.jpg", "slot": 1, "comment": "second"}}),
+        json.dumps({"final": "done"}),
+    ]
+    store, backend, runtime = _runtime(tmp_path, replies)
+    done = runtime.run(_ml_job(store).id)
+    assert done.status is JobStatus.SUCCEEDED
+    results = [m for m in store.get_ml_context(done.id).messages
+               if m.name == "read_image"]
+    assert '"slot": 1' in results[0].content
+    assert "relocated" in results[1].content
+    assert '"requested_slot": 1' in results[1].content
+    assert '"occupied_by": "a.jpg"' in results[1].content
+    assert '"slot": 2' in results[1].content
+    pool = store.get_ml_context(done.id).state["image_pool"]
+    assert pool[0]["path"] == "a.jpg" and pool[1]["path"] == "b.jpg"
+
+
 def test_find_uncertain_lists_uncertain_words(tmp_path):
     data = {"recipes": [{"sections": [{"heading": "Składniki", "lines": [
         {"words": [{"text": "mąki", "status": "certain"},

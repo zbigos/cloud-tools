@@ -10,11 +10,14 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+from .daemon import AlreadyRunning, InstanceLock, serve
+from .db_schema import DatabaseTooNewError
 from .podctl_client import PodctlClient
 from .server import OrchestratorApp, make_server
-from .store import JobStore
+from .store import JobStore, default_db_path
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -42,6 +45,16 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        with InstanceLock(Path(args.db).expanduser() if args.db else default_db_path()):
+            serve(*build(args))
+    except (AlreadyRunning, DatabaseTooNewError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def build(args: argparse.Namespace) -> tuple[OrchestratorApp, ThreadingHTTPServer]:
     store = JobStore(args.db) if args.db else JobStore()
     client = PodctlClient(args.podctl)
     executor = None
@@ -64,14 +77,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"orchestrator on http://{args.host}:{server.server_address[1]} "
           f"(db: {store.path}, scheduler {'running' if app.scheduler_running() else 'stopped'})",
           flush=True)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server._stop.set()  # type: ignore[attr-defined]
-        server.server_close()
-    return 0
+    return app, server
 
 
 if __name__ == "__main__":

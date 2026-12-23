@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from http.server import ThreadingHTTPServer
 from typing import TYPE_CHECKING, Any
@@ -19,12 +20,36 @@ from .web_guard import GuardedHandler, subscriber_fields
 if TYPE_CHECKING:
     from .server import OrchestratorApp as App
 
+log = logging.getLogger(__name__)
+
 
 def _error_page(message: str) -> bytes:
     return render("error.html", {"message": _esc(message)}).encode()
 
 
 # ------------------------------------------------------------------ HTTP ---
+
+MAX_FORM = 4 << 20
+
+
+class _Form(dict[str, str]):
+    """Form fields. A missing one is the sender's mistake, not ours."""
+
+    def __missing__(self, field: str) -> str:
+        raise ValueError(f"the field {field!r} is missing")
+
+
+def _number(text: str, name: str, *, low: int, high: int) -> int:
+    if not text.strip().isascii() or not text.strip().isdigit() or not low <= int(text[:20]) <= high:
+        raise ValueError(f"{name} must be a whole number from {low} to {high}, got {text[:40]!r}")
+    return int(text)
+
+
+def _choice(value: str, yes: str, no: str) -> bool:
+    if value not in (yes, no):
+        raise ValueError(f"value must be {yes!r} or {no!r}, got {value!r}")
+    return value == yes
+
 
 def make_handler(app: App) -> type[GuardedHandler]:
     class Handler(GuardedHandler):
@@ -45,9 +70,12 @@ def make_handler(app: App) -> type[GuardedHandler]:
                 self._send(json.dumps(app.state(), indent=2).encode(), "application/json")
             elif urlparse(self.path).path == "/api/notifications":
                 query = parse_qs(urlparse(self.path).query)
-                jobs = app.store.list_notifications(
-                    job_id=query.get("job_id", [None])[0],
-                    limit=int(query.get("limit", ["50"])[0]))
+                try:
+                    limit = _number(query.get("limit", ["50"])[0], "limit", low=1, high=1000)
+                except ValueError as exc:
+                    self._send(json.dumps({"error": str(exc)}).encode(), "application/json", 400)
+                    return
+                jobs = app.store.list_notifications(job_id=query.get("job_id", [""])[0] or None, limit=limit)
                 self._send(json.dumps([n.to_dict() for n in jobs], indent=2).encode(),
                            "application/json")
             elif urlparse(self.path).path == "/notifications":
@@ -81,11 +109,10 @@ def make_handler(app: App) -> type[GuardedHandler]:
 
         def do_POST(self) -> None:
             action = urlparse(self.path).path.removeprefix("/action/")
-            length = int(self.headers.get("Content-Length") or 0)
-            parsed = parse_qs(self.rfile.read(length).decode())
-            form = {k: v[0] for k, v in parsed.items()}
             try:
-                self._dispatch(action, form, parsed)
+                length = _number(self.headers.get("Content-Length") or "0", "Content-Length", low=0, high=MAX_FORM)
+                parsed = parse_qs(self.rfile.read(length).decode())
+                self._dispatch(action, _Form((k, v[0]) for k, v in parsed.items()), parsed)
             except (ValueError, JobError) as exc:
                 self._send(_error_page(str(exc)), "text/html; charset=utf-8", 400)
                 return
@@ -96,11 +123,11 @@ def make_handler(app: App) -> type[GuardedHandler]:
         def _dispatch(self, action: str, form: dict[str, str],
                       multi: dict[str, list[str]]) -> None:
             if action == "scheduler":
-                app.set_scheduler_running(form["value"] == "start")
+                app.set_scheduler_running(_choice(form["value"], "start", "stop"))
             elif action == "archive-threshold":
                 app.set_archive_threshold_h(float(form["hours"]))
             elif action == "auto_pod_creation":
-                app.set_auto_pod_creation(form["value"] == "on")
+                app.set_auto_pod_creation(_choice(form["value"], "on", "off"))
             elif action == "kickoff-pod":
                 app.kick_off_pod(
                     model=form["model"], shape=form["shape"],
@@ -115,11 +142,14 @@ def make_handler(app: App) -> type[GuardedHandler]:
                 app.router.add_subscriber(
                     **subscriber_fields(form, multi, app.store.path.parent / "chat"))
             elif action == "toggle-subscriber":
-                app.router.set_enabled(form["sub_id"], form["value"] == "on")
+                app.router.set_enabled(form["sub_id"], _choice(form["value"], "on", "off"))
             elif action == "delete-subscriber":
                 app.router.remove(form["sub_id"])
             elif action == "retry-notification":
-                app.router.retry(form["notification_id"])
+                try:
+                    app.router.retry(form["notification_id"])
+                except KeyError as exc:
+                    raise ValueError(str(exc.args[0])) from None
             elif action == "new-ml-job":
                 app.create_ml_job(
                     prompt=form["prompt"], model=form["model"],
@@ -139,8 +169,13 @@ def make_server(app: App, host: str = "127.0.0.1", port: int = 8080) -> Threadin
     server._stop = threading.Event()  # type: ignore[attr-defined]
 
     def _scheduler_loop() -> None:
-        while not server._stop.wait(app.tick_seconds):  # type: ignore[attr-defined]
-            app.tick()
+        while True:  # the first tick comes at once: after a restart there may be jobs to pick up
+            try:
+                app.tick()
+            except Exception:  # e.g. the database is locked; this thread must never die
+                log.exception("tick failed; trying again")
+            if server._stop.wait(app.tick_seconds):  # type: ignore[attr-defined]
+                return
 
     server._scheduler_thread = threading.Thread(target=_scheduler_loop, daemon=True)  # type: ignore[attr-defined]
     server._scheduler_thread.start()  # type: ignore[attr-defined]

@@ -4,10 +4,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import signal
 import sys
+import time
 from dataclasses import replace
+from datetime import datetime, timezone
 
 from . import settings
+from .agent_resume import grant_new_turns
+from .daemon import InstanceLock
+from .heartbeat import TICK_KEY, current_daemon
 from .ledger import Ledger
 from .pools import budget_holder, cost_info
 from .store import JobError, JobStore
@@ -91,11 +98,35 @@ def cmd_resume(args: argparse.Namespace) -> int:
         raise ValueError(f"the pod of job {args.job_id} is still being cleaned up; try again in a moment")
     job = store.requeue(args.job_id)
     if job.kind.value == "ml":
+        grant_new_turns(store, job.id)
         print(f"{job.id[:8]} {job.name} -> {job.status.value} (resumes from "
               f"{len(store.get_ml_context(job.id).messages)} persisted messages)")
     else:
         print(f"{job.id[:8]} {job.name} -> {job.status.value}")
     return 0
+
+
+def cmd_restart(args: argparse.Namespace) -> int:
+    """Make the daemon load the code now on disk. Running jobs are not disturbed."""
+    store = _store(args)
+    before, pid = current_daemon(store), InstanceLock(store.path).holder()
+    if before is None or pid is None:
+        print(f"no daemon is running on {store.path}", file=sys.stderr)
+        return 1
+    asked_at = datetime.now(timezone.utc).isoformat()
+    os.kill(pid, signal.SIGHUP)
+    deadline = time.monotonic() + args.timeout
+    while time.monotonic() < deadline:
+        now, last_tick = current_daemon(store), store.get_setting(TICK_KEY) or ""
+        if now and now["started_at"] > asked_at and last_tick > now["started_at"]:
+            print(f"restarted: pid {now['pid']}, {now['url']}, {now['reattached']} running CPU job(s) reattached")
+            return 0
+        time.sleep(0.1)
+    still = InstanceLock(store.path).holder()
+    print("the daemon did not come back within "
+          f"{args.timeout:g}s; " + (f"pid {still} is still running, see its log" if still else
+                                    "it is not running, start it by hand. CPU jobs go on without it"), file=sys.stderr)
+    return 1
 
 
 def add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -122,3 +153,7 @@ def add_commands(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> No
     resume = sub.add_parser("resume", help="queue a terminal job again (an agent resumes from its context)")
     resume.add_argument("job_id")
     resume.set_defaults(func=cmd_resume)
+
+    restart = sub.add_parser("restart", help="restart the daemon with the code now on disk, without disturbing jobs")
+    restart.add_argument("--timeout", type=float, default=60.0, help="seconds to wait for it to come back")
+    restart.set_defaults(func=cmd_restart)

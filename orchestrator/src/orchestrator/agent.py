@@ -49,6 +49,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
+from .agent_resume import TURNS_USED, AgentSession
 from .agent_spawn import (TOOL_ALIASES, canonical_tools, collect_child_outputs,
                           spawn_cpu_job, spawn_ml_job)
 from .ml import ChatMessage
@@ -71,10 +72,8 @@ IMAGE_POOL_SIZE = 10
 # by being told the same hint 24 times (measured on cookbook jobs).
 MAX_CONSECUTIVE_PARSE_FAILURES = 3
 
-# Consecutive loop-detected replies before the run fails fast. Loop
-# detection is runtime-enforced (see _detect_loop), not a prompt plea:
-# the model was observed spiralling on a repeated word for a whole turn
-# despite an anti-loop rule in the prompt.
+# Consecutive loop-detected replies before the run fails fast (see
+# _detect_loop): an anti-loop rule in the prompt did not prevent them.
 MAX_CONSECUTIVE_LOOPS = 3
 # Same action (tool + args) dispatched this many times in a row is a
 # loop too -- the tool result already told it the call failed/changed
@@ -628,7 +627,11 @@ class AgentRuntime:
                         spec.allowed_tools or None,
                         max_trajectory_attachments=spec.max_trajectory_attachments)))
             self.store.append_message(job_id, ChatMessage("user", spec.prompt))
-            ctx = self.store.get_ml_context(job_id)
+        session = AgentSession(self.store, job_id)  # settles whatever an interrupted run left open
+        if session.final is not None:
+            self._finish(job, session.final)
+            return self.store.get_job(job_id)
+        ctx = self.store.get_ml_context(job_id)
 
         workspace = self.agents_root / job_id / "workspace"
         stage = StageContext()
@@ -641,7 +644,6 @@ class AgentRuntime:
                 stage = prepared
         self._stages[job_id] = stage
         sandbox = self._sandbox_factory(workspace, ro_binds=stage.ro_binds)
-        turn = 0
         parse_failures = 0
         loop_failures = 0
         last_action_key: str | None = None
@@ -651,7 +653,9 @@ class AgentRuntime:
             # (e.g. raise max_turns) on a job that is already running.
             job = self.store.get_job(job_id)
             spec = job.spec
-            if spec.max_turns is not None and turn >= spec.max_turns:
+            if session.is_over(job):
+                return job
+            if spec.max_turns is not None and session.turns_counted >= spec.max_turns:
                 return self._fail(job, f"max_turns ({spec.max_turns}) exceeded")
             try:
                 reply_obj = self.backend.complete(
@@ -659,7 +663,10 @@ class AgentRuntime:
                     job_id=job_id)
             except Exception as e:  # backend down, script exhausted, ...
                 return self._fail(job, f"chat backend error: {e}")
-            turn += 1
+            session.turn = turn = session.turn + 1
+            job = self.store.get_job(job_id)
+            if session.is_over(job):  # cancelled while the model was thinking: don't act on it
+                return job
             reply = reply_obj.content
             loop = _detect_loop(reply) or _detect_fuzzy_loop(reply)
             if loop is not None:
@@ -705,12 +712,9 @@ class AgentRuntime:
             try:
                 action = _extract_json(reply)
             except ValueError:
-                # Store a marker, not the raw reply: raw generations carry
-                # chat-template control tokens and prompt echoes that the
-                # model then imitates in later turns. The raw reply (and
-                # any separately reported reasoning) is recorded in the
-                # persisted trace (ctx.state["trace"]) so the run can be
-                # inspected after the fact without polluting history.
+                # Store a marker, not the raw reply: the model imitates the
+                # control tokens and prompt echoes in it. The raw reply and
+                # its reasoning are in the trace (ctx.state["trace"]).
                 parse_failures += 1
                 self._record_trace(job_id, turn, reply_obj, action=None)
                 if parse_failures >= MAX_CONSECUTIVE_PARSE_FAILURES:
@@ -788,6 +792,7 @@ class AgentRuntime:
         trace = list(ctx.state.get("trace", []))
         trace.append(entry)
         ctx.state["trace"] = trace[-50:]
+        ctx.state[TURNS_USED] = turn
         if reply_obj.prompt_tokens is not None:
             # Latest real context size, for the dashboard's Agents table.
             ctx.state["context_tokens"] = reply_obj.prompt_tokens
@@ -810,12 +815,6 @@ class AgentRuntime:
         image again.
         """
         workspace = self.agents_root / job_id / "workspace"
-        # Only images still in the agent's pool go out as data URIs.
-        # Evicted attachments keep their "[image: path]" marker text
-        # but lose the pixels -- the agent re-reads with read_image if
-        # it needs to look at one again. Without the pool, every band
-        # and crop read stayed in the prompt forever (133k tokens and
-        # a ~16MB request body on one real page).
         pool = self._pool(self.store.get_job(job_id))
         pooled = {entry["path"] for entry in pool if isinstance(entry, dict) and entry}
         out: list[ChatMessage] = []
@@ -857,20 +856,20 @@ class AgentRuntime:
         return job
 
     def _fail(self, job: Job, error: str) -> Job:
+        job = self.store.get_job(job.id)
+        if job.is_terminal:  # cancelled meanwhile
+            return job
         ctx = self.store.get_ml_context(job.id)
         ctx.summary = f"FAILED: {error}"
         self.store.set_ml_context(job.id, ctx)
-        if not job.is_terminal:
-            self._transition(job.id, JobStatus.FAILED, error=error)
-        return self.store.get_job(job.id)
+        return self._transition(job.id, JobStatus.FAILED, error=error)
 
     def _finish(self, job: Job, summary: str) -> None:
         ctx = self.store.get_ml_context(job.id)
         ctx.summary = summary
         self.store.set_ml_context(job.id, ctx)
         collect_child_outputs(self.store, self.agents_root, job)
-        if not job.is_terminal:
-            self._transition(job.id, JobStatus.SUCCEEDED)
+        self._transition(job.id, JobStatus.SUCCEEDED)
 
     def _allowed(self, job: Job, tool: str) -> bool:
         """``tool`` is a canonical name; ``allowed_tools`` may use aliases."""

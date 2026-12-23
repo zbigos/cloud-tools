@@ -282,8 +282,9 @@ class JobStore:
                              "can't run again; let the agent start a new one")
         with self._connect() as conn:
             conn.execute(
-                "UPDATE jobs SET status = ?, error = NULL, exit_code = NULL, "
-                "finished_at = NULL, updated_at = ? WHERE id = ?",
+                "UPDATE jobs SET status = ?, error = NULL, exit_code = NULL, finished_at = NULL, "
+                "updated_at = ?, pod_key = (SELECT pod_key FROM pods WHERE pods.pod_key = jobs.pod_key "
+                "AND pods.status != 'terminated') WHERE id = ?",
                 (JobStatus.QUEUED.value, _iso(_now()), job_id))
             conn.commit()
         return self.get_job(job_id)
@@ -454,20 +455,18 @@ class JobStore:
         with self._connect() as conn:
             return [self._pod_from_row(r) for r in conn.execute(sql, params)]
 
-    def find_pod_for(self, model: str, *, capacity: int | None = None) -> Pod | None:
-        """Oldest live pod for ``model`` with a free job slot, if any.
+    def waits_for_child(self, job_id: str) -> bool:
+        """Does this agent have a live child agent? Then it doesn't count as using the model:
+        a child could wait forever for the slot its own parent holds."""
+        return any(c.kind is JobKind.ML and not c.is_terminal for c in self.children(job_id))
 
-        This is how the orchestrator names pods by load: reuse a pod until
-        it holds ``capacity`` (default: the pod's own ``max_jobs``) live
-        ML jobs, then create the next one. Returns ``None`` when every
-        live pod for the model is full (or none exists yet).
-        """
+    def find_pod_for(self, model: str) -> Pod | None:
+        """Oldest live pod for ``model`` with a free slot (see ``Pod.max_jobs``), if any."""
         for pod in self.list_pods(model=model):
-            if pod.status not in (PodStatus.PROVISIONING, PodStatus.RUNNING):
-                continue
-            live = [j for j in self.list_jobs(pod_key=pod.pod_key) if not j.is_terminal]
-            if len(live) < (capacity if capacity is not None else pod.max_jobs):
-                return pod
+            if pod.status in (PodStatus.PROVISIONING, PodStatus.RUNNING):
+                busy = [j for j in self.jobs_by_pod(pod.pod_key) if not j.is_terminal]
+                if sum(not self.waits_for_child(j.id) for j in busy) < pod.max_jobs:
+                    return pod
         return None
 
     def assign_pod(self, job_id: str, pod_key: str) -> Job:
@@ -477,7 +476,7 @@ class JobStore:
             raise ValueError(f"job {job_id} is a {job.kind.value} job; pods are for ML jobs")
         if pod.model != job.spec.model:  # type: ignore[attr-defined]
             raise ValueError(f"job {job_id} needs model {job.spec.model}, pod {pod_key} serves {pod.model}")  # type: ignore[attr-defined]
-        if job.pod_key is not None and job.pod_key != pod_key:
+        if job.pod_key not in (None, pod_key) and not self.get_pod(job.pod_key).is_terminal:  # type: ignore[arg-type]
             raise ValueError(f"job {job_id} is already on pod {job.pod_key}")
         with self._connect() as conn:
             # Adopted pods already have an instance: the job inherits it,

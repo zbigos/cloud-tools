@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 from orchestrator.cpu import CPUJobSpec
+from orchestrator.daemon import InstanceLock
 from orchestrator.executor import PodctlExecutor
 from orchestrator.server import OrchestratorApp
 from orchestrator.store import JobStore, default_db_path
@@ -44,9 +45,10 @@ def main(argv: list[str] | None = None) -> int:
     # The watch loop needs dispatch: auto_pod_creation gates CPU jobs too.
     app.set_auto_pod_creation(True)
     app.set_scheduler_running(True)
-    while not all(j.is_terminal for j in (store.get_job(j.id) for j in jobs)):
-        app.tick()
-        time.sleep(2)
+    with InstanceLock(store.path):  # not next to a running daemon: use --submit-only for that
+        while not all(j.is_terminal for j in (store.get_job(j.id) for j in jobs)) or app.ledger.open_runs():
+            app.tick()
+            time.sleep(2)
     for job in jobs:
         final = store.get_job(job.id)
         print(f"{final.name}: {final.status.value} exit={final.exit_code} error={final.error}")

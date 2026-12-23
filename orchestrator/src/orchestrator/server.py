@@ -34,12 +34,14 @@ from .deadlines import Deadlines
 from .discover import ExternalPod
 from .dispatch import Dispatcher
 from .executor import PodctlExecutor
+from .heartbeat import Heartbeat
 from .ledger import Ledger
 from .ml import MLJobSpec
 from .notifications import Event, Router
 from .pod_listing import PodListing
 from .podctl_client import PodctlClient
 from .pods import Pod, PodSpec, PodStatus
+from .reconcile import count_running, settle_untracked
 from .schema import Job, JobKind, JobStatus, LifetimeMode
 from .scheduler import DryRunBackend, PodBackend, Scheduler
 from .state_view import build_state
@@ -73,6 +75,7 @@ class OrchestratorApp(Scheduler):
         self.cpu_executor = cpu_executor
         self.agent_runtime = agent_runtime
         self._ml_workers = set()
+        self.heartbeat = Heartbeat(store, tick_seconds)
         self.ledger = Ledger(store)
         self.podctl = podctl or (cpu_executor.client if cpu_executor else PodctlClient())
         self.listing = PodListing(self.podctl, discover, discovery_ttl)
@@ -85,6 +88,11 @@ class OrchestratorApp(Scheduler):
             self.dispatcher = Dispatcher(store, self.ledger, self.cpu_jobs,
                                          Deadlines(store, self.ledger, self.podctl, clock), cpu_executor,
                                          transition=self._transition, clock=clock)
+            settle_untracked(store, self.ledger, transition=self._transition, clock=clock)
+
+    def running_cpu_jobs(self) -> int:
+        """How many podctl processes are at work, whoever started them."""
+        return count_running(self.ledger, self.cpu_jobs) if self.cpu_jobs else 0
 
     @property
     def dry_run(self) -> bool:
@@ -121,8 +129,11 @@ class OrchestratorApp(Scheduler):
     # -- notifications -----------------------------------------------------------
     def _transition(self, job_id: str, status: JobStatus, *, error: str | None = None,
                     exit_code: int | None = None) -> Job:
-        """Move a job and tell subscribers. All scheduler transitions go here."""
+        """Move a job and, if that changed anything, tell subscribers. All transitions go here."""
+        before = self.store.get_job(job_id).status
         job = self.store.update_status(job_id, status, error=error, exit_code=exit_code)
+        if before is status:
+            return job
         self.router.emit(Event.JOB_STATUS, f"job {job.name or job_id} ({job.kind.value}) -> {status.value}",
                          job_id=job.id, kind=job.kind,
                          payload={"status": status.value, "progress_pct": job.progress_pct,

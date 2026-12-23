@@ -200,6 +200,31 @@ cloudctl settings               # all settings; `settings <key> <value>` changes
 
 If something looks wrong, see [docs/runbook.md](../docs/runbook.md).
 
+## Restarting
+
+The daemon can be stopped, killed or upgraded at any moment. CPU jobs run in their own
+processes and go on without it; agents continue from their last saved turn.
+
+```bash
+cloudctl restart       # after an update: loads the new code, reports what it picked up again
+```
+
+That sends SIGHUP. The daemon checks that the new code can be imported (if not, it logs why
+and stays), then replaces itself, keeping its pid. SIGTERM and Ctrl-C exit at once. Closing
+the terminal it runs in is also a SIGHUP, so that restarts it rather than ending it.
+
+On start it settles, follows again, cleans up after or queues again every CPU job that was
+going; [the runbook](../docs/runbook.md#restarting-the-daemon) has the details.
+
+An agent that was in the middle of a tool call is told that the call was interrupted and
+that it should check before repeating it. `max_turns` keeps counting across restarts; only
+`cloudctl resume` starts the count again.
+
+Only one daemon can use a database; a second one exits with a message. The dashboard shows
+NOT RESPONDING if the scheduler hasn't ticked for a minute, and the last error it hit.
+
+Under systemd the unit needs `KillMode=process`, see the runbook for an example.
+
 ## Notifications
 
 `orchestrator/notifications.py`: the scheduler and job creation emit
@@ -298,7 +323,8 @@ python -m orchestrator.cookbook run /tmp/synth.png --parallel 2 \
 `run_pages` caps concurrency at 3 ML jobs (the serving pod's slots
 usually bind first), and the scheduler enforces a global in-flight cap
 of 1 ML agent job by default (`cloudctl settings max_in_flight_ml N`)
-so UI-queued jobs obey the same GPU limit. `read_trace` reads another
+so UI-queued jobs obey the same GPU limit. An agent with a live child agent
+doesn't count, or the child could never start. `read_trace` reads another
 ML job's trace from the database only (persisted ML context);
 trace-review jobs use it to report where a previous agent got
 confused.

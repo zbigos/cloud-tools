@@ -796,7 +796,7 @@ def test_job_status_wait_s_blocks_and_reports(tmp_path):
         notify_progress=lambda jid, pct: store.set_progress(jid, pct),
         sandbox_factory=FakeSandbox, agents_root=tmp_path / "agents")
     started = time.monotonic()
-    runtime2.run(job.id)
+    runtime2.run(store.reopen(job.id).id)
     assert time.monotonic() - started >= 0.2
     tool_msgs = [m.content for m in store.get_ml_context(job.id).messages
                  if m.role == "tool" and m.name == "job_status"]

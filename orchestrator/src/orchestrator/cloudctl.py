@@ -1,7 +1,6 @@
 """``cloudctl``: inspect and drive the orchestrator from the terminal.
 
-Works on the database, next to the daemon. Commands that steer the daemon
-are in ``cloudctl_ops.py``:
+Works on the database. Commands that steer the daemon are in ``cloudctl_ops.py``:
 
     cloudctl jobs [--status running] [--kind ml] [--limit 20]
     cloudctl show <job_id>
@@ -12,6 +11,7 @@ are in ``cloudctl_ops.py``:
     cloudctl resume <job_id>
     cloudctl budget <job_id> [<dollars>]
     cloudctl settings [<key> <value>]
+    cloudctl restart
     cloudctl scheduler start|stop|status
     cloudctl archive --name '*trace-review*' | --older-than 4m [--yes]
     cloudctl unarchive --name '*trace-review*' | --all [--yes]

@@ -37,7 +37,6 @@ import base64
 import http.client
 import json
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -50,9 +49,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-from .cpu import CPUJobSpec
-from .ml import MLJobSpec, ChatMessage
+from .agent_spawn import (TOOL_ALIASES, canonical_tools, collect_child_outputs,
+                          spawn_cpu_job, spawn_ml_job)
+from .ml import ChatMessage
 from .notifications import Event, Router
+from .paths import find_escaping_link, is_plain_name, resolve_inside
 from .sandbox import BwrapSandbox, ExecResult, Sandbox
 from .schema import Job, JobKind, JobStatus
 from .store import JobStore
@@ -207,8 +208,6 @@ _TOOL_DOCS: dict[str, str] = {
 }
 
 TOOL_NAMES = tuple(_TOOL_DOCS)
-# MLJobSpec.allowed_tools may use the older short name for spawning.
-TOOL_ALIASES = {"cpu_job": "spawn_cpu_job", "ml_job": "spawn_ml_job"}
 
 
 def build_system_prompt(allowed_tools: Iterable[str] | None = None,
@@ -218,7 +217,7 @@ def build_system_prompt(allowed_tools: Iterable[str] | None = None,
     The read_image doc's slot numbers follow ``max_trajectory_attachments``
     (the pool size) when it differs from the default."""
     if allowed_tools:
-        wanted = {TOOL_ALIASES.get(t, t) for t in allowed_tools}
+        wanted = canonical_tools(allowed_tools)
         docs = [f"- {_TOOL_DOCS[name]}" for name in TOOL_NAMES if name in wanted]
     else:
         docs = [f"- {_TOOL_DOCS[name]}" for name in TOOL_NAMES]
@@ -231,10 +230,6 @@ def build_system_prompt(allowed_tools: Iterable[str] | None = None,
 
 
 DEFAULT_SYSTEM_PROMPT = build_system_prompt()
-
-# How many ML generations below a root job may spawn further ML jobs:
-# root -> child -> grandchild is allowed; the grandchild may not spawn.
-MAX_ML_SPAWN_DEPTH = 2
 
 
 # ---------------------------------------------------------------- backends --
@@ -832,7 +827,12 @@ class AgentRuntime:
                 if "path" in image and image["path"] not in pooled:
                     continue  # evicted from the pool: marker text only
                 if "path" in image:
-                    data = (workspace / image["path"]).read_bytes()
+                    # Resolve again: the agent may have replaced the file with a symlink.
+                    try:
+                        data = self._workspace_path(workspace, image["path"]).read_bytes()
+                    except (OSError, ValueError):
+                        message = replace(message, content=message.content + " [image unavailable]")
+                        continue
                     images.append({"url": "data:"
                                          f"{image['media_type']};base64,"
                                          + base64.b64encode(data).decode(),
@@ -867,66 +867,23 @@ class AgentRuntime:
         ctx = self.store.get_ml_context(job.id)
         ctx.summary = summary
         self.store.set_ml_context(job.id, ctx)
-        self._collect_child_outputs(job)
+        collect_child_outputs(self.store, self.agents_root, job)
         if not job.is_terminal:
             self._transition(job.id, JobStatus.SUCCEEDED)
 
-    def _collect_child_outputs(self, job: Job) -> None:
-        """Copy a finished child's workspace into its parent's workspace.
-
-        Children run in isolated workspaces the parent cannot see, so on
-        success their files land in the parent's ``children/<job_id>/``
-        where the parent can read_file them (e.g. a panel SVG to stitch).
-        Best-effort: a collection failure must not fail a job that just
-        succeeded. Only the child's own files are copied -- its own
-        ``children/`` subdirs hold its children's outputs, not its own.
-        """
-        if not job.parent_job_id:
-            return
-        try:
-            parent = self.store.get_job(job.parent_job_id)
-        except Exception:
-            return
-        if parent.kind is not JobKind.ML:
-            return
-        src = self.agents_root / job.id / "workspace"
-        dst = self.agents_root / parent.id / "workspace" / "children" / job.id
-        if not src.is_dir():
-            return
-        try:
-            for path in sorted(src.rglob("*")):
-                if not path.is_file():
-                    continue
-                rel = path.relative_to(src)
-                if rel.parts and rel.parts[0] == "children":
-                    continue
-                target = dst / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, target)
-        except OSError:
-            return
-
     def _allowed(self, job: Job, tool: str) -> bool:
-        allowed = job.spec.allowed_tools
-        if not allowed:
-            return tool in TOOL_NAMES
-        return tool in allowed or TOOL_ALIASES.get(tool) in allowed or tool in TOOL_ALIASES
+        """``tool`` is a canonical name; ``allowed_tools`` may use aliases."""
+        return tool in (canonical_tools(job.spec.allowed_tools) or TOOL_NAMES)
 
     def _workspace_path(self, workspace: Path, rel: str) -> Path:
-        if not isinstance(rel, str) or not rel.strip():
-            raise ValueError("path must be a non-empty string")
-        if Path(rel).is_absolute():
-            raise ValueError("path must be relative to /workspace")
-        target = (workspace / rel).resolve()
-        if target != workspace.resolve() and workspace.resolve() not in target.parents:
-            raise ValueError(f"path escapes /workspace: {rel!r}")
-        return target
+        return resolve_inside(workspace, rel)
 
     # -- tools ---------------------------------------------------------------
 
     def _dispatch(self, job: Job, sandbox: Sandbox, tool: str, args: dict) -> dict:
+        tool = TOOL_ALIASES.get(tool, tool)
         if not self._allowed(job, tool):
-            allowed = job.spec.allowed_tools or TOOL_NAMES
+            allowed = canonical_tools(job.spec.allowed_tools) or TOOL_NAMES
             return {"error": f"tool {tool!r} is not allowed for this job. "
                              f"Your allowed tools are: {', '.join(allowed)}. "
                              "Do not retry with a different spelling of this "
@@ -942,6 +899,8 @@ class AgentRuntime:
     def _tool_write_file(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
         target = self._workspace_path(sandbox.workspace, args["path"])
         content = str(args["content"])
+        if target.exists() and not target.is_file():  # opening a FIFO would hang
+            return {"error": f"not a regular file: {args['path']}"}
         target.parent.mkdir(parents=True, exist_ok=True)
         mode = "a" if args.get("append") else "w"
         with target.open(mode, encoding="utf-8") as fh:
@@ -1391,17 +1350,16 @@ class AgentRuntime:
             "trace_entries": len(trace), "format": fmt,
             "trace": _truncate(inline_text)}
         if args.get("dump", True):
-            dump_to = args.get("dump_to")
-            if dump_to:
-                try:
-                    dest = self._workspace_path(sandbox.workspace, str(dump_to))
-                except ValueError as e:
-                    return {"error": str(e)}
-            else:
-                dest = sandbox.workspace / "traces" / f"{target_id}.{'json' if fmt == 'json' else 'txt'}"
+            dump_to = args.get("dump_to") or f"traces/{target_id}.{'json' if fmt == 'json' else 'txt'}"
+            try:
+                dest = self._workspace_path(sandbox.workspace, str(dump_to))
+            except ValueError as e:
+                return {"error": str(e)}
+            if dest.exists() and not dest.is_file():
+                return {"error": f"not a regular file: {dump_to}"}
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(text, encoding="utf-8")
-            result["path"] = str(dest.relative_to(sandbox.workspace))
+            result["path"] = str(dest.relative_to(sandbox.workspace.resolve()))
         return result
 
     def _tool_exec(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
@@ -1462,6 +1420,8 @@ class AgentRuntime:
         script_path = stage.toolkit / script
         if not script_path.is_file():
             return {"error": f"toolkit script not found: {script_path}"}
+        if link := find_escaping_link(sandbox.workspace):  # the script would follow it
+            return {"error": f"{script}: remove the symlink {link!r}, it leads outside /workspace"}
         try:
             proc = subprocess.run(
                 [self._tool_python, "-I", str(script_path), *argv],
@@ -1492,6 +1452,11 @@ class AgentRuntime:
         stage = self._stages.get(job.id)
         if stage is None or stage.scan is None:
             return {"error": "crop needs a staged scan (cookbook stage)"}
+        specs = args.get("specs") if isinstance(args.get("specs"), list) else []
+        for item in (args, *specs):  # the script writes <out_dir>/<name>.jpg
+            name = item.get("name") if isinstance(item, dict) else None
+            if name and not is_plain_name(str(name)):
+                return {"error": f"name must be a plain file name, got {name!r}"}
         argv = [str(stage.scan)]
         try:
             pad = int(args.get("pad", 40))
@@ -1630,6 +1595,8 @@ class AgentRuntime:
             return {"checked": 0, "problems": [f"transcription unreadable: {e}"]}
         manifest_files: set[str] = set()
         for manifest in sandbox.workspace.rglob("manifest.json"):
+            if manifest.is_symlink() or not manifest.is_file():
+                continue
             try:
                 for entry in json.loads(manifest.read_text(encoding="utf-8")):
                     if isinstance(entry, dict) and entry.get("file"):
@@ -1738,7 +1705,7 @@ class AgentRuntime:
             out = str(args["out"])
         else:  # next to the source: work/.../band00.jpg -> band00.binarize.jpg
             out = str(target.with_name(f"{target.stem}.{kind}.jpg")
-                      .relative_to(sandbox.workspace))
+                      .relative_to(sandbox.workspace.resolve()))
         try:
             out_host = self._workspace_path(sandbox.workspace, out)
         except ValueError as e:
@@ -1751,76 +1718,10 @@ class AgentRuntime:
         return result
 
     def _tool_spawn_cpu_job(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
-        spec_dict = args.get("spec")
-        if not isinstance(spec_dict, dict):
-            return {"error": "spawn_cpu_job requires args.spec, a CPUJobSpec JSON object"}
-        try:
-            cpu_spec = CPUJobSpec.from_dict(spec_dict)
-        except Exception as e:
-            return {"error": f"invalid CPUJobSpec: {e}"}
-        # Stage relative paths into the agent's workspace: the executor
-        # resolves them against its own base dir, so without this the pod
-        # would upload the wrong files and downloads would land outside
-        # the sandbox the agent stitches in. Absolute paths pass through.
-        if cpu_spec.upload and not Path(cpu_spec.upload).is_absolute():
-            cpu_spec = replace(cpu_spec, upload=str(sandbox.workspace / cpu_spec.upload))
-        if cpu_spec.downloads:
-            cpu_spec = replace(cpu_spec, downloads=tuple(
-                replace(d, local=str(sandbox.workspace / d.local))
-                if not Path(d.local).is_absolute() else d
-                for d in cpu_spec.downloads))
-        child = self.store.create_job(cpu_spec, owner_id=job.owner_id,
-                                      parent_job_id=job.id)
-        return {"ok": True, "job_id": child.id, "name": child.name,
-                "status": child.status.value}
-
-    def _ml_depth(self, job: Job) -> int:
-        """Count ML ancestors: a root job has depth 0, its ML child 1."""
-        depth = 0
-        seen = {job.id}
-        current = job
-        while current.parent_job_id and current.parent_job_id not in seen:
-            seen.add(current.parent_job_id)
-            try:
-                parent = self.store.get_job(current.parent_job_id)
-            except Exception:
-                break
-            if parent.kind is JobKind.ML:
-                depth += 1
-            current = parent
-        return depth
+        return spawn_cpu_job(self.store, sandbox.workspace, job, args)
 
     def _tool_spawn_ml_job(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
-        spec_dict = args.get("spec")
-        if not isinstance(spec_dict, dict):
-            return {"error": "spawn_ml_job requires args.spec, an MLJobSpec JSON object"}
-        spec_dict = dict(spec_dict)
-        # Long prompts belong in a workspace file, not inside a JSON
-        # string: relaying multi-KB text (e.g. a previous panel's SVG)
-        # through JSON quoting is how replies get discarded.
-        prompt_file = args.get("prompt_file")
-        if prompt_file:
-            if "prompt" in spec_dict:
-                return {"error": "spawn_ml_job: pass prompt_file or spec.prompt, not both"}
-            try:
-                target = self._workspace_path(sandbox.workspace, str(prompt_file))
-                spec_dict["prompt"] = target.read_text(encoding="utf-8")
-            except Exception as e:
-                return {"error": f"cannot read prompt_file {prompt_file!r}: {e}"}
-        try:
-            ml_spec = MLJobSpec.from_dict(spec_dict)
-        except Exception as e:
-            return {"error": f"invalid MLJobSpec: {e}"}
-        if self._ml_depth(job) >= MAX_ML_SPAWN_DEPTH:
-            return {"error": f"ML spawn depth cap reached ({MAX_ML_SPAWN_DEPTH}); "
-                             "this job may not spawn further ML jobs"}
-        # The child has its own isolated workspace, so there is nothing to
-        # stage; the parent's prompt is the only channel to it.
-        child = self.store.create_job(ml_spec, owner_id=job.owner_id,
-                                      parent_job_id=job.id,
-                                      name=args.get("name"))
-        return {"ok": True, "job_id": child.id, "name": child.name,
-                "status": child.status.value}
+        return spawn_ml_job(self.store, sandbox.workspace, job, args, TOOL_NAMES)
 
     def _tool_job_status(self, job: Job, sandbox: Sandbox, args: dict) -> dict:
         child_id = str(args.get("job_id", ""))

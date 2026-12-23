@@ -117,6 +117,10 @@ a scheduler thread plus a server-rendered HTML interface on
   on a long-lived `NO_TERMINATE` pod) and then **Kick off a pod** by hand
   (model, shape, lifetime, capacity) to assign all pending jobs for that
   model to it.
+- **Access** — there is no login, so keep the daemon on localhost. Requests
+  must name this server in `Host` (`localhost`, `127.0.0.1`, `[::1]` or the
+  `--host` value), and form posts from other sites are refused. See
+  [docs/security.md](../docs/security.md).
 - **Queue a new ML/CPU job** forms; `GET /api/state` returns the same view
   as JSON.
 - **`/notifications`** — a separate page: **Pending** notifications
@@ -138,7 +142,7 @@ Subscribers are settings, persisted as JSON in `meta`:
 | channel | target | meaning |
 |---|---|---|
 | `webhook` | URL | HTTP POST of the notification JSON |
-| `chat` | file path | append one JSON line per notification — a chat session polls this file |
+| `chat` | file name, e.g. `ops.jsonl` | append one JSON line per notification to that file in `chat/` next to the database — a chat session polls it |
 | `log` | — | print to stdout |
 
 Each subscriber filters by event and job kind (empty = all) and throttles
@@ -173,7 +177,17 @@ timeout), `report_status` (status reports for the UI + `agent_status`
 notifications, optional `progress_pct`), `send_message` (to the operator,
 `agent_message`), `spawn_cpu_job` (a validated `CPUJobSpec` JSON, created
 as a child job of the ML job), and `job_status` (poll one of its children).
-`MLJobSpec.allowed_tools` restricts which tools a job may use.
+`MLJobSpec.allowed_tools` restricts which tools a job may use (`cpu_job` and
+`ml_job` are short for the spawn tools). A child agent gets its parent's
+tools, or a subset. An agent may set only `prompt`, `model`, `system_prompt`,
+`max_turns`, `max_trajectory_attachments` and `allowed_tools` on a child.
+
+**Files of spawned CPU jobs**: `upload` and `downloads[].local` are relative
+to the agent's workspace; absolute paths, `..` and symlinks are refused or
+left out. The upload is copied at spawn and results are copied into the
+workspace just before the job finishes, through `outgoing/` and `incoming/`
+next to it. A job whose results cannot be placed, or are missing, fails.
+[docs/security.md](../docs/security.md) explains why.
 
 **Backends**: `HttpChatBackend` talks OpenAI-compatible chat completions
 (enable with `--agent-http http://127.0.0.1:8088`, e.g. from

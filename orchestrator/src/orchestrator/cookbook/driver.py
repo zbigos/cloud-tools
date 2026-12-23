@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..ml import MLContext, MLJobSpec
+from ..paths import resolve_inside
 from ..schema import Job, JobStatus, TERMINAL_STATUSES
 from ..store import JobStore
 from . import prompts as prompt_lib
@@ -116,10 +117,9 @@ def _workspace(cfg: DriverConfig, job_id: str) -> Path:
 
 
 def _collect(cfg: DriverConfig, job_id: str, rel: str, dest: Path) -> Path:
-    src = _workspace(cfg, job_id) / rel
+    src = resolve_inside(_workspace(cfg, job_id), rel)  # never a symlink out of it
     if not src.is_file():
-        raise StageFailed(
-            f"stage job {job_id} did not produce {rel} (workspace: {src.parent})")
+        raise StageFailed(f"stage job {job_id} did not produce {rel} (workspace: {src.parent})")
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dest)
     return dest

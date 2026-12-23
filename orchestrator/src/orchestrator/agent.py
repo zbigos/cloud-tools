@@ -74,10 +74,9 @@ IMAGE_POOL_SIZE = 10
 # by being told the same hint 24 times (measured on cookbook jobs).
 MAX_CONSECUTIVE_PARSE_FAILURES = 3
 
-# Consecutive loop-detected replies before the run fails fast. Loop
-# detection is runtime-enforced (see agent_loops.py), not a prompt plea:
-# the model was observed spiralling on a repeated word for a whole turn
-# despite an anti-loop rule in the prompt.
+# Consecutive looping replies (see agent_loops.py) before the run fails
+# fast. A rule in the prompt was not enough: the model still spiralled
+# on a repeated word for a whole turn.
 MAX_CONSECUTIVE_LOOPS = 3
 # Same action (tool + args) dispatched this many times in a row is a
 # loop too -- the tool result already told it the call failed/changed
@@ -953,7 +952,7 @@ class AgentRuntime:
                                      f"x0/y0/x1/y1): {spec!r}"}
         elif all(k in args for k in ("x0", "y0", "x1", "y1")):
             try:
-                # Right behind the scan: argparse in Python 3.11 rejects positionals split by options.
+                # before the options, or argparse in Python 3.11 rejects them
                 argv[1:1] = [str(int(args[k])) for k in ("x0", "y0", "x1", "y1")]
             except (TypeError, ValueError):
                 return {"error": "x0/y0/x1/y1 must be integers"}

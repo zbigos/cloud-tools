@@ -14,6 +14,7 @@ import enum
 import json
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from .schema import (
     LifetimeMode,
@@ -58,14 +59,14 @@ class PodSpec:
         _require_positive(self.max_jobs, "max_jobs")
         _validate_lifetime(self.lifetime, self.lifetime_bound_s)
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return _jsonable(self)
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict())
 
     @classmethod
-    def from_dict(cls, data: dict) -> "PodSpec":
+    def from_dict(cls, data: dict[str, Any]) -> "PodSpec":
         _check_keys(data, {"model", "shape", "lifetime", "lifetime_bound_s", "max_jobs"},
                     {"model", "shape"}, "PodSpec")
         return cls(
@@ -107,7 +108,7 @@ class Pod:
     def is_terminal(self) -> bool:
         return self.status is PodStatus.TERMINATED
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return _jsonable(self)
 
     def to_json(self) -> str:

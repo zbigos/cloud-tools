@@ -25,6 +25,8 @@ import subprocess
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from types import ModuleType
+from typing import NoReturn
 
 log = logging.getLogger(__name__)
 
@@ -45,7 +47,7 @@ class Secret:
 
     __slots__ = ("_value", "source")
 
-    def __init__(self, value: str, source: str):
+    def __init__(self, value: str, source: str) -> None:
         if not value or not value.strip():
             raise CredentialError(f"empty credential from {source}")
         self._value = value.strip()
@@ -59,7 +61,7 @@ class Secret:
 
     __str__ = __repr__
 
-    def __reduce__(self):  # no pickling secrets to disk by accident
+    def __reduce__(self) -> NoReturn:  # no pickling secrets to disk by accident
         raise TypeError("Secret is not picklable")
 
 
@@ -81,7 +83,7 @@ class EnvSource(CredentialSource):
 
     name = "env"
 
-    def __init__(self, environ: Mapping[str, str] | None = None):
+    def __init__(self, environ: Mapping[str, str] | None = None) -> None:
         self._env = os.environ if environ is None else environ
 
     def var_names(self, provider: str, scope: Scope) -> list[str]:
@@ -112,9 +114,9 @@ class KeyringSource(CredentialSource):
     name = "keyring"
 
     @staticmethod
-    def _kr():
+    def _kr() -> ModuleType | None:
         try:
-            import keyring  # type: ignore
+            import keyring
         except ImportError:
             return None
         return keyring
@@ -128,7 +130,7 @@ class KeyringSource(CredentialSource):
         if kr is None:
             return None
         try:
-            val = kr.get_password(KEYRING_SERVICE, self.username(provider, scope))
+            val: str | None = kr.get_password(KEYRING_SERVICE, self.username(provider, scope))
         except Exception as e:  # locked keychain, no backend, ...
             log.debug("keyring lookup failed: %s", e)
             return None
@@ -163,7 +165,7 @@ class CommandSource(CredentialSource):
 
     name = "command"
 
-    def __init__(self, commands: Mapping[tuple[str, Scope], str] | None = None, timeout: float = 30):
+    def __init__(self, commands: Mapping[tuple[str, Scope], str] | None = None, timeout: float = 30) -> None:
         self._commands = dict(commands or {})
         self._timeout = timeout
 
@@ -201,7 +203,7 @@ class Resolution:
 class CredentialResolver:
     """Walks sources in order; caches per process; enforces scope rules."""
 
-    def __init__(self, sources: Iterable[CredentialSource]):
+    def __init__(self, sources: Iterable[CredentialSource]) -> None:
         self.sources = list(sources)
         self._cache: dict[tuple[str, Scope], Secret | None] = {}
 

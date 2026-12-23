@@ -88,7 +88,7 @@ class Config:
         return CredentialResolver(sources)
 
 
-def _reject_inline_secrets(node: Any, path: Path, trail: str = "") -> None:
+def _reject_inline_secrets(node: object, path: Path, trail: str = "") -> None:
     """Fail loudly if someone pastes a key into the config file."""
     if isinstance(node, dict):
         for k, v in node.items():

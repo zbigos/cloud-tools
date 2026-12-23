@@ -9,7 +9,7 @@
   "orchestrator/tests/test_cloudctl.py": 364,
   "orchestrator/tests/test_cookbook.py": 461,
   "orchestrator/tests/test_server.py": 373,
-  "podctl/src/podctl/cli.py": 712,
+  "podctl/src/podctl/cli.py": 586,
   "podctl/src/podctl/serve.py": 397,
   "podctl/src/podctl/tunnel.py": 493,
   "podctl/tests/test_tunnel.py": 361

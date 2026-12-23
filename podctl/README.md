@@ -46,7 +46,7 @@ credential_sources = ["env", "keyring", "command"]
 [providers.runpod]
 default_image   = "python:3.12-slim"
 ssh_private_key = "~/.ssh/id_ed25519"
-max_cost_per_hr = 1.0        # create/run refuse anything pricier
+max_cost_per_hr = 1.0        # refuse anything pricier, or whose price can't be checked
 # cloud = "SECURE"           # or COMMUNITY (GPU)
 
 [providers.runpod.credentials]
@@ -64,6 +64,7 @@ podctl ssh <id>
 podctl exec <id> -- nproc
 podctl destroy <id>                      # asks; -y to skip
 podctl --json ls                         # anything as JSON
+podctl price "gpu:NVIDIA A40:2"          # $/hr of one shape, counting GPUs
 
 # one-shot: create → upload → run → download → destroy (always destroys, even on Ctrl-C)
 podctl run --shape cpu3c-4 --upload ./job --download out ./results -- 'python3 main.py'
@@ -72,9 +73,16 @@ podctl run --shape cpu3c-4 --upload ./job --download out ./results -- 'python3 m
 Shape ids: CPU `<flavor>-<vcpus>` (`cpu3c-2`, `cpu5c-8`; vCPUs are powers of two ≥ 2),
 GPU `gpu:<id>[:count]`.
 
-Safety rails: every create shows the price and asks; `max_cost_per_hr` cap; `run`
-destroys in `finally`, and if that fails it tells you loudly with the exact command to
-clean up.
+Safety rails:
+
+- Every create shows the price and asks. `max_cost_per_hr` in the config is a cap; when
+  the price is unknown podctl refuses unless you add `--allow-unknown-price`.
+  `model up --max-price` works the same way, for pinned and explicit shapes too.
+- `run` destroys its pod whatever happens: errors, Ctrl-C, SIGTERM, a closed terminal, or
+  a create call that timed out but went through (every pod gets a unique name before the
+  call, so it can be looked up). If the destroy itself fails you get the exact command.
+- `create` and `model up` leave the pod running when something fails after the create, and
+  end by telling you its id and how to destroy it.
 
 Auto-stop: `--max-runtime 4h` makes the provider **stop** the pod after 4h. Stopping
 wipes everything outside your volume, so it looks a lot like a destroy. There's no
@@ -86,7 +94,28 @@ is the exception and uses 2h, in case your laptop dies mid-run. `create` and
 podctl extend <id>          # current auto-stop, hours and cost so far
 podctl extend <id> 2h       # push the auto-stop back 2h; prints +cost and total
 podctl extend <id> --never  # remove it
+podctl extend <id> --until 2027-01-31T18:00:00Z -y   # exactly then, earlier or later
 ```
+
+### Driving `podctl run` from a program
+
+`podctl run --events FILE` appends one JSON object per line, flushed as it happens, each
+with `event` and `ts` (UTC). Parse this, never the text output: nothing the remote command
+prints can get into the file.
+
+| event | fields | |
+|---|---|---|
+| `started` | `pid` | podctl is running; nothing has been requested yet |
+| `creating` | `name` | about to call the provider: from here on a pod may exist |
+| `created` | `id`, `name`, `shape`, `cost_per_hr`, `stop_at` | |
+| `uploading`, `running`, `downloading` | | |
+| `exit` | `rc` | of the remote command |
+| `destroying`, `destroyed` | `id` | `destroyed` means the provider confirmed it |
+| `destroy_failed` | `id`, `error` | the pod may still bill; `id` is null if we couldn't even look |
+| `error` | `kind`, `message` | `capacity` and `provider` (429, 5xx, network) are worth retrying, `other` isn't |
+| `finished` | `rc` | always the last line; if it's missing, podctl was killed |
+
+`--download REMOTE LOCAL` can be given several times. A `--name` that is already taken is refused.
 
 SSH: for non-RunPod images, podctl sets the container entrypoint to a small bootstrap
 script that installs/starts `sshd` with your public key (Debian/Ubuntu/Alpine). That

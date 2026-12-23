@@ -20,77 +20,24 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
-import sys
-import time
+from collections import Counter
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Any
 
-from ..ml import MLContext, MLJobSpec
-from ..schema import Job, JobStatus, TERMINAL_STATUSES
-from ..store import JobStore
+from ..schema import Job
 from . import prompts as prompt_lib
-from .staging import stage_state, toolkit_dir
+from .config import (GLYPH_ISSUE_KINDS, IMAGE_ATTACHMENT_CAP, TEXT_TOOLS, TRACE_REVIEW_TOOLS,
+                     TRANSCRIPTION_TOOLS, DriverConfig, PageResult, StageFailed, variant_dirs)
+from .stage_jobs import collect, collect_any, run_stage, stage_job
 
 MAX_PARALLEL = 3  # never more than 3 ML jobs at a time (GPU slots)
-
-TRANSCRIPTION_TOOLS = ("read_image", "evict_image", "read_file", "write_file",
-                       "crop", "validate", "make_view", "report_status",
-                       "send_message")
-TEXT_TOOLS = ("read_file", "write_file", "find_uncertain", "report_status",
-              "send_message")
-# Wire-attachment cap for image stages (the 413 was base64 images, not
-# tokens -- long text runs are uncapped). Text-only stages leave it unset.
-IMAGE_ATTACHMENT_CAP = 10
-TRACE_REVIEW_TOOLS = ("read_trace", "read_file", "write_file",
-                      "report_status", "send_message")
-# Validator issue kinds that need a glyph decision from a re-read agent.
-GLYPH_ISSUE_KINDS = frozenset(
-    {"wrong_reading", "should_give_up", "should_promote", "ranking",
-     "missing_underline"})
-
-
-class StageFailed(RuntimeError):
-    """A stage produced no usable output; the page stops here."""
-
-
-@dataclass
-class DriverConfig:
-    store: JobStore
-    owner_id: str = "operator"
-    model: str = "glimmer-1.5-720kctx"
-    agents_root: Path = Path.home() / ".local" / "share" / "orchestrator" / "agents"
-    work_root: Path = Path("work")
-    transcripts_dir: Path = Path("transcripts")
-    pages_dir: Path = Path("pages")
-    reviews_dir: Path = Path("reviews")
-    toolkit: Path = field(default_factory=toolkit_dir)
-    python: str = sys.executable
-    venv_python: str | None = None  # for make_views.py (needs cv2/scipy)
-    poll_s: float = 5.0
-    skip_build: bool = False
-    skip_trace_reviews: bool = False
-    # Tests inject a waiter that runs the AgentRuntime directly instead
-    # of polling for the daemon scheduler to do it.
-    waiter: Callable[[JobStore, str], Job] | None = None
-
-
-@dataclass
-class PageResult:
-    stem: str
-    ok: bool
-    error: str | None = None
-    jobs: dict[str, str] = field(default_factory=dict)  # stage -> job id
-    verdict: str | None = None
-    final_json: str | None = None
-    html: str | None = None
-    warnings: list[str] = field(default_factory=list)
 
 
 # ------------------------------------------------------------------ helpers --
 
-def _run(cmd: list[str], *, cwd: Path | None = None) -> subprocess.CompletedProcess:
+def _run(cmd: list[str], *, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
 
 
@@ -101,98 +48,10 @@ def _run_checked(cfg: DriverConfig, cmd: list[str], *, what: str) -> None:
             f"{what} failed (exit {proc.returncode}):\n{proc.stdout}\n{proc.stderr}")
 
 
-def _wait(cfg: DriverConfig, job_id: str) -> Job:
-    if cfg.waiter is not None:
-        return cfg.waiter(cfg.store, job_id)
-    while True:
-        job = cfg.store.get_job(job_id)
-        if job.status in TERMINAL_STATUSES:
-            return job
-        time.sleep(cfg.poll_s)
-
-
-def _workspace(cfg: DriverConfig, job_id: str) -> Path:
-    return cfg.agents_root / job_id / "workspace"
-
-
-def _collect(cfg: DriverConfig, job_id: str, rel: str, dest: Path) -> Path:
-    src = _workspace(cfg, job_id) / rel
-    if not src.is_file():
-        raise StageFailed(
-            f"stage job {job_id} did not produce {rel} (workspace: {src.parent})")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dest)
-    return dest
-
-
-def _collect_any(cfg: DriverConfig, job_id: str, rels: list[str], dest: Path) -> Path:
-    for rel in rels:
-        if (_workspace(cfg, job_id) / rel).is_file():
-            return _collect(cfg, job_id, rel, dest)
-    raise StageFailed(
-        f"stage job {job_id} produced none of {rels} "
-        f"(workspace: {_workspace(cfg, job_id)})")
-
-
-def _stage_job(cfg: DriverConfig, *, stage: str, stem: str, scan: Path,
-               prompt: str, allowed_tools: tuple[str, ...],
-               parent_job_id: str | None = None,
-               work_dir: Path | None = None,
-               extra_inputs: dict[str, Path] | None = None,
-               max_turns: int | None = None,
-               max_trajectory_attachments: int | None = None) -> Job:
-    """Reuse an existing stage job when resuming a page, else create one.
-
-    Jobs are named ``<stem>-<stage>``. A job that is queued/running or
-    already succeeded is waited on as-is (this is what makes a driver
-    restart after a daemon restart safe); a failed/cancelled one is
-    replaced with a fresh attempt.
-    """
-    existing = [j for j in cfg.store.list_jobs() if j.name == f"{stem}-{stage}"]
-    if existing:
-        latest = existing[-1]
-        if latest.status not in (JobStatus.FAILED, JobStatus.CANCELLED):
-            return latest
-    return _create_stage_job(cfg, stage=stage, stem=stem, scan=scan, prompt=prompt,
-                             allowed_tools=allowed_tools,
-                             parent_job_id=parent_job_id, work_dir=work_dir,
-                             extra_inputs=extra_inputs, max_turns=max_turns,
-                             max_trajectory_attachments=max_trajectory_attachments)
-
-
-def _create_stage_job(cfg: DriverConfig, *, stage: str, stem: str, scan: Path,
-                      prompt: str, allowed_tools: tuple[str, ...],
-                      parent_job_id: str | None = None,
-                      work_dir: Path | None = None,
-                      extra_inputs: dict[str, Path] | None = None,
-                      max_turns: int | None = None,
-                      max_trajectory_attachments: int | None = None) -> Job:
-    inputs: dict[str, Path] = {
-        "vocabulary.md": cfg.toolkit / "vocabulary.md",
-        "schema.json": cfg.toolkit / "schema.json",
-    }
-    inputs.update(extra_inputs or {})
-    # Resolve to absolute: the daemon's CWD differs from the driver's,
-    # and the prepare hook reads these paths from the daemon side.
-    inputs = {dest: src.resolve() for dest, src in inputs.items()}
-    spec = MLJobSpec(
-        prompt=prompt, model=cfg.model, allowed_tools=allowed_tools,
-        max_turns=max_turns,
-        max_trajectory_attachments=max_trajectory_attachments,
-        context=MLContext(state={"cookbook": stage_state(
-            stage=stage, stem=stem, scan=scan.resolve(),
-            work_dir=work_dir.resolve() if work_dir else None, inputs=inputs)}))
-    return cfg.store.create_job(spec, owner_id=cfg.owner_id,
-                                parent_job_id=parent_job_id, name=f"{stem}-{stage}")
-
-
-def _run_stage(cfg: DriverConfig, job: Job) -> Job:
-    done = _wait(cfg, job.id)
-    if done.status is not JobStatus.SUCCEEDED:
-        raise StageFailed(
-            f"stage {job.name} ({job.id}) ended {done.status.value}"
-            + (f": {done.error}" if done.error else ""))
-    return done
+def _prompt(cfg: DriverConfig, name: str, tools: Iterable[str], **subs: str) -> str:
+    """A stage prompt in the run's variant, with its tool list filled in."""
+    return prompt_lib.render_prompt(
+        name, cfg.prompts, tools=prompt_lib.render_tool_list(tools, cfg.prompts), **subs)
 
 
 def _trace_review(cfg: DriverConfig, result: PageResult, stem: str, stage: str,
@@ -201,23 +60,22 @@ def _trace_review(cfg: DriverConfig, result: PageResult, stem: str, stage: str,
     if cfg.skip_trace_reviews:
         return
     try:
-        job = _stage_job(
+        job = stage_job(
             cfg, stage=f"{stage}-trace-review", stem=stem, scan=Path(""),
-            prompt=prompt_lib.render_prompt(
-                "trace_review", target_job_id=target.id, stage=stage,
-                stem=stem, out=f"out/{stem}-{stage}-trace-review.md",
-                tools=prompt_lib.render_tool_list(TRACE_REVIEW_TOOLS)),
+            prompt=_prompt(
+                cfg, "trace_review", TRACE_REVIEW_TOOLS, target_job_id=target.id, stage=stage,
+                stem=stem, out=f"out/{stem}-{stage}-trace-review.md"),
             allowed_tools=TRACE_REVIEW_TOOLS, parent_job_id=target.id,
             max_turns=40)
-        result.jobs[job.name] = job.id
-        _run_stage(cfg, job)
-        _collect(cfg, job.id, f"out/{stem}-{stage}-trace-review.md",
-                 cfg.reviews_dir / f"{stem}-{stage}-trace-review.md")
+        result.jobs[f"{stem}-{stage}-trace-review"] = job.id
+        run_stage(cfg, job)
+        collect(cfg, job.id, f"out/{stem}-{stage}-trace-review.md",
+                cfg.reviews_dir / f"{stem}-{stage}-trace-review.md")
     except Exception as e:  # review is diagnostics, not pipeline
         result.warnings.append(f"trace review for {stage}: {e}")
 
 
-def _check_validator_coverage(result: PageResult, report: dict) -> None:
+def _check_validator_coverage(result: PageResult, report: dict[str, Any]) -> None:
     """Verify the validator's coverage list matches its claimed counts.
 
     ``certain_spot_checked`` must equal the sum of ``words_checked``
@@ -246,7 +104,9 @@ def _check_validator_coverage(result: PageResult, report: dict) -> None:
 
 # -------------------------------------------------------------------- prep --
 
-def run_prep(cfg: DriverConfig, scan: Path, work_dir: Path) -> dict:
+def run_prep(cfg: DriverConfig, scan: Path, work_dir: Path) -> dict[str, Any]:
+    # A page of the same name may have left more bands here than this one has.
+    shutil.rmtree(work_dir / "bands_view", ignore_errors=True)
     _run_checked(
         cfg,
         [cfg.python, "-I", str(cfg.toolkit / "prep.py"), str(scan),
@@ -254,7 +114,8 @@ def run_prep(cfg: DriverConfig, scan: Path, work_dir: Path) -> dict:
          "--band-overlap", "200", "--band-display-width", "3500",
          "--outdir", str(work_dir)],
         what=f"prep {scan.name}")
-    return json.loads((work_dir / "meta.json").read_text(encoding="utf-8"))
+    meta: dict[str, Any] = json.loads((work_dir / "meta.json").read_text(encoding="utf-8"))
+    return meta
 
 
 # -------------------------------------------------------------------- build --
@@ -289,7 +150,8 @@ def run_build(cfg: DriverConfig, scan: Path, final_json: Path,
 
 # ------------------------------------------------------------ revise fixes --
 
-def apply_reread_fixes(data: dict, fixes: list[dict]) -> tuple[dict, list[str]]:
+def apply_reread_fixes(data: dict[str, Any], fixes: list[dict[str, Any]],
+                       ) -> tuple[dict[str, Any], list[str]]:
     """Apply a re-read job's fixes to a transcription dict.
 
     Returns (data, errors); invalid fixes are reported, not applied.
@@ -323,31 +185,32 @@ def apply_reread_fixes(data: dict, fixes: list[dict]) -> tuple[dict, list[str]]:
 # ------------------------------------------------------------------ run page --
 
 def run_page(cfg: DriverConfig, scan: Path) -> PageResult:
+    cfg = variant_dirs(cfg)
     stem = scan.stem
     result = PageResult(stem=stem, ok=False)
     try:
         work_dir = cfg.work_root / stem
         run_prep(cfg, scan, work_dir)
-        out_dir = "/workspace/out"
+        out_dir = prompt_lib.workspace_path("out", cfg.prompts)
+        page_dir = prompt_lib.workspace_path(f"work/{stem}", cfg.prompts)
 
         # -- transcription -----------------------------------------------
-        job = _stage_job(
+        job = stage_job(
             cfg, stage="transcribe", stem=stem, scan=scan,
-            prompt=prompt_lib.render_prompt(
-                "transcribe", stem=stem,
-                work_dir=f"/workspace/work/{stem}", out=f"{out_dir}/{stem}.json",
-                promotions=f"{out_dir}/{stem}.promotions.json",
-                tools=prompt_lib.render_tool_list(TRANSCRIPTION_TOOLS)),
+            prompt=_prompt(
+                cfg, "transcribe", TRANSCRIPTION_TOOLS, stem=stem,
+                work_dir=page_dir, out=f"{out_dir}/{stem}.json",
+                promotions=f"{out_dir}/{stem}.promotions.json"),
             allowed_tools=TRANSCRIPTION_TOOLS, work_dir=work_dir,
             max_trajectory_attachments=IMAGE_ATTACHMENT_CAP)
-        result.jobs[job.name] = job.id
-        _run_stage(cfg, job)
-        _collect(cfg, job.id, f"out/{stem}.json",
-                 cfg.transcripts_dir / f"{stem}.json")
-        _collect_any(cfg, job.id,
-                     [f"out/{stem}.promotions.json",
-                      f"out/{stem}.json.promotions.json"],  # legacy literal name
-                     cfg.transcripts_dir / f"{stem}.promotions.json")
+        result.jobs[f"{stem}-transcribe"] = job.id
+        run_stage(cfg, job)
+        collect(cfg, job.id, f"out/{stem}.json",
+                cfg.transcripts_dir / f"{stem}.json")
+        collect_any(cfg, job.id,
+                    [f"out/{stem}.promotions.json",
+                     f"out/{stem}.json.promotions.json"],  # legacy literal name
+                    cfg.transcripts_dir / f"{stem}.promotions.json")
         _run_checked(cfg, [cfg.python, "-I", str(cfg.toolkit / "validate.py"),
                            str(cfg.transcripts_dir / f"{stem}.json"),
                            "--promotions",
@@ -356,19 +219,21 @@ def run_page(cfg: DriverConfig, scan: Path) -> PageResult:
         _trace_review(cfg, result, stem, "transcribe", job)
 
         # -- resolve (text-only) ------------------------------------------
-        job = _stage_job(
+        job = stage_job(
             cfg, stage="resolve", stem=stem, scan=scan,
-            prompt=prompt_lib.render_prompt(
-                "resolve", transcript=f"{out_dir}/{stem}.json",
-                out=f"{out_dir}/{stem}.resolutions.json",
-                tools=prompt_lib.render_tool_list(TEXT_TOOLS)),
+            prompt=_prompt(
+                cfg, "resolve", TEXT_TOOLS, transcript=f"{out_dir}/{stem}.json",
+                out=f"{out_dir}/{stem}.resolutions.json"),
             allowed_tools=TEXT_TOOLS, parent_job_id=result.jobs[f"{stem}-transcribe"],
             extra_inputs={f"out/{stem}.json": cfg.transcripts_dir / f"{stem}.json"},
             max_turns=20)
-        result.jobs[job.name] = job.id
-        _run_stage(cfg, job)
-        _collect(cfg, job.id, f"out/{stem}.resolutions.json",
-                 cfg.transcripts_dir / f"{stem}.resolutions.json")
+        result.jobs[f"{stem}-resolve"] = job.id
+        run_stage(cfg, job)
+        collect(cfg, job.id, f"out/{stem}.resolutions.json",
+                cfg.transcripts_dir / f"{stem}.resolutions.json")
+        # Only written when there are contradictions, so an old one would linger.
+        sidecar = cfg.transcripts_dir / f"{stem}-resolved.json.contradictions.json"
+        sidecar.unlink(missing_ok=True)
         _run_checked(cfg, [cfg.python, "-I",
                            str(cfg.toolkit / "apply_resolutions.py"),
                            str(cfg.transcripts_dir / f"{stem}.json"),
@@ -382,23 +247,21 @@ def run_page(cfg: DriverConfig, scan: Path) -> PageResult:
             f"out/{stem}.promotions.json": cfg.transcripts_dir / f"{stem}.promotions.json",
             f"out/{stem}.resolutions.json": cfg.transcripts_dir / f"{stem}.resolutions.json",
         }
-        sidecar = cfg.transcripts_dir / f"{stem}-resolved.json.contradictions.json"
         if sidecar.is_file():
             validator_inputs[f"out/{stem}-resolved.json.contradictions.json"] = sidecar
-        job = _stage_job(
+        job = stage_job(
             cfg, stage="validate", stem=stem, scan=scan,
-            prompt=prompt_lib.render_prompt(
-                "validator", stem=stem, work_dir=f"/workspace/work/{stem}",
+            prompt=_prompt(
+                cfg, "validator", TRANSCRIPTION_TOOLS, stem=stem, work_dir=page_dir,
                 transcript=f"{out_dir}/{stem}-resolved.json",
-                out=f"{out_dir}/{stem}-resolved.validator.json",
-                tools=prompt_lib.render_tool_list(TRANSCRIPTION_TOOLS)),
+                out=f"{out_dir}/{stem}-resolved.validator.json"),
             allowed_tools=TRANSCRIPTION_TOOLS, work_dir=work_dir,
             parent_job_id=result.jobs[f"{stem}-resolve"],
             extra_inputs=validator_inputs,
             max_trajectory_attachments=IMAGE_ATTACHMENT_CAP)
-        result.jobs[job.name] = job.id
-        _run_stage(cfg, job)
-        report_path = _collect(
+        result.jobs[f"{stem}-validate"] = job.id
+        run_stage(cfg, job)
+        report_path = collect(
             cfg, job.id, f"out/{stem}-resolved.validator.json",
             cfg.transcripts_dir / f"{stem}-resolved.validator.json")
         report = json.loads(report_path.read_text(encoding="utf-8"))
@@ -410,29 +273,28 @@ def run_page(cfg: DriverConfig, scan: Path) -> PageResult:
         issues = report.get("issues") or []
         glyph_issues = [i for i in issues if i.get("kind") in GLYPH_ISSUE_KINDS]
         final_json = cfg.transcripts_dir / f"{stem}-final.json"
-        fixlog: dict = {"stem": stem, "verdict": result.verdict,
-                        "issues": issues, "applied": [], "notes": []}
+        fixlog: dict[str, Any] = {"stem": stem, "verdict": result.verdict,
+                                  "issues": issues, "applied": [], "notes": []}
         if glyph_issues:
             issues_path = cfg.transcripts_dir / f"{stem}-issues.json"
             issues_path.write_text(json.dumps(glyph_issues, ensure_ascii=False, indent=2),
                                    encoding="utf-8")
-            job = _stage_job(
+            job = stage_job(
                 cfg, stage="reread", stem=stem, scan=scan,
-                prompt=prompt_lib.render_prompt(
-                    "reread", stem=stem, work_dir=f"/workspace/work/{stem}",
+                prompt=_prompt(
+                    cfg, "reread", TRANSCRIPTION_TOOLS, stem=stem, work_dir=page_dir,
                     transcript=f"{out_dir}/{stem}-resolved.json",
                     issues=f"{out_dir}/{stem}-issues.json",
-                    out=f"{out_dir}/{stem}-reread.json",
-                    tools=prompt_lib.render_tool_list(TRANSCRIPTION_TOOLS)),
+                    out=f"{out_dir}/{stem}-reread.json"),
                 allowed_tools=TRANSCRIPTION_TOOLS, work_dir=work_dir,
                 parent_job_id=result.jobs[f"{stem}-validate"],
                 extra_inputs={f"out/{stem}-resolved.json":
                               cfg.transcripts_dir / f"{stem}-resolved.json",
                               f"out/{stem}-issues.json": issues_path},
                 max_trajectory_attachments=IMAGE_ATTACHMENT_CAP)
-            result.jobs[job.name] = job.id
-            _run_stage(cfg, job)
-            reread = json.loads(_collect(
+            result.jobs[f"{stem}-reread"] = job.id
+            run_stage(cfg, job)
+            reread = json.loads(collect(
                 cfg, job.id, f"out/{stem}-reread.json",
                 cfg.transcripts_dir / f"{stem}-reread.json"
             ).read_text(encoding="utf-8"))
@@ -471,8 +333,10 @@ def run_pages(cfg: DriverConfig, scans: list[Path], parallel: int = 2) -> list[P
     """Run several pages, at most ``parallel`` (<= 3) ML jobs at a time."""
     if parallel < 1 or parallel > MAX_PARALLEL:
         raise ValueError(f"parallel must be 1..{MAX_PARALLEL}, got {parallel}")
-    if not scans:
-        return []
+    twice = [stem for stem, n in Counter(scan.stem for scan in scans).items() if n > 1]
+    if twice:
+        raise ValueError(f"scans share a file name, so their outputs would overwrite "
+                         f"each other: {', '.join(twice)}")
     if parallel == 1:
         return [run_page(cfg, scan) for scan in scans]
     with ThreadPoolExecutor(max_workers=parallel) as pool:

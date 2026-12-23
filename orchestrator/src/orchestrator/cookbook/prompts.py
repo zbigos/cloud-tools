@@ -1,15 +1,19 @@
 """Prompt templates for the cookbook pipeline stages.
 
-Templates live in ``prompts/*.md`` (ported from the handoff bundle,
-rules verbatim; only the paths change to the sandbox layout). They use
-``{name}`` placeholders filled by simple string replacement -- never
+The originals (variant "a") live in ``prompts/*.md`` (ported from the handoff
+bundle, rules verbatim; only the paths change to the sandbox layout). Another
+variant is a full set with the same names and placeholders in
+``prompts/<variant>/``. Templates use ``{name}`` placeholders filled by simple string replacement -- never
 ``str.format``, because the prompts contain literal JSON examples.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from pathlib import Path
+
+from ..ml import PROMPT_VARIANTS
 
 PROMPT_DIR = Path(__file__).parent / "prompts"
 
@@ -22,9 +26,21 @@ TOOLKIT_DIR = "/toolkit"
 SCAN_PATH = "/scan/{stem}.png"
 
 
-def load_prompt(name: str) -> str:
-    """Raw template text for ``prompts/<name>_prompt.md``."""
-    return (PROMPT_DIR / f"{name}_prompt.md").read_text(encoding="utf-8")
+def load_prompt(name: str, variant: str = "a") -> str:
+    """Raw template text for one stage in one variant."""
+    if variant not in PROMPT_VARIANTS:
+        raise ValueError(f"prompt variant must be one of {PROMPT_VARIANTS}, got {variant!r}")
+    folder = PROMPT_DIR if variant == "a" else PROMPT_DIR / variant
+    return (folder / f"{name}_prompt.md").read_text(encoding="utf-8")
+
+
+def workspace_path(rel: str, variant: str = "a") -> str:
+    """A workspace path as the variant's prompts spell it.
+
+    The runtime refuses absolute paths, so "b" names files the way its tools
+    accept them. "a" keeps the ``/workspace/`` form it has always had.
+    """
+    return f"/workspace/{rel}" if variant == "a" else rel
 
 
 # One-line doc per tool, used to render the `{tools}` placeholder from
@@ -49,12 +65,16 @@ TOOL_DOCS: dict[str, str] = {
 }
 
 
-def render_tool_list(tools: Iterable[str]) -> str:
-    """The `{tools}` block: exactly the tools this stage may use."""
+def render_tool_list(tools: Iterable[str], variant: str = "a") -> str:
+    """The `{tools}` block: exactly the tools this stage may use.
+
+    The system prompt already documents them, so "b" only names them."""
     names = [t for t in tools if t in TOOL_DOCS]
     unknown = [t for t in tools if t not in TOOL_DOCS]
     if unknown:
         raise KeyError(f"no tool doc for: {unknown}")
+    if variant != "a":
+        return f"Tools for this job: {', '.join(names)}."
     lines = [f"Your allowed tools are exactly: {', '.join(names)}.",
              "Do not attempt any other tool -- it will be rejected."]
     for name in names:
@@ -62,28 +82,21 @@ def render_tool_list(tools: Iterable[str]) -> str:
     return "\n".join(lines)
 
 
-def render_prompt(name: str, **subs: str) -> str:
+def render_prompt(name: str, variant: str = "a", **subs: str) -> str:
     """Template with ``{key}`` placeholders replaced from ``subs``.
 
     Raises KeyError for any ``{key}`` left unfilled, so a stage never
     runs with a literal placeholder in its prompt.
     """
-    text = load_prompt(name)
+    text = load_prompt(name, variant)
     for key, value in subs.items():
         text = text.replace("{" + key + "}", value)
-    leftover = {token[1:-1] for token in _braced_tokens(text)
-                if token[1:-1].isidentifier()}
+    leftover = placeholders(text)
     if leftover:
         raise KeyError(f"prompt {name!r} has unfilled placeholders: {sorted(leftover)}")
     return text
 
 
-def _braced_tokens(text: str):
-    """Yield ``{...}`` substrings (single level, no nesting)."""
-    start = -1
-    for i, ch in enumerate(text):
-        if ch == "{" and start < 0:
-            start = i
-        elif ch == "}" and start >= 0:
-            yield text[start:i + 1]
-            start = -1
+def placeholders(text: str) -> set[str]:
+    """Names of the ``{name}`` placeholders in ``text``, also inside JSON examples."""
+    return set(re.findall(r"\{([A-Za-z_]\w*)\}", text))

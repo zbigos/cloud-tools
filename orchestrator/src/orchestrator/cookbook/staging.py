@@ -21,7 +21,9 @@ Jobs without cookbook state are untouched (the hook returns ``[]``).
 from __future__ import annotations
 
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from ..agent import StageContext
 from ..schema import Job
@@ -38,11 +40,14 @@ def toolkit_dir() -> Path:
 
 def stage_state(*, stage: str, stem: str, scan: str | Path,
                 work_dir: str | Path | None = None,
-                inputs: dict[str, str | Path] | None = None) -> dict:
+                inputs: Mapping[str, str | Path] | None = None,
+                prompts: str = "a", fingerprint: str | None = None) -> dict[str, Any]:
     """The ``MLContext.state['cookbook']`` dict for one stage job.
 
     ``inputs`` maps a workspace-relative destination (e.g.
-    ``out/<stem>.json``) to a host path to copy in.
+    ``out/<stem>.json``) to a host path to copy in. ``prompts`` is the
+    prompt variant and ``fingerprint`` identifies everything that went into
+    the job, so the driver can tell when a finished one may be reused.
     """
     return {
         "stage": stage,
@@ -50,6 +55,8 @@ def stage_state(*, stage: str, stem: str, scan: str | Path,
         "scan": str(scan),
         "work_dir": str(work_dir) if work_dir else None,
         "inputs": {dest: str(src) for dest, src in (inputs or {}).items()},
+        "prompts": prompts,
+        "fingerprint": fingerprint,
     }
 
 

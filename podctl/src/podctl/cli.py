@@ -548,6 +548,7 @@ def _print_endpoints(o: Ctx, inst):
     click.echo(f"\n{inst.id} is serving {info.get('served_name', '?')} (OpenAI-compatible)")
     click.echo(f"  quick test:  podctl model ask {inst.id} 'hello'")
     click.echo(f"  tunnel:      podctl model tunnel {inst.id}   -> http://localhost:{serve.PORT}/v1")
+    click.echo(f"  claude code: podctl model claude {inst.id}")
     if info.get("public"):
         click.echo(f"  public:      {serve.public_url(o.provider, inst)}/v1")
         click.echo(f"  api key:     {info.get('api_key')}   (also in {serve.STATE_FILE})")

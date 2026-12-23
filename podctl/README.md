@@ -102,6 +102,7 @@ podctl model list                       # presets: glimmer, glimmer-fp8, glimmer
 podctl model up glimmer                 # cheapest available GPU that fits, single GPU preferred
 podctl model ask <id> "hello"           # one request, via ssh (no tunnel)
 podctl model tunnel <id>                # http://localhost:8000/v1 for any OpenAI client
+podctl model claude <id>                # Claude Code on the pod's model (see below)
 podctl destroy <id>                     # the weights stay on the volume for next time
 ```
 
@@ -159,6 +160,47 @@ L40S figure is measured; the rest are extrapolations of that KV rate, and the
 multi-GPU tiers are experimental. For rent-and-kill job runs, add
 `--max-runtime 30m` (provider-side auto-stop) and `podctl destroy <id>` when done;
 prompt cache is in host RAM, so it does not survive the pod.
+
+## Use it with Claude Code
+
+```bash
+podctl model claude <id>                         # tunnel + Claude Code in one terminal
+podctl model claude <id> -- -p "fix the tests"   # everything after -- goes to claude
+```
+
+This checks that the pod is ready, opens the tunnel on a free local port (or `--local-port`),
+sends a one-token test request and starts `claude`. When Claude Code exits, the tunnel closes and
+podctl exits with the same code. **The pod keeps running and billing**: podctl prints its price
+and the `podctl destroy` command. Requests are logged to `~/.cache/podctl/logs/`, not to the screen.
+
+With two terminals:
+
+```bash
+podctl model tunnel <id>                          # terminal 1: localhost:8000 -> pod
+
+eval "$(podctl model claude <id> --print-env)"    # terminal 2
+claude
+```
+
+`--print-env` prints the pod's API key if it has one. The shortest version by hand is below, but
+then Claude Code assumes a 1M-token context and uses its own names for the small and subagent models:
+
+```bash
+ANTHROPIC_BASE_URL=http://localhost:8000 ANTHROPIC_AUTH_TOKEN=dummy ANTHROPIC_MODEL=muse-glimmer-1.5 claude
+```
+
+- An `env` block in your Claude Code settings beats exported variables. `model claude` also passes
+  its values through `claude --settings`, so it isn't affected; the two-terminal version is.
+- Context size: `--context`, else what the server reports, else what `model up` recorded. The
+  server comes first because llama.cpp caps a slot to the context the model was trained for, which
+  can be less than a preset's pool.
+- Replies are capped at an eighth of the context, between 4096 and 32000 tokens (`--max-output`).
+- With the `glimmer-1.5` presets all slots share one context pool, so subagents share it with the
+  main conversation. Several long ones at once can fill it.
+
+Not tested yet on a real pod: tool use with Glimmer, vLLM presets, and long first prompts, which
+may take longer to process than Claude Code's streaming idle timeout allows. The command itself is
+tested against a stub server, also with the real `claude` (2.1.356).
 
 ## Library
 

@@ -35,6 +35,9 @@ def build_parser() -> argparse.ArgumentParser:
                              "endpoint, e.g. http://127.0.0.1:8088 from `podctl model tunnel`")
     parser.add_argument("--agents-dir", default=None,
                         help="Root for per-job agent workspaces (default: $XDG_DATA_HOME/orchestrator/agents)")
+    parser.add_argument("--agent-temperature", type=float, default=None, metavar="T",
+                        help="Sampling temperature for agents (default: not sent, so the server's "
+                             "own setting for the model applies)")
     return parser
 
 
@@ -54,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         from .agent import AgentRuntime, HttpChatBackend
         from .cookbook import prepare_hook
         app.agent_runtime = AgentRuntime(
-            store, app.router, backend=HttpChatBackend(args.agent_http),
+            store, app.router, backend=HttpChatBackend(args.agent_http, temperature=args.agent_temperature),
             transition=app._transition, notify_progress=app.notify_progress,
             agents_root=args.agents_dir, prepare=prepare_hook)
         print(f"agent runtime: HTTP chat backend at {args.agent_http}", flush=True)

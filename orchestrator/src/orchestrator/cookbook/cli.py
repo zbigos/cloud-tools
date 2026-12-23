@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from ..data_dir import default_agents_root
 from ..ml import PROMPT_VARIANTS
 from ..store import JobNotFoundError, JobStore
 from . import compare
@@ -101,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = DriverConfig(
         store=JobStore(args.db) if args.db else JobStore(),
         owner_id=args.owner, model=args.model,
-        agents_root=args.agents_root or DriverConfig.agents_root,
+        agents_root=args.agents_root or default_agents_root(),
         work_root=args.work_root, transcripts_dir=args.transcripts_dir,
         pages_dir=args.pages_dir, reviews_dir=args.reviews_dir,
         venv_python=args.venv_python, skip_build=args.skip_build,

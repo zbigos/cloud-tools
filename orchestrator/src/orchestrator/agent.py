@@ -953,7 +953,8 @@ class AgentRuntime:
                                      f"x0/y0/x1/y1): {spec!r}"}
         elif all(k in args for k in ("x0", "y0", "x1", "y1")):
             try:
-                argv += [str(int(args[k])) for k in ("x0", "y0", "x1", "y1")]
+                # Right behind the scan: argparse in Python 3.11 rejects positionals split by options.
+                argv[1:1] = [str(int(args[k])) for k in ("x0", "y0", "x1", "y1")]
             except (TypeError, ValueError):
                 return {"error": "x0/y0/x1/y1 must be integers"}
             argv += ["--name", str(args.get("name") or f"crop_{args['x0']}_{args['y0']}_{args['x1']}_{args['y1']}")]

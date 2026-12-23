@@ -67,10 +67,10 @@ def segment_words(mask: Mask, x0: int, y0: int, x1: int, y1: int,
     cy1 = y0 + int(round(core[1] * h))
     cy0, cy1 = max(y0, cy0), min(y1, cy1)
 
-    col = mask[cy0:cy1 + 1, x0:x1 + 1].any(axis=0)
+    col: Mask = np.asarray(mask[cy0:cy1 + 1, x0:x1 + 1].any(axis=0))
     runs, gaps = _runs_and_gaps(col)
     if not runs:  # pathological: core strip empty; fall back to full band
-        col = mask[y0:y1 + 1, x0:x1 + 1].any(axis=0)
+        col = np.asarray(mask[y0:y1 + 1, x0:x1 + 1].any(axis=0))
         runs, gaps = _runs_and_gaps(col)
 
     vy0 = max(y0, y0 + int(round(validate[0] * h)))
@@ -99,7 +99,7 @@ def segment_words(mask: Mask, x0: int, y0: int, x1: int, y1: int,
         # separated from the word by empty rows (the band was cut at
         # a profile valley), so this keeps ascenders/descenders but
         # not the next line.
-        row_ink = sub[:, cols[0]:cols[-1] + 1].any(axis=1)
+        row_ink: Mask = np.asarray(sub[:, cols[0]:cols[-1] + 1].any(axis=1))
         core_lo = max(0, cy0 - y0)
         core_hi = min(len(row_ink) - 1, cy1 - y0)
         if not row_ink[core_lo:core_hi + 1].any():

@@ -120,6 +120,8 @@ the pod stays up so you can `podctl ssh` in; destroy it when done.
 
 The API is private by default (SSH tunnel only). `--public` also exposes it through
 RunPod's HTTPS proxy with a random API key stored in `~/.cache/podctl/serve.json` (0600).
+`podctl destroy` removes the pod's entry. If that file is ever damaged, podctl keeps it as
+`serve.json.bad-<time>` and starts a new one.
 Gated models: set `HF_TOKEN` or `podctl creds set huggingface --scope read`.
 No auto-stop unless you pass `--max-runtime` (see above).
 

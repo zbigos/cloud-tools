@@ -290,8 +290,9 @@ def create(o: Ctx, wait, yes, **kw):
 @click.argument("instance_ids", nargs=-1, required=True)
 @click.option("-y", "--yes", is_flag=True)
 @click.pass_obj
-def destroy(o: Ctx, instance_ids, yes):
+def destroy(o: Ctx, instance_ids: tuple[str, ...], yes: bool) -> None:
     """Terminate instances (irreversible; disks are deleted)."""
+    from .state import forget
     for iid in instance_ids:
         inst = o.provider.get_instance(iid)
         if not yes:
@@ -299,6 +300,10 @@ def destroy(o: Ctx, instance_ids, yes):
                           f"{_fmt_money(inst.cost_per_hr)}/hr)? This deletes its disk", abort=True, err=True)
         o.provider.destroy_instance(iid)
         click.echo(f"destroyed {iid}")
+        try:
+            forget(iid)
+        except OSError as e:  # the pod is gone, which is what matters
+            click.secho(f"warning: couldn't drop {iid} from the local model list: {e}", fg="yellow", err=True)
 
 
 @main.command()
@@ -495,7 +500,7 @@ def model_up(o: Ctx, name, shape, vram, parallel, context, engine_args, revision
         podctl model up glm-5.2-fp8 --shape "gpu:NVIDIA H200:8"
         podctl model up hf:Qwen/Qwen3-8B --vram 24
     """
-    from . import serve
+    from . import serve, sizing
     from .workload import SSHTarget, wait_for_ssh
     p = o.provider
     preset = serve.preset_for(name, vram_gb=vram, extra_args=list(engine_args),
@@ -515,7 +520,7 @@ def model_up(o: Ctx, name, shape, vram, parallel, context, engine_args, revision
     _guard_cost(o, spec, yes, "serve on")
     inst = p.create_instance(spec)
     serve.remember(inst.id, model=preset.key, repo=preset.repo, served_name=preset.served_name,
-                   api_key=api_key, public=public)
+                   api_key=api_key, public=public, **sizing.configured(preset.engine, preset.args))
     click.echo(f"created {inst.id}", err=True)
     if no_follow:
         click.echo(f"follow with: podctl model status {inst.id}", err=True)

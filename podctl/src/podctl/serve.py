@@ -26,11 +26,11 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
-from pathlib import Path
 
 from .credentials import CredentialError, Scope
 from .models import Instance, InstanceSpec, Kind, Shape
 from .providers.base import Provider, ProviderError
+from .state import STATE_FILE, recall, remember  # noqa: F401 - part of this module's API
 from .workload import SSHTarget, script, ssh_bootstrap
 
 VLLM_IMAGE = "vllm/vllm-openai:v0.28.0"
@@ -39,7 +39,6 @@ VLLM_IMAGE = "vllm/vllm-openai:v0.28.0"
 LLAMACPP_IMAGE = "ghcr.io/ggml-org/llama.cpp:server-cuda"
 PORT = 8000
 MODELS_ROOT = "/workspace/models"
-STATE_FILE = Path("~/.cache/podctl/serve.json").expanduser()
 
 
 @dataclass(frozen=True)
@@ -303,27 +302,6 @@ def hf_token(provider: Provider) -> str | None:
 
 def new_api_key() -> str:
     return "pk-" + secrets.token_urlsafe(32)
-
-
-# ------------------------------------------------------------ local state --
-def _load_state() -> dict:
-    try:
-        return json.loads(STATE_FILE.read_text())
-    except (FileNotFoundError, ValueError):
-        return {}
-
-
-def remember(instance_id: str, **info) -> None:
-    st = _load_state()
-    st[instance_id] = info
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(STATE_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(st, f, indent=2)
-
-
-def recall(instance_id: str) -> dict:
-    return _load_state().get(instance_id, {})
 
 
 # ---------------------------------------------------------- following ----

@@ -14,3 +14,53 @@ select = ["E9", "F", "B006", "B018", "B904"]
 
 [tool.mypy]
 ignore_missing_imports = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+# The cookbook toolkit scripts import their siblings as top-level modules (each script
+# puts its own folder on sys.path), so their folders are import roots here as well.
+# Without this mypy takes those imports as missing and treats everything in them as Any.
+explicit_package_bases = true
+mypy_path = [
+    "$MYPY_CONFIG_FILE_DIR/podctl/src",
+    "$MYPY_CONFIG_FILE_DIR/orchestrator/src",
+    "$MYPY_CONFIG_FILE_DIR/orchestrator/src/orchestrator/cookbook/toolkit",
+    "$MYPY_CONFIG_FILE_DIR/orchestrator/src/orchestrator/cookbook/toolkit/segmenter",
+]
+
+# OpenCV is optional and its stubs type every array as int-or-float. Ignore them, so the
+# result is the same with and without it installed.
+[[tool.mypy.overrides]]
+module = ["cv2.*"]
+follow_imports = "skip"
+
+# Ratchet: modules that do not meet the rules above yet. A module may only leave this
+# list, never join it. New files are typed from the start. Two entries, so that modules
+# that lack only annotations keep every other check:
+# 1. Missing annotations, checked otherwise.
+[[tool.mypy.overrides]]
+module = [
+    "eval_runs",  # cookbook/toolkit script: a top-level module, like its siblings
+    "orchestrator.cookbook.prompts",
+    "podctl.cli",
+    "podctl.providers.base",
+    "podctl.providers.fake",
+    "podctl.providers.runpod",
+    "podctl.serve",
+    "podctl.tunnel",
+    "podctl.workload",
+]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+
+# 2. Existing type errors, not checked at all.
+[[tool.mypy.overrides]]
+module = [
+    "orchestrator.agent",
+    "orchestrator.cli",
+    "orchestrator.cloudctl",
+    "orchestrator.cookbook.driver",
+    "orchestrator.cookbook.synthetic",
+    "orchestrator.server",
+    "orchestrator.store",
+]
+ignore_errors = true

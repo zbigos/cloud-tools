@@ -22,6 +22,6 @@ size:
 	$(PY) scripts/check_file_size.py
 
 types:
-	$(PY) -m mypy podctl/src/podctl
+	$(PY) -m mypy podctl/src/podctl orchestrator/src/orchestrator scripts
 
 check: lint size types test

@@ -111,7 +111,7 @@ class MLJobSpec(JobSpec):
     ``inputs`` are artifact ids (see the store) the job should receive.
 
     This is just the agent spec. Several ML jobs may share one serving pod,
-    so there is no per-job cost cap and no lifetime here: pod assignment
+    so there is no cap on model cost and no lifetime here: pod assignment
     and termination are properties of the :class:`~orchestrator.pods.Pod`
     the orchestrator attaches the job to (see ``JobStore.assign_pod``).
     """
@@ -129,6 +129,9 @@ class MLJobSpec(JobSpec):
     inputs: tuple[str, ...] = ()     # artifact ids
     output_dir: str | None = None    # host dir for the job's outputs
     context: MLContext = field(default_factory=MLContext)
+    # What the CPU pods started by this agent and its descendants may cost together,
+    # not counting the pod the model runs on. None: the default_agent_budget_usd setting.
+    budget_usd: float | None = None
 
     @property
     def kind(self) -> JobKind:
@@ -142,6 +145,9 @@ class MLJobSpec(JobSpec):
         if self.max_trajectory_attachments is not None:
             _require_positive(self.max_trajectory_attachments,
                               "max_trajectory_attachments")
+        if self.budget_usd is not None and (isinstance(self.budget_usd, bool) or not isinstance(
+                self.budget_usd, (int, float)) or not 0 < self.budget_usd < float("inf")):
+            raise ValueError(f"budget_usd must be a positive number of dollars, got {self.budget_usd!r}")
 
     def to_dict(self) -> dict:
         return _jsonable(self)
@@ -154,7 +160,7 @@ class MLJobSpec(JobSpec):
         _check_keys(data,
                     {"prompt", "model", "system_prompt", "max_turns",
                      "max_trajectory_attachments", "allowed_tools",
-                     "inputs", "output_dir", "context"},
+                     "inputs", "output_dir", "context", "budget_usd"},
                     {"prompt", "model"}, "MLJobSpec")
         return cls(
             prompt=data["prompt"], model=data["model"],
@@ -165,6 +171,7 @@ class MLJobSpec(JobSpec):
             inputs=tuple(data.get("inputs", [])),
             output_dir=data.get("output_dir"),
             context=MLContext.from_dict(data["context"]) if "context" in data else MLContext(),
+            budget_usd=data.get("budget_usd"),
         )
 
     @classmethod

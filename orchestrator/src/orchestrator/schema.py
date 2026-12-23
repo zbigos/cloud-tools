@@ -10,7 +10,8 @@ Lifecycle (enforced by :data:`ALLOWED_TRANSITIONS`, checked in the store)::
 
     queued -> allocating -> provisioning -> setup -> running -> collecting
                         -> destroying -> succeeded
-    allocating / provisioning / setup / running -> failed | cancelled
+    allocating -> queued            (no capacity: wait and try again)
+    any of these -> failed | cancelled
     running -> succeeded            (ML jobs, no collect step)
 
 ``progress_pct`` is 0-100 throughout; terminal jobs are
@@ -54,14 +55,15 @@ class JobStatus(str, enum.Enum):
 TERMINAL_STATUSES = frozenset({JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED})
 
 ALLOWED_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
-    JobStatus.QUEUED: frozenset({JobStatus.ALLOCATING, JobStatus.PROVISIONING, JobStatus.CANCELLED}),
-    JobStatus.ALLOCATING: frozenset({JobStatus.PROVISIONING, JobStatus.FAILED, JobStatus.CANCELLED}),
-    JobStatus.PROVISIONING: frozenset({JobStatus.SETUP, JobStatus.RUNNING, JobStatus.FAILED, JobStatus.CANCELLED}),
+    JobStatus.QUEUED: frozenset({JobStatus.ALLOCATING, JobStatus.PROVISIONING, JobStatus.FAILED, JobStatus.CANCELLED}),
+    JobStatus.ALLOCATING: frozenset({JobStatus.QUEUED, JobStatus.PROVISIONING, JobStatus.FAILED, JobStatus.CANCELLED}),
+    JobStatus.PROVISIONING: frozenset({JobStatus.SETUP, JobStatus.RUNNING, JobStatus.DESTROYING,
+                                      JobStatus.FAILED, JobStatus.CANCELLED}),
     JobStatus.SETUP: frozenset({JobStatus.RUNNING, JobStatus.FAILED, JobStatus.CANCELLED}),
     JobStatus.RUNNING: frozenset({JobStatus.COLLECTING, JobStatus.DESTROYING, JobStatus.SUCCEEDED,
                                    JobStatus.FAILED, JobStatus.CANCELLED}),
     JobStatus.COLLECTING: frozenset({JobStatus.DESTROYING, JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED}),
-    JobStatus.DESTROYING: frozenset({JobStatus.SUCCEEDED, JobStatus.FAILED}),
+    JobStatus.DESTROYING: frozenset({JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED}),
     JobStatus.SUCCEEDED: frozenset(),
     JobStatus.FAILED: frozenset(),
     JobStatus.CANCELLED: frozenset(),
@@ -78,11 +80,12 @@ class LifetimeMode(str, enum.Enum):
     """How the job's single pod is terminated.
 
     TERMINATE_WHEN_DONE: destroy the pod once the job reaches a terminal
-        state (after collecting downloads/logs). No provider deadline.
+        state (after collecting downloads/logs). It still gets a provider deadline
+        as a backstop: its share of the agent's budget, or 30 minutes without one.
     TERMINATE_TIME_BOUND: destroy the pod at ``lifetime_bound_s`` after
         provisioning, whatever the job has done; the bound is required.
     NO_TERMINATE: never auto-destroy; the pod stays until an operator
-        destroys it. No bound is allowed.
+        destroys it. No bound is allowed, and agents can't ask for it.
     """
     TERMINATE_WHEN_DONE = "terminate_when_done"
     TERMINATE_TIME_BOUND = "terminate_time_bound"

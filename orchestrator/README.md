@@ -19,9 +19,9 @@ Stdlib only (Python ≥ 3.11). It never imports `podctl`, only runs it.
 - **`MLJobSpec`** (`ml.py`) — just the agent spec: a prompt for an ML
   model: `prompt`, `system_prompt`, `model` (e.g. `glimmer-1.5-1.8Mctx`),
   `allowed_tools` (e.g. `("cpu_job",)`) to spawn CPU jobs, `inputs`
-  (artifact ids), turn budgets, and an initial `context`. No cost cap, no
-  lifetime, no pod key — several jobs may share one serving pod, and pod
-  assignment and termination are properties of the `Pod`, not the job.
+  (artifact ids), turn limits, an initial `context`, and `budget_usd` for the
+  CPU pods it starts (see [Money](#money)). The model pod has no cap here:
+  several jobs may share it, and its lifetime is a property of the `Pod`.
 - **`Job`** — the stored record: `id`, `kind`, `status`, `owner_id`,
   `parent_job_id`, `pod_key` (ML jobs only, orchestrator-assigned),
   `progress_pct`, attached `instance_id`/`provider`/`shape` (CPU jobs are
@@ -37,15 +37,18 @@ Stdlib only (Python ≥ 3.11). It never imports `podctl`, only runs it.
   when all are full. `assign_pod()` attaches a job (model must match).
 - **`LifetimeMode`** — on `CPUJobSpec` (the job owns its instance) and on
   `PodSpec` (the pod outlives individual jobs): `TERMINATE_WHEN_DONE`
-  (default: destroy after collection / when the last job finishes),
+  (default: destroy after collection / when the last job finishes; CPU pods
+  also get a deadline as a backstop, see [Money](#money)),
   `TERMINATE_TIME_BOUND` (destroy at `lifetime_bound_s` after provisioning;
-  bound required), or `NO_TERMINATE` (never auto-destroy; no bound allowed).
+  bound required), or `NO_TERMINATE` (never auto-destroy; no bound allowed;
+  only for the operator, agents can't use it).
 - **`MLContext`** — conversation `messages`, a `summary`, free-form
   `state`, and a `version`. This is the resume unit (see below).
 
 ## Database
 
-DDL lives in `orchestrator/db_schema.py` (`SCHEMA_VERSION` + `init_db`);
+The schema is an ordered list of migrations in `orchestrator/db_schema.py`,
+applied when a database is opened. A database from a newer version is refused.
 `orchestrator/store.py` — SQLite, one file, tables:
 
 | table | holds |
@@ -54,7 +57,8 @@ DDL lives in `orchestrator/db_schema.py` (`SCHEMA_VERSION` + `init_db`);
 | `pods` | one row per serving pod; model, shape, lifetime, status, instance |
 | `artifacts` | inputs, outputs, and logs (host `path` and/or instance `remote_path`) |
 | `ml_contexts` | current resumable context per ML job (1:1 with ML jobs) |
-| `meta` | schema version |
+| `cpu_runs` | the ledger: what each CPU job's pod costs, and until when it can (`ledger.py`) |
+| `meta` | schema version and settings |
 
 Default location is **outside the repo**: `$ORCHESTRATOR_DB`, else
 `$XDG_DATA_HOME/orchestrator/jobs.db`, else
@@ -101,13 +105,17 @@ print(store.get_ml_context(agent.id).version)  # 2
 `orchestrator` (or `python -m orchestrator`) runs a stdlib-only daemon:
 a scheduler thread plus a server-rendered HTML interface on
 `http://127.0.0.1:8080` (flags: `--db`, `--host`, `--port`, `--tick`,
-`--owner`, `--podctl`, `--no-discovery`). No framework; the dashboard reloads itself with a few lines of JavaScript.
+`--owner`, `--podctl`, `--no-discovery`, `--cpu-executor`). No framework; the dashboard reloads itself with a few lines of JavaScript.
 
 - **Pods (external)** — pods already running via podctl, discovered
   read-only (`podctl --json ls` + serve state), with provider-reported rates.
+  They count in the burn rate. If `ls` fails the page says so and keeps
+  showing the last known list.
 - **Pods** — orchestrator-managed pods: model, shape, status, lifetime, live/total jobs, instance,
   age, $/hr and cost-so-far (from `catalog.py`'s shape rates, scaled by
   the `:N` GPU count; unknown shapes show no cost), plus a Terminate button.
+  For a pod on a real instance that runs `podctl destroy`; if it fails, the pod
+  stays listed and you see the error.
 - **Pending / Active / Recently finished** — queued, in-flight (with
   progress), and terminal jobs, with Cancel buttons.
 - **Controls** — Start/Stop the scheduler and Allow/Disallow automatic
@@ -126,6 +134,71 @@ a scheduler thread plus a server-rendered HTML interface on
 - **`/notifications`** — a separate page: **Pending** notifications
   (recorded but not fully delivered, with a Retry button) and **Sent**,
   plus notification settings. `GET /api/notifications` returns them as JSON.
+
+## CPU jobs
+
+With `--cpu-executor`, a queued CPU job becomes a detached `podctl run`
+process. The daemon doesn't own it, it follows it, through
+`runs/<job id>/` next to the database (private to your user):
+
+| file | |
+|---|---|
+| `launch.json` | the command and pod name, written before the process starts |
+| `events.jsonl` | written by podctl (`--events`): the only source of pod ids, phases and results |
+| `output.log` | podctl's and the job's output. Only `PROGRESS <0-100>` lines are read from it |
+| `lock` | locked by podctl for as long as it lives |
+
+At most `launch_batch` pods start per tick and `max_cpu_pods` exist at once. If
+there is no capacity (or RunPod answers 429 or 5xx) the job goes back to the
+queue and all launches pause, 30 s at first and up to 5 min; after 6 attempts
+the job fails. Cancelling asks podctl to destroy the pod. If that didn't happen
+within 30 s, the daemon destroys it.
+
+While the scheduler is stopped nothing new starts, but running CPU jobs are
+still followed, cancelled and kept inside their budget.
+
+## Money
+
+**An agent has a budget for the CPU pods it starts**: `MLJobSpec.budget_usd`, or
+`default_agent_budget_usd` ($5). The topmost agent holds it, and all its
+descendants spend from it. The pod the model runs on is not included, and
+neither is storage. Agents can't change it.
+
+The money is shared as time. Every running pod is entitled to the same time:
+$10 and two $1/hr pods means 5 hours each. When one finishes early the other
+gets its time; when the agent adds an expensive pod, everyone gets less.
+
+What is guaranteed, at any moment and even if the scheduler dies:
+
+> spent so far + (rate × time until the deadline the provider holds), summed
+> over the pods, is at most the budget.
+
+To keep provider calls rare, entitlements are only computed locally
+(`deadlines.py`). Pods queued together get deadlines that already count each
+other. A later deadline is sent when a pod gets close to its current one (15
+minutes, or a quarter of its last extension). An earlier one is sent, and
+confirmed, before a new pod that needs the money is created. Consequences:
+
+- if the scheduler stays down, pods stop at the last deadline sent, which can be
+  earlier than what the budget would have allowed;
+- the real price is only known once a pod exists. If it is higher than quoted,
+  deadlines are shortened right away;
+- a job that would leave some pod less than `min_pod_minutes` waits for its
+  siblings, or fails with "budget exhausted" if there are none. Its shape must
+  have a known price.
+
+**CPU jobs you queue yourself have no budget.** Their pod is stopped after 30
+minutes, unless the spec has `lifetime: terminate_time_bound` with a
+`lifetime_bound_s`. A pod is billed until it is confirmed gone: a failed destroy
+stays in the ledger, keeps counting, and is retried every 30 s.
+
+```bash
+cloudctl show <job id>          # includes the budget, spend and stop time
+cloudctl budget <agent id> 20   # raise it, also while the agent runs
+cloudctl settings               # all settings; `settings <key> <value>` changes one
+```
+
+If something looks wrong, see [docs/runbook.md](../docs/runbook.md).
 
 ## Notifications
 
@@ -154,6 +227,7 @@ messages arrive as `agent_status` / `agent_message` events (see below).
 Provisioning goes through a `PodBackend`; the default `DryRunBackend`
 hands out synthetic `dryrun-…` instance ids and creates nothing real. A
 RunPod backend (provisioning via podctl) is the next step, with the runner.
+This is about serving pods only; CPU jobs get real pods with `--cpu-executor`.
 
 ## ML-agent runtime
 
@@ -177,6 +251,7 @@ timeout), `report_status` (status reports for the UI + `agent_status`
 notifications, optional `progress_pct`), `send_message` (to the operator,
 `agent_message`), `spawn_cpu_job` (a validated `CPUJobSpec` JSON, created
 as a child job of the ML job), and `job_status` (poll one of its children).
+Both return the budget (total, spent, remaining) and when the pod stops.
 `MLJobSpec.allowed_tools` restricts which tools a job may use (`cpu_job` and
 `ml_job` are short for the spawn tools). A child agent gets its parent's
 tools, or a subset. An agent may set only `prompt`, `model`, `system_prompt`,

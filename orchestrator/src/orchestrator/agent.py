@@ -55,6 +55,7 @@ from .ml import ChatMessage
 from .notifications import Event, Router
 from .paths import find_escaping_link, is_plain_name, resolve_inside
 from .sandbox import BwrapSandbox, ExecResult, Sandbox
+from .pools import cost_info
 from .schema import Job, JobKind, JobStatus
 from .store import JobStore
 
@@ -1741,4 +1742,4 @@ class AgentRuntime:
         return {"job_id": child.id, "name": child.name, "kind": child.kind.value,
                 "status": child.status.value, "progress_pct": child.progress_pct,
                 "instance_id": child.instance_id, "error": child.error,
-                "waited_s": waited}
+                "waited_s": waited, **cost_info(self.store, child)}

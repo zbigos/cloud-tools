@@ -9,52 +9,52 @@ import time
 
 import pytest
 
-from podctl import tunnel
+from podctl import messages, tunnel, usage
 
 
 # ------------------------------------------------------------ extraction --
 def test_latest_message_string_and_parts():
-    assert tunnel.latest_message({"messages": [{"role": "user", "content": "first"},
+    assert messages.latest_message({"messages": [{"role": "user", "content": "first"},
                                                {"role": "user", "content": "hello there"}]}) == "hello there"
     parts = {"messages": [{"role": "user", "content": [
         {"type": "text", "text": "look at "}, {"type": "image_url", "image_url": {}},
         {"type": "text", "text": "this"}]}]}
-    assert tunnel.latest_message(parts) == "look at \nthis"
-    assert tunnel.latest_message({"messages": []}) is None
-    assert tunnel.latest_message({"messages": [{"role": "user"}]}) is None
+    assert messages.latest_message(parts) == "look at \nthis"
+    assert messages.latest_message({"messages": []}) is None
+    assert messages.latest_message({"messages": [{"role": "user"}]}) is None
     # Anthropic blocks, Responses input, legacy prompt
-    assert tunnel.latest_message({"messages": [{"role": "user", "content": [
+    assert messages.latest_message({"messages": [{"role": "user", "content": [
         {"type": "text", "text": "anthropic hi"}]}]}) == "anthropic hi"
-    assert tunnel.latest_message({"input": "plain responses prompt"}) == "plain responses prompt"
-    assert tunnel.latest_message({"input": [{"role": "user", "content": [
+    assert messages.latest_message({"input": "plain responses prompt"}) == "plain responses prompt"
+    assert messages.latest_message({"input": [{"role": "user", "content": [
         {"type": "input_text", "text": "responses latest"}]}]}) == "responses latest"
-    assert tunnel.latest_message({"prompt": "legacy prompt"}) == "legacy prompt"
+    assert messages.latest_message({"prompt": "legacy prompt"}) == "legacy prompt"
 
 
 def test_usage_from_payload():
-    u = tunnel.usage_from_payload({"usage": {
+    u = usage.usage_from_payload({"usage": {
         "prompt_tokens": 128, "completion_tokens": 1154, "total_tokens": 1282,
         "completion_tokens_details": {"reasoning_tokens": 842}}})
-    assert u == tunnel.TokenUsage(128, 1154, 1282, 842)
+    assert u == usage.TokenUsage(128, 1154, 1282, 842)
     assert u.output_tokens == 312
     # no reasoning detail: output is the whole completion
-    assert tunnel.usage_from_payload({"usage": {"prompt_tokens": 1, "completion_tokens": 5}}).output_tokens == 5
-    assert tunnel.usage_from_payload({"choices": []}) is None
+    assert usage.usage_from_payload({"usage": {"prompt_tokens": 1, "completion_tokens": 5}}).output_tokens == 5
+    assert usage.usage_from_payload({"choices": []}) is None
     # Anthropic: input/output, total computed, no separate reasoning count
-    anthropic = tunnel.usage_from_payload({"usage": {"input_tokens": 20, "output_tokens": 13}})
-    assert anthropic == tunnel.TokenUsage(20, 13, 33, None) and anthropic.output_tokens == 13
+    anthropic = usage.usage_from_payload({"usage": {"input_tokens": 20, "output_tokens": 13}})
+    assert anthropic == usage.TokenUsage(20, 13, 33, None) and anthropic.output_tokens == 13
     # Responses API: output_tokens_details + nested response.usage
-    responses = tunnel.usage_from_payload({"response": {"usage": {
+    responses = usage.usage_from_payload({"response": {"usage": {
         "input_tokens": 30, "output_tokens": 21, "output_tokens_details": {"reasoning_tokens": 8}}}})
-    assert responses == tunnel.TokenUsage(30, 21, 51, 8) and responses.output_tokens == 13
+    assert responses == usage.TokenUsage(30, 21, 51, 8) and responses.output_tokens == 13
 
 
 def test_usage_from_event_merges_anthropic_split_events():
-    start = tunnel.usage_from_event({"type": "message_start", "message": {"usage": {"input_tokens": 20}}})
-    delta = tunnel.usage_from_event({"type": "message_delta", "delta": {"usage": {"output_tokens": 13}}})
-    merged = tunnel._merge_usage(start, delta)
-    assert merged == tunnel.TokenUsage(20, 13, 33, None)
-    assert tunnel.usage_from_event({"type": "content_block_delta"}) is None
+    start = usage.usage_from_event({"type": "message_start", "message": {"usage": {"input_tokens": 20}}})
+    delta = usage.usage_from_event({"type": "message_delta", "delta": {"usage": {"output_tokens": 13}}})
+    merged = usage.merge_usage(start, delta)
+    assert merged == usage.TokenUsage(20, 13, 33, None)
+    assert usage.usage_from_event({"type": "content_block_delta"}) is None
 
 
 def test_log_lines_include_job_id_when_present():
@@ -63,7 +63,7 @@ def test_log_lines_include_job_id_when_present():
     assert "job=abc123" in req
     done = tunnel.format_completion_log(
         "POST", "/v1/chat/completions",
-        tunnel.TokenUsage(prompt_tokens=98765, completion_tokens=42,
+        usage.TokenUsage(prompt_tokens=98765, completion_tokens=42,
                           total_tokens=98807), 1.5, job_id="abc123")
     assert "job=abc123" in done and "prompt=98765" in done
 
@@ -72,7 +72,7 @@ def test_log_lines():
     body = {"messages": [{"role": "user", "content": "hi\nthere"}]}
     assert "latest message: 'hi there'" in tunnel.format_request_log("POST", "/v1/chat/completions", body)
     line = tunnel.format_completion_log("POST", "/v1/chat/completions",
-                                        tunnel.TokenUsage(128, 1154, 1282, 842), elapsed_s=11.54)
+                                        usage.TokenUsage(128, 1154, 1282, 842), elapsed_s=11.54)
     assert "done in 11.54s" in line and "reasoning=842" in line and "output=312" in line
     assert "prompt=128" in line and "total=1282" in line and "100.0 tok/s" in line
     assert "usage unavailable" in tunnel.format_completion_log("POST", "/v1/chat/completions", None, 1.0)

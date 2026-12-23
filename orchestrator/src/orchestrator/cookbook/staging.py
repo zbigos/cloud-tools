@@ -20,10 +20,12 @@ Jobs without cookbook state are untouched (the hook returns ``[]``).
 
 from __future__ import annotations
 
-import shutil
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from ..agent import StageContext
+from ..paths import is_plain_name, resolve_inside, safe_copy_tree
 from ..schema import Job
 
 STATE_KEY = "cookbook"
@@ -38,11 +40,14 @@ def toolkit_dir() -> Path:
 
 def stage_state(*, stage: str, stem: str, scan: str | Path,
                 work_dir: str | Path | None = None,
-                inputs: dict[str, str | Path] | None = None) -> dict:
+                inputs: Mapping[str, str | Path] | None = None,
+                prompts: str = "a", fingerprint: str | None = None) -> dict[str, Any]:
     """The ``MLContext.state['cookbook']`` dict for one stage job.
 
     ``inputs`` maps a workspace-relative destination (e.g.
-    ``out/<stem>.json``) to a host path to copy in.
+    ``out/<stem>.json``) to a host path to copy in. ``prompts`` is the
+    prompt variant and ``fingerprint`` identifies everything that went into
+    the job, so the driver can tell when a finished one may be reused.
     """
     return {
         "stage": stage,
@@ -50,29 +55,35 @@ def stage_state(*, stage: str, stem: str, scan: str | Path,
         "scan": str(scan),
         "work_dir": str(work_dir) if work_dir else None,
         "inputs": {dest: str(src) for dest, src in (inputs or {}).items()},
+        "prompts": prompts,
+        "fingerprint": fingerprint,
     }
 
 
 def prepare_hook(job: Job, workspace: Path) -> StageContext | None:
-    """``AgentRuntime.prepare`` hook: stage cookbook inputs, return tool context."""
+    """``AgentRuntime.prepare`` hook: stage cookbook inputs, return tool context.
+
+    Sources are host paths and are trusted: only the driver may write this
+    state (see ``agent_spawn.ML_SPEC_KEYS``). Destinations are checked anyway.
+    """
     state = getattr(job.spec, "context", None)
     cookbook = (state.state or {}).get(STATE_KEY) if state is not None else None
     if not isinstance(cookbook, dict) or not cookbook.get("stem"):
         return None
     workspace.mkdir(parents=True, exist_ok=True)
     stem = cookbook["stem"]
+    if not isinstance(stem, str) or not is_plain_name(stem):
+        raise ValueError(f"cookbook stem must be a plain name, got {stem!r}")
+    copies = dict(cookbook.get("inputs") or {})
+    # Check every destination before writing anything.
+    for dest in (f"work/{stem}", *copies):
+        resolve_inside(workspace, dest)
     if cookbook.get("work_dir"):
-        _copy_tree(Path(cookbook["work_dir"]), workspace / "work" / stem)
-    for dest, src in (cookbook.get("inputs") or {}).items():
-        target = workspace / dest
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, target)
+        work_dir = Path(cookbook["work_dir"]).resolve()
+        if not work_dir.is_dir():
+            raise FileNotFoundError(f"cookbook staging source missing: {work_dir}")
+        safe_copy_tree(work_dir, workspace, f"work/{stem}", skip=("*__pycache__", "*.pyc"))
+    for dest, src in copies.items():
+        safe_copy_tree(Path(src).resolve(), workspace, dest)
     return StageContext(toolkit=TOOLKIT_DIR, scan=Path(cookbook["scan"]),
                         stem=stem)
-
-
-def _copy_tree(src: Path, dst: Path) -> None:
-    if not src.is_dir():
-        raise FileNotFoundError(f"cookbook staging source missing: {src}")
-    shutil.copytree(src, dst, dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))

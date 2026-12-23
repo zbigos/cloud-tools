@@ -17,6 +17,11 @@ from .schema import (
 )
 
 
+# "a" is the original wording and the default; the texts live in ``agent.py``
+# ("a") and ``system_prompts/`` (the others).
+PROMPT_VARIANTS = ("a", "b")
+
+
 @dataclass(frozen=True)
 class ChatMessage:
     role: str  # system | user | assistant | tool
@@ -128,6 +133,7 @@ class MLJobSpec(JobSpec):
     allowed_tools: tuple[str, ...] = ()
     inputs: tuple[str, ...] = ()     # artifact ids
     output_dir: str | None = None    # host dir for the job's outputs
+    prompt_variant: str = "a"        # which built-in system prompt (see PROMPT_VARIANTS)
     context: MLContext = field(default_factory=MLContext)
 
     @property
@@ -142,6 +148,9 @@ class MLJobSpec(JobSpec):
         if self.max_trajectory_attachments is not None:
             _require_positive(self.max_trajectory_attachments,
                               "max_trajectory_attachments")
+        if self.prompt_variant not in PROMPT_VARIANTS:
+            raise ValueError(f"prompt_variant must be one of {PROMPT_VARIANTS}, "
+                             f"got {self.prompt_variant!r}")
 
     def to_dict(self) -> dict:
         return _jsonable(self)
@@ -154,7 +163,7 @@ class MLJobSpec(JobSpec):
         _check_keys(data,
                     {"prompt", "model", "system_prompt", "max_turns",
                      "max_trajectory_attachments", "allowed_tools",
-                     "inputs", "output_dir", "context"},
+                     "inputs", "output_dir", "prompt_variant", "context"},
                     {"prompt", "model"}, "MLJobSpec")
         return cls(
             prompt=data["prompt"], model=data["model"],
@@ -164,6 +173,7 @@ class MLJobSpec(JobSpec):
             allowed_tools=tuple(data.get("allowed_tools", [])),
             inputs=tuple(data.get("inputs", [])),
             output_dir=data.get("output_dir"),
+            prompt_variant=data.get("prompt_variant", "a"),
             context=MLContext.from_dict(data["context"]) if "context" in data else MLContext(),
         )
 

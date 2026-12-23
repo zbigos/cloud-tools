@@ -39,8 +39,6 @@ follow_imports = "skip"
 # 1. Missing annotations, checked otherwise.
 [[tool.mypy.overrides]]
 module = [
-    "eval_runs",  # cookbook/toolkit script: a top-level module, like its siblings
-    "orchestrator.cookbook.prompts",
     "podctl.cli",
     "podctl.providers.base",
     "podctl.providers.fake",
@@ -58,8 +56,6 @@ module = [
     "orchestrator.agent",
     "orchestrator.cli",
     "orchestrator.cloudctl",
-    "orchestrator.cookbook.driver",
-    "orchestrator.cookbook.synthetic",
     "orchestrator.server",
     "orchestrator.store",
 ]

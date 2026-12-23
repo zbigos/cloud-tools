@@ -19,7 +19,8 @@ Stdlib only (Python ≥ 3.11). It never imports `podctl`, only runs it.
 - **`MLJobSpec`** (`ml.py`) — just the agent spec: a prompt for an ML
   model: `prompt`, `system_prompt`, `model` (e.g. `glimmer-1.5-1.8Mctx`),
   `allowed_tools` (e.g. `("cpu_job",)`) to spawn CPU jobs, `inputs`
-  (artifact ids), turn budgets, and an initial `context`. No cost cap, no
+  (artifact ids), turn budgets, `prompt_variant` (which built-in system
+  prompt, default `"a"`), and an initial `context`. No cost cap, no
   lifetime, no pod key — several jobs may share one serving pod, and pod
   assignment and termination are properties of the `Pod`, not the job.
 - **`Job`** — the stored record: `id`, `kind`, `status`, `owner_id`,
@@ -117,6 +118,10 @@ a scheduler thread plus a server-rendered HTML interface on
   on a long-lived `NO_TERMINATE` pod) and then **Kick off a pod** by hand
   (model, shape, lifetime, capacity) to assign all pending jobs for that
   model to it.
+- **Access** — there is no login, so keep the daemon on localhost. Requests
+  must name this server in `Host` (`localhost`, `127.0.0.1`, `[::1]` or the
+  `--host` value), and form posts from other sites are refused. See
+  [docs/security.md](../docs/security.md).
 - **Queue a new ML/CPU job** forms; `GET /api/state` returns the same view
   as JSON.
 - **`/notifications`** — a separate page: **Pending** notifications
@@ -138,7 +143,7 @@ Subscribers are settings, persisted as JSON in `meta`:
 | channel | target | meaning |
 |---|---|---|
 | `webhook` | URL | HTTP POST of the notification JSON |
-| `chat` | file path | append one JSON line per notification — a chat session polls this file |
+| `chat` | file name, e.g. `ops.jsonl` | append one JSON line per notification to that file in `chat/` next to the database — a chat session polls it |
 | `log` | — | print to stdout |
 
 Each subscriber filters by event and job kind (empty = all) and throttles
@@ -173,7 +178,17 @@ timeout), `report_status` (status reports for the UI + `agent_status`
 notifications, optional `progress_pct`), `send_message` (to the operator,
 `agent_message`), `spawn_cpu_job` (a validated `CPUJobSpec` JSON, created
 as a child job of the ML job), and `job_status` (poll one of its children).
-`MLJobSpec.allowed_tools` restricts which tools a job may use.
+`MLJobSpec.allowed_tools` restricts which tools a job may use (`cpu_job` and
+`ml_job` are short for the spawn tools). A child agent gets its parent's
+tools, or a subset. An agent may set only `prompt`, `model`, `system_prompt`,
+`max_turns`, `max_trajectory_attachments` and `allowed_tools` on a child.
+
+**Files of spawned CPU jobs**: `upload` and `downloads[].local` are relative
+to the agent's workspace; absolute paths, `..` and symlinks are refused or
+left out. The upload is copied at spawn and results are copied into the
+workspace just before the job finishes, through `outgoing/` and `incoming/`
+next to it. A job whose results cannot be placed, or are missing, fails.
+[docs/security.md](../docs/security.md) explains why.
 
 **Backends**: `HttpChatBackend` talks OpenAI-compatible chat completions
 (enable with `--agent-http http://127.0.0.1:8088`, e.g. from
@@ -206,6 +221,12 @@ python -m orchestrator.cookbook run /tmp/synth.png --parallel 2 \
     --venv-python <python with cv2/scipy>
 ```
 
+`run` picks up where it left off: a stage job that is running or finished is
+reused if the scan's content, prompt, model, variant and inputs are all the same.
+`--fresh` starts over. Outputs are named after the scan's file name, so give
+books that share page names their own `--transcripts-dir`, `--work-root`,
+`--pages-dir` and `--reviews-dir`.
+
 `run_pages` caps concurrency at 3 ML jobs (the serving pod's slots
 usually bind first), and the scheduler enforces a global in-flight cap
 of 1 ML agent job by default (`cloudctl settings max_in_flight_ml N`)
@@ -221,6 +242,49 @@ the last write, and image attachments are capped per request via
 `MLJobSpec.max_trajectory_attachments` (the agent-managed image pool,
 default 10) -- the cap that keeps request bodies under the server's
 size limit on long runs.
+
+### Comparing prompts (A/B)
+
+Prompt set `a` is the original and the default. Set `b` is a tighter rewrite:
+stage prompts in `cookbook/prompts/b/`, system prompt in `system_prompts/`.
+`--prompts` switches both. Everything `b` writes goes to a `b/` subfolder.
+Restart the daemon after updating, since it is what renders the system prompt.
+
+```bash
+# A page with known text. This also writes /tmp/synth.truth.json.
+python -m orchestrator.cookbook synth /tmp/synth.png --variant 1
+python -m orchestrator.cookbook run /tmp/synth.png --prompts a --skip-build
+python -m orchestrator.cookbook run /tmp/synth.png --prompts b --skip-build
+
+# JOB_A and JOB_B: the synth-transcribe ids that `run` printed.
+python -m orchestrator.cookbook compare \
+    transcripts/synth.json transcripts/b/synth.json \
+    --truth /tmp/synth.truth.json --jobs JOB_A JOB_B
+```
+
+`synth.json` is the transcription stage alone and `synth-final.json` the whole
+pipeline. For a real page, leave out `--truth`, or write the correct text
+yourself in the same JSON format and pass that.
+
+How to read the result:
+
+- **Look at "certain and correct" first.** Most certain words are never checked
+  again, so a wrong one stays in the book.
+- **Agreement is not accuracy.** Without `--truth` the report only shows where the
+  runs differ. You have to look at the scan to see which one is right, and words
+  that both misread do not show up at all.
+- **One page does not pick a winner.** The same prompt gives different results from
+  run to run. Use several real pages, and repeat a run with `--fresh` and another
+  `--transcripts-dir` to see how much it varies by itself. The synthetic page is
+  printed text, so it tests the pipeline more than the reading.
+
+The experiments take the same switch, and `compare` works on jobs alone:
+
+```bash
+python experiments/comic/submit_agent.py --prompts b
+python experiments/raytracer/submit_agent.py --prompts b    # rents 16 machines
+python -m orchestrator.cookbook compare --jobs JOB_A JOB_B
+```
 
 ## Tests
 

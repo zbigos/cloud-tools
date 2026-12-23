@@ -74,7 +74,7 @@ VPID=$!
 # both engines answer /health with 200 only once the model is loaded
 until curl -sf "http://127.0.0.1:${PODCTL_PORT:-8000}/health" >/dev/null 2>&1; do
   kill -0 $VPID 2>/dev/null || hold "failed: $ENGINE exited (see log)"
-  sleep 5
+  sleep "${PODCTL_HEALTH_INTERVAL:-5}"
 done
 phase "ready"
 wait $VPID

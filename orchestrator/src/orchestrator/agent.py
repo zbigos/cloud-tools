@@ -53,7 +53,7 @@ from typing import Any, Protocol
 from .cpu import CPUJobSpec
 from .ml import MLJobSpec, ChatMessage
 from .notifications import Event, Router
-from .sandbox import BwrapSandbox, ExecResult, Sandbox, sandbox_available
+from .sandbox import BwrapSandbox, ExecResult, Sandbox
 from .schema import Job, JobKind, JobStatus
 from .store import JobStore
 
@@ -1280,7 +1280,7 @@ class AgentRuntime:
                 lo = int(start) - 1 if start is not None else 0
                 hi = int(end) if end is not None else len(items)
             except (TypeError, ValueError):
-                raise ValueError("span bounds must be integers")
+                raise ValueError("span bounds must be integers") from None
             return items[max(0, lo):max(lo, min(hi, len(items)))]
 
         # -- overview: counts + one index row per turn ---------------------

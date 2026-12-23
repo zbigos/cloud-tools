@@ -20,7 +20,7 @@ Outputs (default DIR = work/<stem>):
 
 Stdlib + Pillow + numpy only. Never prints image content.
 """
-import argparse, json, math, os, sys
+import argparse, json, math, os
 import numpy as np
 from PIL import Image, ImageOps
 

@@ -35,7 +35,7 @@ from pathlib import Path
 
 from .ml import MLContext
 from .schema import TERMINAL_STATUSES
-from .store import JobStore, default_db_path
+from .store import JobStore
 
 
 def _open_store(db: str | None) -> JobStore:

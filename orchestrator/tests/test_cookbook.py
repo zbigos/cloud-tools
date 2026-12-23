@@ -16,7 +16,6 @@ from orchestrator.cookbook.driver import (
 from orchestrator.cookbook.staging import prepare_hook, stage_state, toolkit_dir
 from orchestrator.ml import ChatMessage, MLContext, MLJobSpec
 from orchestrator.notifications import Router
-from orchestrator.sandbox import ExecResult
 from orchestrator.schema import JobStatus
 from test_agent import FakeSandbox
 
@@ -147,12 +146,32 @@ def test_apply_reread_fixes():
 
 
 # ------------------------------------------------------------------ prep --
+# prep takes over a second, so tests that only read its output share one run
+# (and, under xdist, one worker).
+prep_group = pytest.mark.xdist_group("cookbook_prep")
+
+
+@pytest.fixture(scope="module")
+def _prep_once(tmp_path_factory):
+    root = tmp_path_factory.mktemp("prep")
+    scan = synthetic.make_synthetic_scan(root / "synth.png", variant=1)
+    cfg = DriverConfig(store=JobStore(root / "jobs.db"), work_root=root / "work")
+    return root, run_prep(cfg, scan, root / "work" / "synth")
+
+
+@pytest.fixture
+def prepped_page(_prep_once, tmp_path):
+    """(scan path, meta) with a private copy of the prep output in tmp_path."""
+    root, meta = _prep_once
+    shutil.copytree(root / "work", tmp_path / "work")
+    shutil.copy2(root / "synth.png", tmp_path / "synth.png")
+    return tmp_path / "synth.png", meta
+
+
 @needs_pil
-def test_run_prep_on_synthetic_scan(tmp_path):
-    scan = synthetic.make_synthetic_scan(tmp_path / "synth.png", variant=1)
-    cfg = DriverConfig(store=JobStore(tmp_path / "jobs.db"),
-                       work_root=tmp_path / "work")
-    meta = run_prep(cfg, scan, tmp_path / "work" / "synth")
+@prep_group
+def test_run_prep_on_synthetic_scan(tmp_path, prepped_page):
+    _, meta = prepped_page
     assert meta["bands"], "prep produced no bands"
     assert (tmp_path / "work" / "synth" / "page.jpg").is_file()
     assert (tmp_path / "work" / "synth" / "bands_view").is_dir()
@@ -231,11 +250,9 @@ def test_validate_tool_reports_structural_errors(tmp_path):
 
 
 @needs_pil
-def test_run_prep_emits_line_geometry(tmp_path):
-    scan = synthetic.make_synthetic_scan(tmp_path / "synth.png", variant=1)
-    cfg = DriverConfig(store=JobStore(tmp_path / "jobs.db"),
-                       work_root=tmp_path / "work")
-    meta = run_prep(cfg, scan, tmp_path / "work" / "synth")
+@prep_group
+def test_run_prep_emits_line_geometry(tmp_path, prepped_page):
+    _, meta = prepped_page
     lines = meta.get("lines")
     assert lines, "prep should detect per-line geometry in meta.json"
     assert all(ln["y0"] < ln["y1"] and ln["x0"] < ln["x1"] for ln in lines)
@@ -243,11 +260,9 @@ def test_run_prep_emits_line_geometry(tmp_path):
 
 
 @needs_pil
-def test_crop_line_and_band_specs(tmp_path):
-    scan = synthetic.make_synthetic_scan(tmp_path / "synth.png", variant=1)
-    cfg = DriverConfig(store=JobStore(tmp_path / "jobs.db"),
-                       work_root=tmp_path / "work")
-    run_prep(cfg, scan, tmp_path / "work" / "synth")
+@prep_group
+def test_crop_line_and_band_specs(tmp_path, prepped_page):
+    scan, _ = prepped_page
     replies = [
         json.dumps({"tool": "crop", "args": {"line": 0, "name": "line00",
                                              "pad": 20}}),
@@ -311,11 +326,9 @@ def test_check_validator_coverage(tmp_path):
 
 
 @needs_pil
-def test_crop_and_make_view_tools(tmp_path):
-    scan = synthetic.make_synthetic_scan(tmp_path / "synth.png", variant=1)
-    cfg = DriverConfig(store=JobStore(tmp_path / "jobs.db"),
-                       work_root=tmp_path / "work")
-    run_prep(cfg, scan, tmp_path / "work" / "synth")
+@prep_group
+def test_crop_and_make_view_tools(tmp_path, prepped_page):
+    scan, _ = prepped_page
     replies = [
         json.dumps({"tool": "crop", "args": {"band": 0, "name": "band00", "pad": 20}}),
         json.dumps({"tool": "make_view",

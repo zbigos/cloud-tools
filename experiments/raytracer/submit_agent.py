@@ -25,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "orchestrator" / "src"))
 
-from orchestrator import JobStore, default_db_path
+from orchestrator import JobStore
 from orchestrator.ml import MLJobSpec
 
 PROMPT = (Path(__file__).resolve().parent / "agent_prompt.md").read_text()

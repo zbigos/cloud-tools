@@ -1,11 +1,9 @@
 """Model serving: shape picking, pod spec, and the real boot script run locally
 with fake `hf` and `vllm` binaries."""
 
-import json
 import os
 import shutil
 import subprocess
-import textwrap
 from decimal import Decimal
 
 import pytest
@@ -119,7 +117,7 @@ def run_boot(tmp_path, port, **extra_env):
     (bin_ / "llama-server").write_text(FAKE_VLLM)
     os.chmod(bin_ / "llama-server", 0o755)
     env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "CALLS": str(tmp_path / "calls"),
-           "PODCTL_SKIP_SSHD": "1", "PODCTL_LOG": str(tmp_path / "log"), "PODCTL_PHASE_FILE": str(tmp_path / "phase"),
+           "PODCTL_SKIP_SSHD": "1", "PODCTL_HEALTH_INTERVAL": "0.05", "PODCTL_LOG": str(tmp_path / "log"), "PODCTL_PHASE_FILE": str(tmp_path / "phase"),
            "PODCTL_MODEL_REPO": "meta-models/Muse-Glimmer-30B",
            "PODCTL_MODEL_DIR": str(tmp_path / "vol/models/meta-models/Muse-Glimmer-30B"),
            "PODCTL_SERVED_NAME": "muse-glimmer", "PODCTL_ENGINE_ARGS": "--reasoning-parser muse_glimmer",
@@ -127,11 +125,11 @@ def run_boot(tmp_path, port, **extra_env):
     proc = subprocess.Popen(["bash", "-c", serve.serve_script()], env=env, start_new_session=True,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     import time
-    for _ in range(100):
+    for _ in range(1000):
         ph = (tmp_path / "phase").read_text().strip() if (tmp_path / "phase").exists() else ""
         if ph == "ready" or ph.startswith("failed"):
             break
-        time.sleep(0.2)
+        time.sleep(0.02)
     os.killpg(proc.pid, 9)
     proc.wait()
     return ph
@@ -287,7 +285,7 @@ def test_boot_script_llamacpp_fetches_files_over_https(tmp_path):
 
     handler = functools.partial(Quiet, directory=str(tmp_path / "hub"))
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
     vol = tmp_path / "vol/models" / repo
     env = dict(PODCTL_ENGINE="llama", PODCTL_MODEL_REPO=repo, PODCTL_MODEL_DIR=str(vol),
                PODCTL_MODEL_FILES=" ".join(files), PODCTL_SERVED_NAME="muse-glimmer-1.5",

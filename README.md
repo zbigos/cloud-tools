@@ -27,4 +27,14 @@ See [`podctl/README.md`](podctl/README.md) for credentials, configuration, model
 
 ## orchestrator
 
-[`orchestrator/`](orchestrator/) is a separate, stdlib-only package for job definitions and state: typed CPU/ML job schemas and a SQLite-backed `JobStore` (status, progress, instance, inputs/outputs, ownership tree, and resumable ML context). Schema and database only for now — the runner comes later.
+[`orchestrator/`](orchestrator/) is a separate, stdlib-only package for job definitions and state: typed CPU/ML job schemas and a SQLite-backed `JobStore` (status, progress, instance, inputs/outputs, ownership tree, and resumable ML context). It also has the daemon that schedules them: CPU jobs run through `podctl run`, and ML jobs run an agent in a local `bwrap` sandbox. See [`orchestrator/README.md`](orchestrator/README.md).
+
+## Development
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+make setup
+make check      # lint, file sizes, types, and all tests in parallel
+```
+
+The sandbox tests need `bwrap`, and the SSH tests need root and `sshd`. Without them they are skipped. Conventions, including the 350-line file limit, are in [`CLAUDE.md`](CLAUDE.md).

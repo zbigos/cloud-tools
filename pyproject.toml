@@ -1,0 +1,16 @@
+# Tooling shared by both packages. The packages themselves are podctl/ and orchestrator/.
+[tool.pytest.ini_options]
+testpaths = ["podctl/tests", "orchestrator/tests"]
+addopts = "-q"
+markers = ["xdist_group(name): tests that share one expensive fixture and should share a worker"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["experiments/raytracer/output"]
+
+[tool.ruff.lint]
+select = ["E9", "F", "B006", "B018", "B904"]
+
+[tool.mypy]
+ignore_missing_imports = true

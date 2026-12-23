@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .cpu import CPUJobSpec
-from .db_schema import SCHEMA_VERSION, init_db
+from .db_schema import init_db
 from .ml import ChatMessage, MLContext, MLJobSpec
 from .pods import POD_TRANSITIONS, Pod, PodSpec, PodStatus
 from .schema import (
@@ -122,6 +122,8 @@ class JobStore:
         try:
             conn.execute("PRAGMA foreign_keys = ON")
             conn.execute("PRAGMA journal_mode = WAL")
+            # WAL + NORMAL survives a killed process; only a power cut can lose the last commits.
+            conn.execute("PRAGMA synchronous = NORMAL")
             conn.execute("PRAGMA busy_timeout = 30000")
             yield conn
         finally:

@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..ml import MLContext, MLJobSpec
-from ..schema import Job, JobKind, JobStatus, TERMINAL_STATUSES
+from ..schema import Job, JobStatus, TERMINAL_STATUSES
 from ..store import JobStore
 from . import prompts as prompt_lib
 from .staging import stage_state, toolkit_dir
@@ -328,7 +328,7 @@ def run_page(cfg: DriverConfig, scan: Path) -> PageResult:
     try:
         work_dir = cfg.work_root / stem
         run_prep(cfg, scan, work_dir)
-        out_dir = f"/workspace/out"
+        out_dir = "/workspace/out"
 
         # -- transcription -----------------------------------------------
         job = _stage_job(

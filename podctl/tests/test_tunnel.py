@@ -217,10 +217,10 @@ def proxy():
     FakeUpstream.received = []
     upstream = http.server.ThreadingHTTPServer(("127.0.0.1", tunnel.free_port()), FakeUpstream)
     upstream.daemon_threads = True
-    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    threading.Thread(target=upstream.serve_forever, args=(0.01,), daemon=True).start()
     lines = []
     srv = tunnel.TunnelProxy(tunnel.free_port(), upstream.server_address[1], say=lines.append)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
     yield srv.server_address[1], lines
     srv.shutdown(); srv.server_close()
     upstream.shutdown(); upstream.server_close()
@@ -348,9 +348,9 @@ def test_proxy_forwards_chunked_request_bodies(proxy):
     port, lines = proxy
     payload = json.dumps({"model": "fake-model",
                           "messages": [{"role": "user", "content": "chunked hello"}]}).encode()
-    head = (f"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
-            f"Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n"
-            f"Connection: close\r\n\r\n").encode()
+    head = ("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            "Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n"
+            "Connection: close\r\n\r\n").encode()
     with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
         sock.sendall(head + f"{len(payload):x}\r\n".encode() + payload + b"\r\n0\r\n\r\n")
         response = b""

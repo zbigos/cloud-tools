@@ -69,7 +69,7 @@ def test_webhook_delivery_and_failure_becomes_partial(router):
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
     port = server.server_address[1]
     router.add_subscriber(name="hook", channel=Channel.WEBHOOK,
                           target=f"http://127.0.0.1:{port}/hook")

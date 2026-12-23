@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -27,7 +26,6 @@ from orchestrator.agent import AgentRuntime, ScriptedBackend
 from orchestrator.ml import MLJobSpec
 from orchestrator.notifications import Router
 from orchestrator.sandbox import BwrapSandbox, sandbox_available
-from orchestrator.schema import JobStatus
 
 MINI = '''import sys
 w, h = int(sys.argv[1]), int(sys.argv[2])

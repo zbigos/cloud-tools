@@ -188,7 +188,7 @@ lambda = "podctl_lambda:LambdaProvider"
 ## Tests
 
 ```bash
-pip install -e '.[dev]' && pytest
+make setup && make test      # from the repo root
 ```
 
 The shell that runs on pods lives in `src/podctl/scripts/` (`serve.sh`, `ssh-bootstrap.sh`).

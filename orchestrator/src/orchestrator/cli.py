@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .discover import discover_pods
 from .server import OrchestratorApp, make_server
-from .store import JobStore, default_db_path
+from .store import JobStore
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -14,10 +14,9 @@ daemon to be running with ``--agent-http``.
 from __future__ import annotations
 
 import argparse
-import sys
 from pathlib import Path
 
-from ..store import JobStore, default_db_path
+from ..store import JobStore
 from .driver import DriverConfig, run_pages
 from .synthetic import make_synthetic_scan
 

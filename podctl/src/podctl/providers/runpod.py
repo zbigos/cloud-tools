@@ -182,7 +182,7 @@ class RunPodProvider(Provider):
     def balance(self) -> Balance:
         b = self._get("/billing/balance")
         try:
-            spend = sum((i.cost_per_hr or 0 for i in self.list_instances()
+            spend = sum((i.cost_per_hr or Decimal(0) for i in self.list_instances()
                          if i.status in (Status.RUNNING, Status.PENDING)), Decimal(0))
         except ProviderError as e:  # key may have billing:read but not pods:read
             log.info("couldn't list pods for burn rate: %s", e)

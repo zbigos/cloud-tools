@@ -43,8 +43,8 @@ if TYPE_CHECKING:
     from transcription import Line, Status, Transcription
 
 CERT_FILL: dict[Status, tuple[int, int, int]] = {
-    "certain": (30, 160, 60), "uncertain": (235, 200, 30),
-    "gave_up": (220, 40, 40)}  # BGR, as cv2 reads/writes
+    "certain": (60, 160, 30), "uncertain": (30, 200, 235),
+    "gave_up": (40, 40, 220)}  # green, yellow, red: BGR, as cv2 reads/writes
 RANK: dict[Status, int] = {"certain": 0, "uncertain": 1, "gave_up": 2}
 
 

@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from transcription import Transcription
 
 VALID = {"certain", "uncertain", "gave_up"}
+PROMOTION_KEYS = ("recipe", "section", "line", "word_index", "text", "reason", "crop")
 DIACRITICS = set("ąćęłńóśźżĄĆĘŁŃÓŚŹŻ")
 
 
@@ -50,6 +51,10 @@ def check_promotions(data: Transcription, prom_path: str) -> list[str]:
     for i, entry in enumerate(entries):
         if not isinstance(entry, dict):
             errors.append(f"promotion {i}: not an object: {entry!r}")
+            continue
+        missing = [key for key in PROMOTION_KEYS[:4] if key not in entry]
+        if missing:
+            errors.append(f"promotion {i}: missing {', '.join(missing)}")
             continue
         try:
             word = (data["recipes"][entry["recipe"]]
@@ -169,6 +174,8 @@ def main() -> None:
             print(f"  PROMOTION LOG ERRORS ({len(prom_errors)}):")
             for e in prom_errors[:40]:
                 print(f"    - {e}")
+            print(f"    every entry needs these keys: {', '.join(PROMOTION_KEYS)}. The first "
+                  "four are positions in the transcription, counted from 0")
             errors.extend(prom_errors)
         else:
             print("  promotion log: PASS")

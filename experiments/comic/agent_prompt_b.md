@@ -6,8 +6,7 @@ You are done when `comic.svg` and `comic.png` exist, you have looked at `comic.p
 1. Write the prompt for panel 1 to `panel1_prompt.txt`, using the text in "Prompt for an artist". Start the artist:
    {"tool": "spawn_ml_job", "args": {"name": "panel-1", "prompt_file": "panel1_prompt.txt", "spec": {"model": "glimmer-1.5-720kctx", "max_turns": 25, "allowed_tools": ["write_file", "read_file", "exec", "report_status"]}}}
 2. Wait for it with `job_status` until it has succeeded or failed.
-3. If it succeeded, get its description of the panel. It is the "summary" line near the start of this result:
-   {"tool": "read_trace", "args": {"job_id": "JOB_ID", "format": "text", "overview": true}}
+3. If it succeeded, its description of the panel is the "summary" in that `job_status` result.
 4. Read children/JOB_ID/panel.svg to see the colours and figures, and check that it is an SVG with real shapes. Add a line with the panel number and the job id to `panels.txt`, because the folder names do not show the order.
 5. Report status. Then write the prompt for the next panel to its own file, start that artist, and go back to step 2 until six panels are done. Start an artist only after the previous one has finished, because it needs the state that one left.
 6. Join and draw the panels as described in "Joining the panels".

@@ -7,7 +7,7 @@ Write your report to `{out}`, even if you find nothing wrong. You do not change 
 ## Inputs
 Use only these:
 - `{transcript}`: the transcription to check.
-- `out/{stem}.promotions.json`: words the transcriber doubted and then settled or gave up on, with reasons.
+- `out/{stem}.promotions.json`: words the transcriber doubted and then settled or gave up on, with reasons. The crops it cites are in your workspace, at the paths it gives.
 - `out/{stem}.resolutions.json`: words the second pass settled or reordered from context alone.
 - `out/{stem}-resolved.json.contradictions.json`: conflicts the second pass noticed. This file is only there if it found some. Try to read it: "no such file" means that there were none.
 - `{work_dir}/meta.json`: positions of the text lines (`lines`) and bands (`bands`) in the scan, counted from 0.
@@ -18,8 +18,8 @@ A "line" in the transcription is a position inside a section. A line number for 
 
 ## Steps
 1. Read the text inputs, `{transcript}` to its end. If the promotions file is missing, that is an issue in itself. Report status.
-2. Run `validate` with "path": "{transcript}" and "promotions": "out/{stem}.promotions.json". Take the numbers of uncertain and gave_up words from its output. It will say that the cited crops are not in a manifest or were never read, because the transcriber's crops are not in your workspace. Ignore those messages. Wrong indices, wrong text or a missing reason are real issues.
-3. Crop the lines you need for steps 4 to 7 in one `crop` call ("pad": 200) and open them in groups. The line detection fails on some pages, and then `lines` has only a few very tall entries. If a line has no entry of its own, crop its band instead.
+2. Run `validate` with "path": "{transcript}" and "promotions": "out/{stem}.promotions.json". Take the numbers of uncertain and gave_up words from its output. It also checks that you have opened every crop the promotions cite, so open them first with `read_image`, as many per call as fit. What it still reports is a real issue: wrong indices, wrong text, a missing reason, or a cited crop that does not exist.
+3. Crop the lines you need for steps 4 to 7 in one `crop` call ("pad": 200, "out_dir": "{work_dir}/checks") and open them in groups. The line detection can miss a line or join two. If a line has no entry of its own, crop its band instead.
 4. Check every uncertain word. Are its three candidates real Polish words that the letters could show? Is the best one first? Should it be certain, or gave_up?
 5. Check every gave_up word. Can it be read after all?
 6. Check every entry in the promotions and every "promote" entry in the resolutions against its whole-line crop. Report each one that the letters do not support, however well it fits the recipe.
@@ -35,8 +35,8 @@ If a word stays unclear after one good look at its whole-line crop, report it as
 {"verdict": "revise",
  "stats_checked": {"uncertain": 4, "gave_up": 1, "certain_spot_checked": 5},
  "coverage": [
-  {"recipe": 0, "section": 1, "line": 0, "words_checked": 3, "crop": "{work_dir}/crops/line02.jpg"},
-  {"recipe": 0, "section": 1, "line": 1, "words_checked": 2, "crop": "{work_dir}/crops/line03.jpg"}],
+  {"recipe": 0, "section": 1, "line": 0, "words_checked": 3, "crop": "{work_dir}/checks/line02.jpg"},
+  {"recipe": 0, "section": 1, "line": 1, "words_checked": 2, "crop": "{work_dir}/checks/line03.jpg"}],
  "issues": [
   {"recipe": 0, "section": 1, "line": 1, "word_index": 0, "kind": "wrong_reading",
    "problem": "the crop shows a descender, which the transcribed word does not have",

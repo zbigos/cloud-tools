@@ -49,7 +49,7 @@ def find_columns(mask: Mask,
             x += 1
 
     def ink_rows(x0: int, x1: int) -> Mask:
-        return mask[:, x0:x1].any(axis=1)
+        return np.asarray(mask[:, x0:x1].any(axis=1))
 
     all_ink_rows = mask.any(axis=1)
     n_ink_rows = int(all_ink_rows.sum())

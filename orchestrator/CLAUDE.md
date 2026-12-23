@@ -8,7 +8,8 @@ A daemon (scheduler thread, agent threads, web UI) over one SQLite file. Stdlib 
   doing it, and make startup able to finish or undo it.
 - **Agents are untrusted.** They choose tool arguments, file names, job specs and
   symlinks. Validate on the host side, and copy only regular files out of a workspace.
-- **Tools**: a tool has a handler, a doc for the system prompt, and maybe an alias.
+- **Tools**: a tool has a handler, a doc for the system prompt (one per variant: `agent.py`
+  for "a", `system_prompts/b_tools.md` for "b"), and maybe an alias.
   Keep all three in step, and advertise only tools the job may use.
 - **Prompts are code.** Don't edit one to work around a runtime bug. Fix the runtime,
   or add a variant and compare them.

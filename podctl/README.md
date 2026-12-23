@@ -110,6 +110,8 @@ request's latest message to stderr, then after the response its reasoning/output
 counts and tok/s. Chat, completions, Anthropic `/v1/messages`, and Responses `/v1/responses`
 requests are all logged (streamed responses are forwarded live; the proxy asks the
 upstream for a trailing `usage` chunk so the counts exist). `--no-log` silences both lines.
+If ssh dies, the tunnel restarts it on its own; requests made meanwhile wait up to 10 s before
+they get a 502. A request that was already running when ssh died is lost.
 
 Every `model up` starts a fresh pod whose entrypoint (1) starts sshd, (2) downloads
 the model to `/workspace/models/<org>/<repo>` unless a `.podctl-complete` marker says it's

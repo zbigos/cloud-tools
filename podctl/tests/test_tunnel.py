@@ -9,26 +9,26 @@ import time
 
 import pytest
 
-from podctl import messages, tunnel, usage
+from podctl import request_log, tunnel, usage
 
 
 # ------------------------------------------------------------ extraction --
 def test_latest_message_string_and_parts():
-    assert messages.latest_message({"messages": [{"role": "user", "content": "first"},
+    assert request_log.latest_message({"messages": [{"role": "user", "content": "first"},
                                                {"role": "user", "content": "hello there"}]}) == "hello there"
     parts = {"messages": [{"role": "user", "content": [
         {"type": "text", "text": "look at "}, {"type": "image_url", "image_url": {}},
         {"type": "text", "text": "this"}]}]}
-    assert messages.latest_message(parts) == "look at \nthis"
-    assert messages.latest_message({"messages": []}) is None
-    assert messages.latest_message({"messages": [{"role": "user"}]}) is None
+    assert request_log.latest_message(parts) == "look at \nthis"
+    assert request_log.latest_message({"messages": []}) is None
+    assert request_log.latest_message({"messages": [{"role": "user"}]}) is None
     # Anthropic blocks, Responses input, legacy prompt
-    assert messages.latest_message({"messages": [{"role": "user", "content": [
+    assert request_log.latest_message({"messages": [{"role": "user", "content": [
         {"type": "text", "text": "anthropic hi"}]}]}) == "anthropic hi"
-    assert messages.latest_message({"input": "plain responses prompt"}) == "plain responses prompt"
-    assert messages.latest_message({"input": [{"role": "user", "content": [
+    assert request_log.latest_message({"input": "plain responses prompt"}) == "plain responses prompt"
+    assert request_log.latest_message({"input": [{"role": "user", "content": [
         {"type": "input_text", "text": "responses latest"}]}]}) == "responses latest"
-    assert messages.latest_message({"prompt": "legacy prompt"}) == "legacy prompt"
+    assert request_log.latest_message({"prompt": "legacy prompt"}) == "legacy prompt"
 
 
 def test_usage_from_payload():
@@ -58,10 +58,10 @@ def test_usage_from_event_merges_anthropic_split_events():
 
 
 def test_log_lines_include_job_id_when_present():
-    req = tunnel.format_request_log("POST", "/v1/chat/completions", {"messages": []},
+    req = request_log.format_request_log("POST", "/v1/chat/completions", {"messages": []},
                                     job_id="abc123")
     assert "job=abc123" in req
-    done = tunnel.format_completion_log(
+    done = request_log.format_completion_log(
         "POST", "/v1/chat/completions",
         usage.TokenUsage(prompt_tokens=98765, completion_tokens=42,
                           total_tokens=98807), 1.5, job_id="abc123")
@@ -70,12 +70,12 @@ def test_log_lines_include_job_id_when_present():
 
 def test_log_lines():
     body = {"messages": [{"role": "user", "content": "hi\nthere"}]}
-    assert "latest message: 'hi there'" in tunnel.format_request_log("POST", "/v1/chat/completions", body)
-    line = tunnel.format_completion_log("POST", "/v1/chat/completions",
+    assert "latest message: 'hi there'" in request_log.format_request_log("POST", "/v1/chat/completions", body)
+    line = request_log.format_completion_log("POST", "/v1/chat/completions",
                                         usage.TokenUsage(128, 1154, 1282, 842), elapsed_s=11.54)
     assert "done in 11.54s" in line and "reasoning=842" in line and "output=312" in line
     assert "prompt=128" in line and "total=1282" in line and "100.0 tok/s" in line
-    assert "usage unavailable" in tunnel.format_completion_log("POST", "/v1/chat/completions", None, 1.0)
+    assert "usage unavailable" in request_log.format_completion_log("POST", "/v1/chat/completions", None, 1.0)
 
 
 def test_prepare_forward_body_injects_include_usage_only_for_streaming():
@@ -93,8 +93,8 @@ def test_prepare_forward_body_injects_include_usage_only_for_streaming():
     for path in ("/v1/messages", "/v1/responses"):
         raw = json.dumps({"stream": True}).encode()
         assert tunnel.prepare_forward_body(raw, path) == (raw, True)
-    assert tunnel.should_log("POST", "/anything") and not tunnel.should_log("GET", "/v1/models")
-    assert tunnel.should_log("GET", "/v1/completions")
+    assert request_log.should_log("POST", "/anything") and not request_log.should_log("GET", "/v1/models")
+    assert request_log.should_log("GET", "/v1/completions")
 
 
 # ------------------------------------------------------------- integration --

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import click
 
-from . import __version__
+from . import __version__, cli_tunnel
 from .config import Config
 from .credentials import CredentialError, KeyringSource, Scope
 from .models import InstanceSpec, Kind, Status, to_jsonable
@@ -585,59 +585,13 @@ def model_logs(o: Ctx, instance_id, follow, lines):
     sys.exit(ssh_exec(t, f"tail -n {lines} {'-F ' if follow else ''}/var/log/podctl-serve.log"))
 
 
-@model.command("tunnel")
-@click.argument("instance_id")
-@click.option("--local-port", default=8000, show_default=True)
-@click.option("--no-log", is_flag=True, help="Don't log requests / token usage to stderr.")
-@click.pass_obj
-def model_tunnel(o: Ctx, instance_id, local_port, no_log):
-    """Forward localhost:PORT to the pod's API via a logging proxy (Ctrl-C to close).
-
-    The SSH forward lands on a throwaway local port and a local proxy sits in
-    front of it on --local-port, logging each request's latest message
-    and, after the response, its reasoning/output token counts and tok/s.
-    """
-    import subprocess
-    from . import serve, tunnel
-    t = _target(o, instance_id)
-    info = serve.recall(instance_id)
-    backend_port = tunnel.free_port()
-    args = t.base_args()
-    args[1:1] = ["-N", "-L", f"{backend_port}:127.0.0.1:{serve.PORT}"]
-    click.echo(f"http://localhost:{local_port}/v1  model={info.get('served_name', '?')}"
-               + ("  (needs the api key: podctl model info)" if info.get("api_key") else ""), err=True)
-    proc = subprocess.Popen(args)
-    try:
-        try:
-            tunnel.wait_for_port(backend_port, proc=proc)
-            proxy = tunnel.TunnelProxy(local_port, backend_port,
-                                       say=lambda m: click.echo(m, err=True),
-                                       log_requests=not no_log)
-        except (TimeoutError, RuntimeError, OSError) as e:
-            raise click.ClickException(str(e)) from None
-        try:
-            proxy.serve_forever()
-        except KeyboardInterrupt:
-            pass
-        finally:
-            proxy.server_close()
-    finally:
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-
-
 @model.command("ask")
 @click.argument("instance_id")
 @click.argument("prompt")
 @click.option("--max-tokens", default=8192, show_default=True,
               help="Reply cap, reasoning included. Reasoning models need thousands.")
 @click.pass_obj
-def model_ask(o: Ctx, instance_id, prompt, max_tokens):
+def model_ask(o: Ctx, instance_id: str, prompt: str, max_tokens: int) -> None:
     """One chat request (runs curl on the pod over ssh; no tunnel needed)."""
     from . import serve
     t = _target(o, instance_id)
@@ -660,6 +614,9 @@ def model_ask(o: Ctx, instance_id, prompt, max_tokens):
 def model_info(o: Ctx, instance_id):
     """Endpoints (and API key, if public)."""
     _print_endpoints(o, o.provider.get_instance(instance_id))
+
+
+cli_tunnel.register(model, _key_paths)
 
 
 # ---------------------------------------------------------- credentials ----

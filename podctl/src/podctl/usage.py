@@ -12,7 +12,7 @@ import json
 from dataclasses import dataclass
 
 
-def _as_int(value) -> int | None:
+def _as_int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
@@ -51,7 +51,7 @@ def _prompt_tokens(u: dict) -> int | None:
     return sum(known) if known else None
 
 
-def usage_from_block(u) -> TokenUsage | None:
+def usage_from_block(u: object) -> TokenUsage | None:
     """``TokenUsage`` from a bare ``usage`` object, any API flavour."""
     if not isinstance(u, dict):
         return None
@@ -69,7 +69,7 @@ def usage_from_block(u) -> TokenUsage | None:
     return TokenUsage(prompt, completion, total, reasoning)
 
 
-def usage_from_payload(payload) -> TokenUsage | None:
+def usage_from_payload(payload: object) -> TokenUsage | None:
     """``TokenUsage`` from a (non-streaming) response body.
 
     Top-level ``usage`` (chat/completions, Anthropic messages) or nested
@@ -106,7 +106,7 @@ def merge_usage(base: TokenUsage | None, extra: TokenUsage | None) -> TokenUsage
     return TokenUsage(prompt, completion, total, _latest(base.reasoning_tokens, extra.reasoning_tokens))
 
 
-def usage_from_event(payload) -> TokenUsage | None:
+def usage_from_event(payload: object) -> TokenUsage | None:
     """``TokenUsage`` from one streaming event, merged by the caller.
 
     Handles a chunk with a top-level ``usage``, a Responses-API

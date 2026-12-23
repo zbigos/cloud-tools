@@ -12,12 +12,22 @@ under-split is acceptable as long as the reader also sees the whole
 line. Threshold is configurable via `gap_frac` / `gap_min`.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import numpy as np
 
+if TYPE_CHECKING:
+    from shapes import Mask, WordBox
 
-def _runs_and_gaps(col):
+Run = tuple[int, int]  # (start, end_exclusive) column offsets
+
+
+def _runs_and_gaps(col: Mask) -> tuple[list[Run], list[Run]]:
     """Return (ink_runs, gaps) as (start, end_exclusive) offset pairs."""
-    runs, gaps = [], []
+    runs: list[Run] = []
+    gaps: list[Run] = []
     i, n = 0, len(col)
     while i < n:
         if col[i]:
@@ -35,8 +45,10 @@ def _runs_and_gaps(col):
     return runs, gaps
 
 
-def segment_words(mask, x0, y0, x1, y1, core=(0.25, 0.75),
-                  gap_frac=0.18, gap_min=12, pad=0, validate=(0.05, 0.95)):
+def segment_words(mask: Mask, x0: int, y0: int, x1: int, y1: int,
+                  core: tuple[float, float] = (0.25, 0.75),
+                  gap_frac: float = 0.18, gap_min: float = 12, pad: int = 0,
+                  validate: tuple[float, float] = (0.05, 0.95)) -> list[WordBox]:
     """Split band [x0,y0,x1,y1] (deskewed working coords) into word boxes.
 
     Gaps are found on the core strip (middle 50%), but a cut is only
@@ -74,7 +86,7 @@ def segment_words(mask, x0, y0, x1, y1, core=(0.25, 0.75),
                 bounds.append(cut)
     bounds.append(x1 + 1)
 
-    words = []
+    words: list[WordBox] = []
     for a, b in zip(bounds[:-1], bounds[1:]):
         sub = mask[y0:y1 + 1, a:b]
         if not sub.any():

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Validate a transcription JSON against the project acceptance bar.
 
-Input is the tools/schema.json format consumed by tools/make_page.py:
+Input is the schema.json format consumed by make_page.py:
 recipes[] -> sections[] -> lines[] -> words[{text, status, candidates,
 underlined}]. Statuses: certain / uncertain / gave_up.
 
-Usage: python3 -I tools/validate.py <transcription.json> [--strict]
-                                       [--promotions <promotions.json>]
+Usage: python3 -I validate.py <transcription.json> [--strict]
+                                 [--promotions <promotions.json>]
 
 Project bar (stricter than schema.json where noted):
   uncertain words must have exactly 3 candidates (schema allows 1-3).
@@ -21,15 +21,23 @@ must match that word, and it must cite a crop file plus a reason. The
 runtime's validate tool goes further and checks the cited crop is in a
 crop manifest and was actually read.
 """
-import argparse, json, sys
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from transcription import Transcription
 
 VALID = {"certain", "uncertain", "gave_up"}
 DIACRITICS = set("ąćęłńóśźżĄĆĘŁŃÓŚŹŻ")
 
 
-def check_promotions(data, prom_path):
+def check_promotions(data: Transcription, prom_path: str) -> list[str]:
     """Promotion-log errors: indices, text, crop citation, reason."""
-    errors = []
+    errors: list[str] = []
     try:
         with open(prom_path, encoding="utf-8") as f:
             prom_data = json.load(f)
@@ -63,7 +71,7 @@ def check_promotions(data, prom_path):
     return errors
 
 
-def main():
+def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("path")
     ap.add_argument("--strict", action="store_true")
@@ -73,7 +81,7 @@ def main():
 
     with open(args.path, encoding="utf-8") as f:
         data = json.load(f)
-    errors = []
+    errors: list[str] = []
     if not isinstance(data.get("recipes"), list) or not data["recipes"]:
         errors.append("missing/empty 'recipes'")
 

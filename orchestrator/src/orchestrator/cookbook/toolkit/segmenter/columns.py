@@ -10,10 +10,17 @@ small compared with their union. Blank margins fail too: there is no
 ink on one side at all.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import numpy as np
 
+if TYPE_CHECKING:
+    from shapes import Mask
 
-def find_columns(mask: np.ndarray,
+
+def find_columns(mask: Mask,
                  min_gutter_width: int = 12,
                  empty_px: int = 3,
                  min_side_ink_rows_frac: float = 0.15,
@@ -41,7 +48,7 @@ def find_columns(mask: np.ndarray,
         else:
             x += 1
 
-    def ink_rows(x0: int, x1: int) -> np.ndarray:
+    def ink_rows(x0: int, x1: int) -> Mask:
         return mask[:, x0:x1].any(axis=1)
 
     all_ink_rows = mask.any(axis=1)

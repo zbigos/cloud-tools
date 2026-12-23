@@ -10,6 +10,7 @@ from pathlib import Path
 
 from ..agent import build_system_prompt
 from ..ml import MLContext, MLJobSpec
+from ..paths import resolve_inside
 from ..schema import Job, JobStatus, TERMINAL_STATUSES
 from .config import DriverConfig, StageFailed
 from .staging import STATE_KEY, stage_state
@@ -104,7 +105,7 @@ def workspace(cfg: DriverConfig, job_id: str) -> Path:
 
 
 def collect(cfg: DriverConfig, job_id: str, rel: str, dest: Path) -> Path:
-    src = workspace(cfg, job_id) / rel
+    src = resolve_inside(workspace(cfg, job_id), rel)  # never a symlink out of it
     if not src.is_file():
         raise StageFailed(
             f"stage job {job_id} did not produce {rel} (workspace: {src.parent})")

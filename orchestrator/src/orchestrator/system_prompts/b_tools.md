@@ -63,12 +63,12 @@ send the operator something they need to know or decide. Nobody replies in this 
 ## spawn_cpu_job
 run a command on a rented machine, which costs money. You get a job id to pass to job_status.
 {"tool": "spawn_cpu_job", "args": {"spec": {"shape": "cpu3c-2", "image": "python:3.12-slim", "command": "python3 work.py --out result.bin", "upload": ".", "downloads": [{"remote": "result.bin", "local": "result.bin"}], "disk_gb": 10, "lifetime": "terminate_when_done"}}}
-"cpu3c-2" is the cheapest shape. "upload" and "local" are relative to your workspace: it is copied to the machine, and the downloads come back into it. Start all independent jobs before waiting for any. Have the command print lines like PROGRESS 40 (a whole number, 0 to 100) so the operator can follow it.
+"cpu3c-2" is the cheapest shape. "upload" and "local" are relative to your workspace: it is copied to the machine, and the downloads come back into it. The upload is a copy made at this moment, and links are left out of it. Start all independent jobs before waiting for any. Have the command print lines like PROGRESS 40 (a whole number, 0 to 100) so the operator can follow it.
 
 ## spawn_ml_job
 give a sub-task to another agent. You get a job id to pass to job_status.
 {"tool": "spawn_ml_job", "args": {"name": "part-1", "prompt_file": "part1_prompt.txt", "spec": {"model": "glimmer-1.5-720kctx", "max_turns": 25}}}
-Write its prompt to a file first and pass "prompt_file", so that you don't have to escape a long text inside JSON. The other agent starts with an empty workspace and sees nothing of yours, so its prompt must hold everything: the goal, the background, and the exact file to write. "allowed_tools" in the spec limits its tools, and without it the agent gets all of them. When it succeeds, its files appear in your children/<job_id>/ folder. Agents can be nested two levels deep.
+Write its prompt to a file first and pass "prompt_file", so that you don't have to escape a long text inside JSON. The other agent starts with an empty workspace and sees nothing of yours, so its prompt must hold everything: the goal, the background, and the exact file to write. "allowed_tools" in the spec limits its tools to some of yours, and without it the agent gets the same tools as you. When it succeeds, its files appear in your children/<job_id>/ folder. Agents can be nested two levels deep.
 
 ## job_status
 check a job you started, or wait for it.

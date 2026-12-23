@@ -27,21 +27,23 @@ import threading
 import time
 from typing import Callable
 from datetime import datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from typing import Any, Protocol
 from urllib.parse import parse_qs, urlparse
 
+from . import cpu_files
 from .agent import AgentRuntime
 from .catalog import MODELS, shape_rate_per_hr
 from .cpu import CPUJobSpec
 from .discover import ExternalPod, discover_pods
 from .executor import PodctlExecutor, RunHandle
-from .notifications import Channel, Event, Router
+from .notifications import Event, Router
 from .templates import render
 from .ml import MLJobSpec
 from .pods import Pod, PodSpec, PodStatus
 from .schema import Job, JobKind, JobStatus, LifetimeMode
 from .store import JobError, JobStore
+from .web_guard import GuardedHandler, subscriber_fields
 
 SCHEDULER_KEY = "scheduler_running"
 AUTO_POD_KEY = "auto_pod_creation"
@@ -361,6 +363,7 @@ class OrchestratorApp:
                     on_instance=_on_instance,
                     on_progress=lambda pct: self.notify_progress(job_id, pct),
                     on_started=lambda handle: self._cpu_runs.__setitem__(job_id, handle))
+                cpu_files.collect_results(job, rc)
             except Exception as exc:
                 current = self.store.get_job(job_id)
                 if current.is_terminal:  # cancelled mid-flight: leave it alone
@@ -380,6 +383,7 @@ class OrchestratorApp:
         finally:
             self._cpu_workers.discard(job_id)
             self._cpu_runs.pop(job_id, None)
+            cpu_files.discard_files(self.store.get_job(job_id))
 
     # -- operator actions --------------------------------------------------------
     def terminate_pod(self, pod_key: str) -> Pod:
@@ -448,6 +452,7 @@ class OrchestratorApp:
             job = self._transition(job_id, JobStatus.CANCELLED)
         if handle is not None:
             handle.abort()
+        cpu_files.discard_files(job)
         return job
 
     def external_pods(self) -> list[ExternalPod]:
@@ -523,9 +528,6 @@ class OrchestratorApp:
             "archive_threshold_h": self.archive_threshold_h(),
             "dry_run": isinstance(self.backend, DryRunBackend),
             "pods": pods,
-            # Orchestrator-managed pods also appear in podctl's list once
-            # provisioned: show them once, as managed. Only the rest are
-            # external (unmanaged).
             # Managed pods (ML) and CPU jobs both appear in podctl's list once
             # provisioned: show them once, as managed. Only the rest are external.
             "external_pods": [p.to_dict() for p in externals
@@ -883,8 +885,8 @@ def _error_page(message: str) -> bytes:
 
 # ------------------------------------------------------------------ HTTP ---
 
-def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
-    class Handler(BaseHTTPRequestHandler):
+def make_handler(app: OrchestratorApp) -> type[GuardedHandler]:
+    class Handler(GuardedHandler):
         server_version = "Orchestrator/0.1"
 
         def log_message(self, *args: Any) -> None:  # keep the console quiet
@@ -970,11 +972,7 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
                 app.cancel_job(form["job_id"])
             elif action == "add-subscriber":
                 app.router.add_subscriber(
-                    name=form["name"], channel=Channel(form["channel"]),
-                    target=form.get("target") or None,
-                    events=tuple(multi.get("events", ())),
-                    kinds=tuple(multi.get("kinds", ())),
-                    min_progress_pct=int(form.get("min_progress_pct") or 10))
+                    **subscriber_fields(form, multi, app.store.path.parent / "chat"))
             elif action == "toggle-subscriber":
                 app.router.set_enabled(form["sub_id"], form["value"] == "on")
             elif action == "delete-subscriber":
@@ -996,7 +994,7 @@ def make_handler(app: OrchestratorApp) -> type[BaseHTTPRequestHandler]:
 
 def make_server(app: OrchestratorApp, host: str = "127.0.0.1", port: int = 8080) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer((host, port), make_handler(app))
-    server.app = app  # type: ignore[attr-defined]
+    server.app, server.bind_host = app, host  # type: ignore[attr-defined]
     server._stop = threading.Event()  # type: ignore[attr-defined]
 
     def _scheduler_loop() -> None:

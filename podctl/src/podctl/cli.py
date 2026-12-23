@@ -5,6 +5,7 @@ from __future__ import annotations
 import getpass
 import json
 import logging
+import shlex
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -402,12 +403,18 @@ def ssh_cmd(o: Ctx, instance_id, ssh_key):
 @click.option("--ssh-key", type=click.Path(path_type=Path))
 @click.option("--cwd")
 @click.pass_obj
-def exec_cmd(o: Ctx, instance_id, command, ssh_key, cwd):
-    """Run a command on an existing instance:  podctl exec ID -- nproc"""
+def exec_cmd(o: Ctx, instance_id: str, command: tuple[str, ...], ssh_key: Path | None, cwd: str | None) -> None:
+    """Run a command on an existing instance.
+
+    \b
+        podctl exec ID -- nproc                      # arguments arrive exactly as given
+        podctl exec ID -- 'nproc && free -g | head'  # one argument is a shell line
+    """
     from .workload import SSHTarget, ssh_exec
     priv, _ = _key_paths(o, ssh_key)
     t = SSHTarget.from_instance(o.provider.get_instance(instance_id), priv)
-    sys.exit(ssh_exec(t, " ".join(command), cwd=cwd))
+    line = command[0] if len(command) == 1 else shlex.join(command)
+    sys.exit(ssh_exec(t, line, cwd=cwd))
 
 
 @main.command(context_settings={"ignore_unknown_options": True})

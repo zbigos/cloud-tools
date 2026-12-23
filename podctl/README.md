@@ -61,7 +61,8 @@ podctl ls                                # your pods, status, $/hr, ssh endpoint
 podctl balance                           # balance, burn rate, runway
 podctl create --shape cpu3c-2            # asks for confirmation, shows price
 podctl ssh <id>
-podctl exec <id> -- nproc
+podctl exec <id> -- python3 -c "print(1, 2)"   # several arguments arrive exactly as given
+podctl exec <id> -- 'nproc && free -g'         # a single argument is a shell line
 podctl destroy <id>                      # asks; -y to skip
 podctl --json ls                         # anything as JSON
 

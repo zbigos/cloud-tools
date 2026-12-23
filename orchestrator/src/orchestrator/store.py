@@ -211,14 +211,14 @@ class JobStore:
 
     # -- jobs ---------------------------------------------------------------
     def create_job(self, spec: CPUJobSpec | MLJobSpec, *, owner_id: str,
-                   parent_job_id: str | None = None, name: str | None = None) -> Job:
+                   parent_job_id: str | None = None, name: str | None = None,
+                   job_id: str | None = None) -> Job:
         if not owner_id.strip():
             raise ValueError("owner_id must be non-empty")
-        kind = spec.kind
+        kind, now = spec.kind, _now()
         if parent_job_id is not None:
             self.get_job(parent_job_id)  # raises JobNotFoundError for a dangling parent
-        now = _now()
-        job = Job(id=uuid.uuid4().hex, kind=kind, status=JobStatus.QUEUED,
+        job = Job(id=job_id or uuid.uuid4().hex, kind=kind, status=JobStatus.QUEUED,
                   owner_id=owner_id, spec=spec, created_at=now, updated_at=now,
                   name=name or f"{kind.value}-{uuid.uuid4().hex[:8]}",
                   parent_job_id=parent_job_id)

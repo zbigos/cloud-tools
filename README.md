@@ -27,7 +27,7 @@ See [`podctl/README.md`](podctl/README.md) for credentials, configuration, model
 
 ## orchestrator
 
-[`orchestrator/`](orchestrator/) is a separate, stdlib-only package for job definitions and state: typed CPU/ML job schemas and a SQLite-backed `JobStore` (status, progress, instance, inputs/outputs, ownership tree, and resumable ML context). It also has the daemon that schedules them: CPU jobs run through `podctl run`, and ML jobs run an agent in a local `bwrap` sandbox. See [`orchestrator/README.md`](orchestrator/README.md).
+[`orchestrator/`](orchestrator/) is a separate, stdlib-only package for job definitions and state: typed CPU/ML job schemas and a SQLite-backed `JobStore` (status, progress, instance, inputs/outputs, ownership tree, and resumable ML context). It also has the daemon that schedules them: CPU jobs run through `podctl run`, and ML jobs run an agent in a local `bwrap` sandbox. See [`orchestrator/README.md`](orchestrator/README.md). What the sandbox does and does not protect is in [`docs/security.md`](docs/security.md).
 
 ## Development
 

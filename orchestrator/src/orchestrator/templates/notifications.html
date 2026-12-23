@@ -41,9 +41,9 @@ job's progress crosses a subscriber's step.</p>
 <label>Name <input type="text" name="name" required></label>
 <label>Channel <select name="channel">
 <option value="webhook">webhook (HTTP POST JSON)</option>
-<option value="chat">chat (append JSON lines to a file)</option>
+<option value="chat">chat (append JSON lines to a file in the chat directory)</option>
 <option value="log">log (stdout)</option></select></label>
-<label>Target (URL or file path) <input type="text" name="target" size="60"></label>
+<label>Target (webhook: URL; chat: a file name such as <code>ops.jsonl</code>, created in <code>chat/</code> next to the database) <input type="text" name="target" size="60"></label>
 <label>Events (none = all){{event_checks}}</label>
 <label>Job kinds (none = both){{kind_checks}}</label>
 <label>Progress step, % <input type="number" name="min_progress_pct" value="10" min="1"></label>

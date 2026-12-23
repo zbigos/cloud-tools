@@ -8,7 +8,12 @@ plumbing: prompts, tools, stage plumbing, and the build.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from PIL.ImageFont import FreeTypeFont
 
 # PIL is imported lazily inside make_synthetic_scan so the module (and
 # the test suite) imports without it; the generator itself needs it.
@@ -19,14 +24,14 @@ FONT_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
 FONT_REG = "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"
 
 
-def _font(size: int, bold: bool = False):
+def _font(size: int, bold: bool = False) -> FreeTypeFont:
     from PIL import ImageFont
 
     return ImageFont.truetype(FONT_BOLD if bold else FONT_REG, size)
 
 
 # (text, underline?) per line, per section.
-_VARIANTS: dict[int, list[tuple[str, list[tuple[str, bool]]]]] = {
+_VARIANTS: dict[int, list[tuple[str, list[list[tuple[str, bool]]]]]] = {
     1: [
         ("Tytuł", [[("Pączki:", True)]]),
         ("Składniki", [
@@ -71,15 +76,15 @@ def make_synthetic_scan(path: Path, variant: int = 1) -> Path:
     draw = ImageDraw.Draw(img)
     # faint paper noise: a few light smudges
     for i in range(24):
-        x = (i * 173) % (width - 200) + 80
-        y = (i * 331) % (height - 200) + 80
-        draw.ellipse([x, y, x + 60, y + 18], fill=(238, 232, 210))
+        left = (i * 173) % (width - 200) + 80
+        top = (i * 331) % (height - 200) + 80
+        draw.ellipse([left, top, left + 60, top + 18], fill=(238, 232, 210))
     y = 140
     for heading, lines in _VARIANTS[variant]:
         draw.text((180, y), heading, fill=INK, font=_font(44, bold=True))
         y += 70
         for words in lines:
-            x = 180
+            x = 180.0
             for text, underline in words:
                 draw.text((x, y), text, fill=INK, font=_font(38))
                 tw = draw.textlength(text, font=_font(38))
@@ -89,7 +94,24 @@ def make_synthetic_scan(path: Path, variant: int = 1) -> Path:
             y += 64
         y += 36
     # slight skew, like a real scan
-    img = img.rotate(1.2, resample=Image.BICUBIC, fillcolor=PAPER, expand=False)
+    img = img.rotate(1.2, resample=Image.Resampling.BICUBIC, fillcolor=PAPER, expand=False)
     path.parent.mkdir(parents=True, exist_ok=True)
     img.save(path)
+    return path
+
+
+def truth(variant: int = 1) -> dict[str, Any]:
+    """The text of a synthetic page, as a perfect transcription would have it."""
+    return {"recipes": [{"sections": [
+        {"heading": heading, "lines": [
+            {"words": [{"text": text, "status": "certain", "underlined": underlined}
+                       for text, underlined in words]}
+            for words in lines]}
+        for heading, lines in _VARIANTS[variant]]}]}
+
+
+def write_truth(scan: Path, variant: int = 1) -> Path:
+    """Write the text of a synthetic scan next to it, for ``compare --truth``."""
+    path = scan.with_suffix(".truth.json")
+    path.write_text(json.dumps(truth(variant), ensure_ascii=False, indent=1), encoding="utf-8")
     return path

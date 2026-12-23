@@ -6,6 +6,10 @@ import numpy as np
 import numpy.typing as npt
 from PIL import Image, ImageOps
 
+# Contrast stretching never spreads fewer grey levels than this over the full
+# range. On a page with hardly any ink it would turn paper noise into ink.
+MIN_LEVELS = 64
+
 
 def load_gray(path: str, width: int) -> npt.NDArray[np.uint8]:
     """Load as grayscale downscaled to `width` px (for profile analysis)."""
@@ -17,10 +21,22 @@ def load_gray(path: str, width: int) -> npt.NDArray[np.uint8]:
         return np.asarray(im)
 
 
+def straighten(gray_img: Image.Image, angle: float) -> Image.Image:
+    """Rotate a page and fill the corners with the tone of its paper.
+
+    Black corners look like ink. White ones are brighter than old paper and
+    take the top of the range from it when the contrast is stretched.
+    """
+    counts = np.cumsum(gray_img.histogram())
+    paper = int(np.searchsorted(counts, counts[-1] / 2))  # the median
+    return gray_img.rotate(angle, resample=Image.Resampling.BICUBIC, fillcolor=paper)
+
+
 def contrast_stretch(gray_img: Image.Image, lo_pct: float = 1.0,
                      hi_pct: float = 99.0) -> Image.Image:
     arr = np.asarray(gray_img, dtype=np.float32)
     lo, hi = np.percentile(arr, [lo_pct, hi_pct])
+    lo = min(lo, hi - MIN_LEVELS)
     if hi <= lo:
         return gray_img
     out = np.clip((arr - lo) * 255.0 / (hi - lo), 0, 255).astype(np.uint8)

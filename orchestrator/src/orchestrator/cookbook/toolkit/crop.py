@@ -37,10 +37,16 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from typing import TYPE_CHECKING, NamedTuple, TypedDict
 
 import numpy as np
 from PIL import Image, ImageOps
+
+# python -I puts neither this folder nor the CWD on sys.path.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from prep_image import contrast_stretch, straighten
 
 if TYPE_CHECKING:
     from prep_layout import PageMeta
@@ -99,7 +105,7 @@ def load_deskewed(scan: str, stem: str, angle: float) -> DeskewedScan:
     with Image.open(scan) as src:
         im = ImageOps.exif_transpose(src).convert("L")
         if abs(angle) > 0.3:
-            im = im.rotate(angle, resample=Image.Resampling.BICUBIC, expand=False)
+            im = straighten(im, angle)
         im = contrast_stretch(im)
     os.makedirs(cache_dir, exist_ok=True)
     np.save(npy, np.asarray(im))
@@ -107,17 +113,6 @@ def load_deskewed(scan: str, stem: str, angle: float) -> DeskewedScan:
         json.dump(key, f)
     print(f"cache built: {npy}")
     return DeskewedScan(im, *im.size)
-
-
-def contrast_stretch(gray_img: Image.Image, lo_pct: float = 1.0,
-                     hi_pct: float = 99.0) -> Image.Image:
-    arr = np.asarray(gray_img, dtype=np.float32)
-    lo, hi = np.percentile(arr, [lo_pct, hi_pct])
-    if hi <= lo:
-        return gray_img
-    return Image.fromarray(
-        np.clip((arr - lo) * 255.0 / (hi - lo), 0, 255).astype(np.uint8),
-        mode="L")
 
 
 def parse_spec(spec: str) -> CropJob:

@@ -26,11 +26,11 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
-from pathlib import Path
 
 from .credentials import CredentialError, Scope
 from .models import Instance, InstanceSpec, Kind, Shape
 from .providers.base import Provider, ProviderError
+from .state import STATE_FILE, recall, remember  # noqa: F401 - part of this module's API
 from .workload import SSHTarget, script, ssh_bootstrap
 
 VLLM_IMAGE = "vllm/vllm-openai:v0.28.0"
@@ -39,7 +39,6 @@ VLLM_IMAGE = "vllm/vllm-openai:v0.28.0"
 LLAMACPP_IMAGE = "ghcr.io/ggml-org/llama.cpp:server-cuda"
 PORT = 8000
 MODELS_ROOT = "/workspace/models"
-STATE_FILE = Path("~/.cache/podctl/serve.json").expanduser()
 
 
 @dataclass(frozen=True)
@@ -305,27 +304,6 @@ def new_api_key() -> str:
     return "pk-" + secrets.token_urlsafe(32)
 
 
-# ------------------------------------------------------------ local state --
-def _load_state() -> dict:
-    try:
-        return json.loads(STATE_FILE.read_text())
-    except (FileNotFoundError, ValueError):
-        return {}
-
-
-def remember(instance_id: str, **info) -> None:
-    st = _load_state()
-    st[instance_id] = info
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(STATE_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(st, f, indent=2)
-
-
-def recall(instance_id: str) -> dict:
-    return _load_state().get(instance_id, {})
-
-
 # ---------------------------------------------------------- following ----
 def _ssh_out(t: SSHTarget, cmd: str) -> tuple[int, str]:
     r = subprocess.run(t.base_args() + [cmd], capture_output=True, text=True)
@@ -371,7 +349,11 @@ def follow_boot(t: SSHTarget, *, timeout: float, say: Callable[[str], None], int
         time.sleep(interval)
 
 
-def ask(t: SSHTarget, served_name: str, prompt: str, *, api_key: str | None, max_tokens: int = 512) -> str:
+ASK_MAX_TOKENS = 8192  # reasoning models can spend thousands of tokens thinking before they answer
+
+
+def ask(t: SSHTarget, served_name: str, prompt: str, *, api_key: str | None,
+        max_tokens: int = ASK_MAX_TOKENS) -> str:
     """One chat completion, via curl on the pod itself (no tunnel needed)."""
     body = json.dumps({"model": served_name, "max_tokens": max_tokens,
                        "messages": [{"role": "user", "content": prompt}]})
@@ -385,11 +367,18 @@ def ask(t: SSHTarget, served_name: str, prompt: str, *, api_key: str | None, max
     if r.returncode != 0:
         raise ProviderError(f"request failed: {r.stderr.strip()[-300:]}")
     try:
-        msg = json.loads(r.stdout)["choices"][0]["message"]
+        choice = json.loads(r.stdout)["choices"][0]
+        msg = choice["message"]
     except (ValueError, KeyError, IndexError):
         raise ProviderError(f"unexpected response: {r.stdout[:500]}") from None
     reasoning = msg.get("reasoning_content") or msg.get("reasoning")
-    return (f"[reasoning]\n{reasoning}\n[answer]\n" if reasoning else "") + (msg.get("content") or "")
+    out = (f"[reasoning]\n{reasoning}\n[answer]\n" if reasoning else "") + (msg.get("content") or "")
+    if choice.get("finish_reason") == "length":
+        # otherwise a reasoning model that runs out mid-thought just shows an empty [answer]
+        out += (f"\n[stopped: hit the {max_tokens}-token limit"
+                + (" while still reasoning" if reasoning and not msg.get("content") else "")
+                + "; raise --max-tokens]")
+    return out
 
 
 def public_url(provider: Provider, inst: Instance) -> str | None:

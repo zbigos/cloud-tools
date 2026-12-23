@@ -37,234 +37,19 @@ import http.client
 import http.server
 import json
 import socket
+import subprocess
 import sys
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any
 from urllib.parse import urlsplit
 
-MAX_MESSAGE_LOG = 200
+from .request_log import format_completion_log, format_request_log, is_chat_path, is_generation_path, should_log
+from .usage import TokenUsage, merge_usage, usage_from_payload, usage_from_sse_data
 
 _HOP_BY_HOP = {"host", "connection", "content-length", "transfer-encoding",
                "keep-alive", "te", "trailer", "upgrade"}
-
-
-# ------------------------------------------------------------- extraction --
-def _as_int(value) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
-def _content_text(content) -> str | None:
-    """Text of one message ``content``: a plain string, or list of parts."""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for part in content:
-            if isinstance(part, str):
-                parts.append(part)
-            elif isinstance(part, dict) and part.get("type") in ("text", "input_text") \
-                    and isinstance(part.get("text"), str):
-                parts.append(part["text"])
-        return "\n".join(parts) if parts else None
-    return None
-
-
-def _last_of(items) -> str | None:
-    """Text of the last item of a messages/input list, whatever its shape."""
-    if not isinstance(items, list) or not items:
-        return None
-    last = items[-1]
-    if isinstance(last, str):
-        return last
-    if not isinstance(last, dict):
-        return None
-    if "content" in last:
-        return _content_text(last["content"])
-    # Responses-API items can carry the text directly.
-    return last.get("text") if isinstance(last.get("text"), str) else None
-
-
-def latest_message(body) -> str | None:
-    """The latest message in a generation request body, or None.
-
-    Handles ``messages`` (chat completions / Anthropic), ``input``
-    (Responses API, string or list) and ``prompt`` (legacy completions).
-    """
-    if not isinstance(body, dict):
-        return None
-    if msg := _last_of(body.get("messages")):
-        return msg
-    if isinstance(body.get("input"), str):
-        return body["input"]
-    if msg := _last_of(body.get("input")):
-        return msg
-    if isinstance(body.get("prompt"), str):
-        return body["prompt"]
-    if msg := _last_of(body.get("prompt")):
-        return msg
-    return None
-
-
-@dataclass(frozen=True)
-class TokenUsage:
-    prompt_tokens: int | None = None
-    completion_tokens: int | None = None
-    total_tokens: int | None = None
-    reasoning_tokens: int | None = None
-
-    @property
-    def output_tokens(self) -> int | None:
-        """Generated tokens that aren't reasoning (completion minus reasoning)."""
-        if self.completion_tokens is None:
-            return None
-        if self.reasoning_tokens is None:
-            return self.completion_tokens
-        return max(0, self.completion_tokens - self.reasoning_tokens)
-
-
-def _first_int(mapping: dict, keys: tuple[str, ...]) -> int | None:
-    for key in keys:
-        if (value := _as_int(mapping.get(key))) is not None:
-            return value
-    return None
-
-
-def usage_from_block(u) -> TokenUsage | None:
-    """``TokenUsage`` from a bare ``usage`` object, any API flavour."""
-    if not isinstance(u, dict):
-        return None
-    details = u.get("completion_tokens_details") or u.get("output_tokens_details")
-    reasoning = _as_int(details.get("reasoning_tokens")) if isinstance(details, dict) else None
-    if reasoning is None:
-        reasoning = _as_int(u.get("reasoning_tokens"))
-    prompt = _first_int(u, ("prompt_tokens", "input_tokens"))
-    completion = _first_int(u, ("completion_tokens", "output_tokens"))
-    total = _as_int(u.get("total_tokens"))
-    if total is None and prompt is not None and completion is not None:
-        total = prompt + completion
-    if prompt is None and completion is None and total is None and reasoning is None:
-        return None  # an empty usage object: nothing learned yet
-    return TokenUsage(prompt, completion, total, reasoning)
-
-
-def usage_from_payload(payload) -> TokenUsage | None:
-    """``TokenUsage`` from a (non-streaming) response body.
-
-    Top-level ``usage`` (chat/completions, Anthropic messages) or nested
-    under ``response.usage`` (Responses API).
-    """
-    if not isinstance(payload, dict):
-        return None
-    if (usage := usage_from_block(payload.get("usage"))) is not None:
-        return usage
-    response = payload.get("response")
-    if isinstance(response, dict):
-        return usage_from_block(response.get("usage"))
-    return None
-
-
-def _merge_usage(base: TokenUsage | None, extra: TokenUsage | None) -> TokenUsage | None:
-    """Overlay ``extra``'s reported fields onto ``base`` (for streamed APIs
-    that report prompt and output counts in separate events)."""
-    if extra is None:
-        return base
-    if base is None:
-        return extra
-    prompt = extra.prompt_tokens if extra.prompt_tokens is not None else base.prompt_tokens
-    completion = extra.completion_tokens if extra.completion_tokens is not None else base.completion_tokens
-    total = extra.total_tokens if extra.total_tokens is not None else base.total_tokens
-    if total is None and prompt is not None and completion is not None:
-        total = prompt + completion
-    return TokenUsage(
-        prompt_tokens=prompt,
-        completion_tokens=completion,
-        total_tokens=total,
-        reasoning_tokens=extra.reasoning_tokens if extra.reasoning_tokens is not None else base.reasoning_tokens,
-    )
-
-
-def usage_from_event(payload) -> TokenUsage | None:
-    """``TokenUsage`` from one streaming event, merged by the caller.
-
-    Handles a chunk with a top-level ``usage``, a Responses-API
-    ``response.completed`` (``response.usage``), and Anthropic's split
-    ``message_start`` (input count) / ``message_delta`` (output count).
-    """
-    if not isinstance(payload, dict):
-        return None
-    if (usage := usage_from_payload(payload)) is not None:
-        return usage
-    message = payload.get("message")
-    if isinstance(message, dict):
-        return usage_from_block(message.get("usage"))
-    delta = payload.get("delta")
-    if isinstance(delta, dict):
-        return usage_from_block(delta.get("usage"))
-    return None
-
-
-def usage_from_sse_data(data: str) -> TokenUsage | None:
-    """``TokenUsage`` from one SSE ``data:`` payload (streaming chunk)."""
-    try:
-        return usage_from_event(json.loads(data))
-    except (ValueError, TypeError):
-        return None
-
-
-def _truncate(text: str, limit: int = MAX_MESSAGE_LOG) -> str:
-    one_line = " ".join(text.split())
-    return one_line if len(one_line) <= limit else one_line[: limit - 1] + "…"
-
-
-# ---------------------------------------------------------------- logging --
-def is_chat_path(path: str) -> bool:
-    return urlsplit(path).path.rstrip("/").endswith("/chat/completions")
-
-
-def is_generation_path(path: str) -> bool:
-    """Any generation endpoint the proxy knows how to read: OpenAI chat and
-    legacy completions, Anthropic messages, and the Responses API."""
-    p = urlsplit(path).path.rstrip("/")
-    return p.endswith(("/chat/completions", "/completions", "/messages", "/responses"))
-
-
-def is_completion_path(path: str) -> bool:
-    return is_generation_path(path)
-
-
-def should_log(method: str, path: str) -> bool:
-    """Log every POST (whatever endpoint the client picks) and generation
-    paths regardless of method; plain GETs like /v1/models stay silent."""
-    return method.upper() in {"POST", "PUT", "PATCH"} or is_generation_path(path)
-
-
-def format_request_log(method: str, path: str, body, job_id: str | None = None) -> str:
-    line = f"-> {method} {urlsplit(path).path}"
-    if job_id:
-        line += f"  job={job_id}"
-    if (msg := latest_message(body)) is not None:
-        line += f"  latest message: {_truncate(msg)!r}"
-    return line
-
-
-def format_completion_log(method: str, path: str, usage: TokenUsage | None, elapsed_s: float,
-                          job_id: str | None = None) -> str:
-    line = f"<- {method} {urlsplit(path).path}  done in {elapsed_s:.2f}s"
-    if job_id:
-        line += f"  job={job_id}"
-    if usage is None:
-        return f"{line}: usage unavailable"
-    parts = [f"reasoning={usage.reasoning_tokens if usage.reasoning_tokens is not None else '?'}",
-             f"output={usage.output_tokens if usage.output_tokens is not None else '?'}"]
-    if usage.prompt_tokens is not None:
-        parts.append(f"prompt={usage.prompt_tokens}")
-    if usage.total_tokens is not None:
-        parts.append(f"total={usage.total_tokens}")
-    line += ": " + " ".join(parts)
-    if usage.completion_tokens is not None and elapsed_s > 0:
-        line += f"  {usage.completion_tokens / elapsed_s:.1f} tok/s"
-    return line
 
 
 def prepare_forward_body(body: bytes, path: str) -> tuple[bytes, bool]:
@@ -293,20 +78,34 @@ def prepare_forward_body(body: bytes, path: str) -> tuple[bytes, bool]:
 
 
 # ------------------------------------------------------------------ proxy --
+class UpstreamError(Exception):
+    """The connection to the pod broke."""
+
+
+@contextmanager
+def _upstream() -> Iterator[None]:
+    """Connection errors in here are the pod's side. Elsewhere in the handler
+    they mean the client went away, and nobody is left to answer."""
+    try:
+        yield
+    except ConnectionError as e:
+        raise UpstreamError(f"{type(e).__name__}: {e}") from e
+
+
 class _Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "podctl-tunnel"
 
-    def log_message(self, *args):  # our own two lines replace this
+    def log_message(self, *args: object) -> None:  # our own two lines replace this
         pass
 
-    def do_GET(self): self._handle()
-    def do_POST(self): self._handle()
-    def do_PUT(self): self._handle()
-    def do_PATCH(self): self._handle()
-    def do_DELETE(self): self._handle()
-    def do_HEAD(self): self._handle()
-    def do_OPTIONS(self): self._handle()
+    def do_GET(self) -> None: self._handle()
+    def do_POST(self) -> None: self._handle()
+    def do_PUT(self) -> None: self._handle()
+    def do_PATCH(self) -> None: self._handle()
+    def do_DELETE(self) -> None: self._handle()
+    def do_HEAD(self) -> None: self._handle()
+    def do_OPTIONS(self) -> None: self._handle()
 
     def _read_body(self) -> bytes:
         """Request body, decoding chunked transfer-encoding if needed.
@@ -336,6 +135,22 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             length = 0
         return self.rfile.read(length) if length else b""
 
+    def _connect_upstream(self) -> http.client.HTTPConnection:
+        """Connect to the ssh forward. While ssh restarts nothing listens there,
+        so keep trying for ``backend_wait`` seconds. Nothing has been sent yet,
+        which makes this safe for any request."""
+        server: TunnelProxy = self.server  # type: ignore[assignment]
+        deadline = time.monotonic() + server.backend_wait
+        while True:
+            conn = http.client.HTTPConnection("127.0.0.1", server.backend_port, timeout=3600)
+            try:
+                conn.connect()
+                return conn
+            except ConnectionRefusedError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
+
     def _handle(self) -> None:
         server: TunnelProxy = self.server  # type: ignore[assignment]
         body = self._read_body()
@@ -355,18 +170,21 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         headers_sent = False
         streaming = False
         usage: TokenUsage | None = None
-        conn = http.client.HTTPConnection("127.0.0.1", server.backend_port, timeout=3600)
+        conn: http.client.HTTPConnection | None = None
         try:
             req_headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP_BY_HOP}
             if forward:
                 req_headers["Content-Length"] = str(len(forward))
-            conn.request(self.command, self.path, body=forward or None, headers=req_headers)
-            resp = conn.getresponse()
+            with _upstream():
+                conn = self._connect_upstream()
+                conn.request(self.command, self.path, body=forward or None, headers=req_headers)
+                resp = conn.getresponse()
             streaming = is_stream or "text/event-stream" in (resp.getheader("Content-Type") or "").lower()
             if not streaming:
                 # Buffer: the response is complete anyway, and this lets us
                 # frame it with a Content-Length even if upstream was chunked.
-                data = resp.read()
+                with _upstream():
+                    data = resp.read()
                 self.send_response(resp.status, resp.reason)
                 for k, v in resp.getheaders():
                     if k.lower() not in _HOP_BY_HOP:
@@ -390,6 +208,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 headers_sent = True
                 usage = self._relay_stream(resp)
         except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
             return  # client went away; nothing useful left to do
         except Exception as e:  # upstream unreachable / broke mid-response
             if headers_sent and streaming:
@@ -415,7 +234,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     pass
             return
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()
         if server.log_requests and loggable:
             server.say(format_completion_log(self.command, self.path, usage,
                                              time.monotonic() - started, job_id=job_id))
@@ -435,7 +255,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # read1 returns whatever is buffered instead of blocking
                 # until 8192 bytes arrive, keeping streamed output live.
                 chunk = resp.read1(8192)
-            except http.client.IncompleteRead:
+            except (http.client.IncompleteRead, ConnectionResetError):
                 break
             if not chunk:
                 break
@@ -446,16 +266,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 line, buf = buf.split(b"\n", 1)
                 text = line.decode("utf-8", "replace").strip()
                 if text.startswith("data:") and not text[5:].strip() == "[DONE]":
-                    usage = _merge_usage(usage, usage_from_sse_data(text[5:].strip()))
+                    usage = merge_usage(usage, usage_from_sse_data(text[5:].strip()))
         self.wfile.write(b"0\r\n\r\n")
         self.wfile.flush()
         return usage
+
 
 class TunnelProxy(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def handle_error(self, request, client_address):  # noqa: D102 - stdlib hook
+    def handle_error(self, request: Any, client_address: Any) -> None:  # noqa: D102 - stdlib hook
         # Clients routinely close idle HTTP/1.1 keep-alive connections; the
         # resulting reset on the next read is not an error worth printing
         # to the same stderr as the request logs.
@@ -464,10 +285,12 @@ class TunnelProxy(http.server.ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
     def __init__(self, listen_port: int, backend_port: int, *, host: str = "127.0.0.1",
-                 say: Callable[[str], None] | None = None, log_requests: bool = True):
+                 say: Callable[[str], None] | None = None, log_requests: bool = True,
+                 backend_wait: float = 0):
         self.backend_port = backend_port
         self.say = say or (lambda m: print(m, file=sys.stderr))
         self.log_requests = log_requests
+        self.backend_wait = backend_wait  # seconds to keep trying while nothing listens on backend_port
         super().__init__((host, listen_port), _Handler)
 
 
@@ -478,7 +301,7 @@ def free_port(host: str = "127.0.0.1") -> int:
         return s.getsockname()[1]
 
 
-def wait_for_port(port: int, *, timeout: float = 30, proc=None, host: str = "127.0.0.1") -> None:
+def wait_for_port(port: int, *, timeout: float = 30, proc: subprocess.Popen | None = None, host: str = "127.0.0.1") -> None:
     """Wait until something accepts connections on ``port`` (the ssh -L)."""
     deadline = time.monotonic() + timeout
     while True:

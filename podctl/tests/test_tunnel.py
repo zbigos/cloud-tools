@@ -4,81 +4,86 @@ end-to-end proxy against a fake upstream (no ssh needed)."""
 import http.client
 import http.server
 import json
+import socket
 import threading
 import time
+from collections.abc import Iterator
+from typing import Any
 
 import pytest
 
-from podctl import tunnel
+from podctl import request_log, tunnel, usage
+
+Proxy = tuple[int, list[str]]  # port, log lines
 
 
 # ------------------------------------------------------------ extraction --
-def test_latest_message_string_and_parts():
-    assert tunnel.latest_message({"messages": [{"role": "user", "content": "first"},
+def test_latest_message_string_and_parts() -> None:
+    assert request_log.latest_message({"messages": [{"role": "user", "content": "first"},
                                                {"role": "user", "content": "hello there"}]}) == "hello there"
     parts = {"messages": [{"role": "user", "content": [
         {"type": "text", "text": "look at "}, {"type": "image_url", "image_url": {}},
         {"type": "text", "text": "this"}]}]}
-    assert tunnel.latest_message(parts) == "look at \nthis"
-    assert tunnel.latest_message({"messages": []}) is None
-    assert tunnel.latest_message({"messages": [{"role": "user"}]}) is None
+    assert request_log.latest_message(parts) == "look at \nthis"
+    assert request_log.latest_message({"messages": []}) is None
+    assert request_log.latest_message({"messages": [{"role": "user"}]}) is None
     # Anthropic blocks, Responses input, legacy prompt
-    assert tunnel.latest_message({"messages": [{"role": "user", "content": [
+    assert request_log.latest_message({"messages": [{"role": "user", "content": [
         {"type": "text", "text": "anthropic hi"}]}]}) == "anthropic hi"
-    assert tunnel.latest_message({"input": "plain responses prompt"}) == "plain responses prompt"
-    assert tunnel.latest_message({"input": [{"role": "user", "content": [
+    assert request_log.latest_message({"input": "plain responses prompt"}) == "plain responses prompt"
+    assert request_log.latest_message({"input": [{"role": "user", "content": [
         {"type": "input_text", "text": "responses latest"}]}]}) == "responses latest"
-    assert tunnel.latest_message({"prompt": "legacy prompt"}) == "legacy prompt"
+    assert request_log.latest_message({"prompt": "legacy prompt"}) == "legacy prompt"
 
 
-def test_usage_from_payload():
-    u = tunnel.usage_from_payload({"usage": {
+def test_usage_from_payload() -> None:
+    u = usage.usage_from_payload({"usage": {
         "prompt_tokens": 128, "completion_tokens": 1154, "total_tokens": 1282,
         "completion_tokens_details": {"reasoning_tokens": 842}}})
-    assert u == tunnel.TokenUsage(128, 1154, 1282, 842)
+    assert u == usage.TokenUsage(128, 1154, 1282, 842)
     assert u.output_tokens == 312
     # no reasoning detail: output is the whole completion
-    assert tunnel.usage_from_payload({"usage": {"prompt_tokens": 1, "completion_tokens": 5}}).output_tokens == 5
-    assert tunnel.usage_from_payload({"choices": []}) is None
+    assert usage.usage_from_payload({"usage": {"prompt_tokens": 1, "completion_tokens": 5}}).output_tokens == 5
+    assert usage.usage_from_payload({"choices": []}) is None
     # Anthropic: input/output, total computed, no separate reasoning count
-    anthropic = tunnel.usage_from_payload({"usage": {"input_tokens": 20, "output_tokens": 13}})
-    assert anthropic == tunnel.TokenUsage(20, 13, 33, None) and anthropic.output_tokens == 13
+    anthropic = usage.usage_from_payload({"usage": {"input_tokens": 20, "output_tokens": 13}})
+    assert anthropic == usage.TokenUsage(20, 13, 33, None) and anthropic.output_tokens == 13
     # Responses API: output_tokens_details + nested response.usage
-    responses = tunnel.usage_from_payload({"response": {"usage": {
+    responses = usage.usage_from_payload({"response": {"usage": {
         "input_tokens": 30, "output_tokens": 21, "output_tokens_details": {"reasoning_tokens": 8}}}})
-    assert responses == tunnel.TokenUsage(30, 21, 51, 8) and responses.output_tokens == 13
+    assert responses == usage.TokenUsage(30, 21, 51, 8) and responses.output_tokens == 13
 
 
-def test_usage_from_event_merges_anthropic_split_events():
-    start = tunnel.usage_from_event({"type": "message_start", "message": {"usage": {"input_tokens": 20}}})
-    delta = tunnel.usage_from_event({"type": "message_delta", "delta": {"usage": {"output_tokens": 13}}})
-    merged = tunnel._merge_usage(start, delta)
-    assert merged == tunnel.TokenUsage(20, 13, 33, None)
-    assert tunnel.usage_from_event({"type": "content_block_delta"}) is None
+def test_usage_from_event_merges_anthropic_split_events() -> None:
+    start = usage.usage_from_event({"type": "message_start", "message": {"usage": {"input_tokens": 20}}})
+    delta = usage.usage_from_event({"type": "message_delta", "delta": {"usage": {"output_tokens": 13}}})
+    merged = usage.merge_usage(start, delta)
+    assert merged == usage.TokenUsage(20, 13, 33, None)
+    assert usage.usage_from_event({"type": "content_block_delta"}) is None
 
 
-def test_log_lines_include_job_id_when_present():
-    req = tunnel.format_request_log("POST", "/v1/chat/completions", {"messages": []},
+def test_log_lines_include_job_id_when_present() -> None:
+    req = request_log.format_request_log("POST", "/v1/chat/completions", {"messages": []},
                                     job_id="abc123")
     assert "job=abc123" in req
-    done = tunnel.format_completion_log(
+    done = request_log.format_completion_log(
         "POST", "/v1/chat/completions",
-        tunnel.TokenUsage(prompt_tokens=98765, completion_tokens=42,
+        usage.TokenUsage(prompt_tokens=98765, completion_tokens=42,
                           total_tokens=98807), 1.5, job_id="abc123")
     assert "job=abc123" in done and "prompt=98765" in done
 
 
-def test_log_lines():
+def test_log_lines() -> None:
     body = {"messages": [{"role": "user", "content": "hi\nthere"}]}
-    assert "latest message: 'hi there'" in tunnel.format_request_log("POST", "/v1/chat/completions", body)
-    line = tunnel.format_completion_log("POST", "/v1/chat/completions",
-                                        tunnel.TokenUsage(128, 1154, 1282, 842), elapsed_s=11.54)
+    assert "latest message: 'hi there'" in request_log.format_request_log("POST", "/v1/chat/completions", body)
+    line = request_log.format_completion_log("POST", "/v1/chat/completions",
+                                        usage.TokenUsage(128, 1154, 1282, 842), elapsed_s=11.54)
     assert "done in 11.54s" in line and "reasoning=842" in line and "output=312" in line
     assert "prompt=128" in line and "total=1282" in line and "100.0 tok/s" in line
-    assert "usage unavailable" in tunnel.format_completion_log("POST", "/v1/chat/completions", None, 1.0)
+    assert "usage unavailable" in request_log.format_completion_log("POST", "/v1/chat/completions", None, 1.0)
 
 
-def test_prepare_forward_body_injects_include_usage_only_for_streaming():
+def test_prepare_forward_body_injects_include_usage_only_for_streaming() -> None:
     raw = json.dumps({"model": "m", "stream": True, "messages": []}).encode()
     forward, is_stream = tunnel.prepare_forward_body(raw, "/v1/chat/completions")
     assert is_stream and json.loads(forward)["stream_options"] == {"include_usage": True}
@@ -93,19 +98,19 @@ def test_prepare_forward_body_injects_include_usage_only_for_streaming():
     for path in ("/v1/messages", "/v1/responses"):
         raw = json.dumps({"stream": True}).encode()
         assert tunnel.prepare_forward_body(raw, path) == (raw, True)
-    assert tunnel.should_log("POST", "/anything") and not tunnel.should_log("GET", "/v1/models")
-    assert tunnel.should_log("GET", "/v1/completions")
+    assert request_log.should_log("POST", "/anything") and not request_log.should_log("GET", "/v1/models")
+    assert request_log.should_log("GET", "/v1/completions")
 
 
 # ------------------------------------------------------------- integration --
 class FakeUpstream(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    received = []  # (path, body dict) for assertions
+    received: list[tuple[str, dict[str, Any]]] = []  # (path, body dict) for assertions
 
-    def log_message(self, *args):
+    def log_message(self, *args: object) -> None:
         pass
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         payload = json.dumps({"object": "list", "data": [{"id": "fake-model"}]}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -113,7 +118,7 @@ class FakeUpstream(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-    def _send_json(self, payload):
+    def _send_json(self, payload: dict[str, Any]) -> None:
         data = json.dumps(payload).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -121,7 +126,7 @@ class FakeUpstream(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _send_sse(self, events):
+    def _send_sse(self, events: list[dict[str, Any]]) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Transfer-Encoding", "chunked")
@@ -131,15 +136,13 @@ class FakeUpstream(http.server.BaseHTTPRequestHandler):
             self.wfile.write(f"{len(frame):x}\r\n".encode() + frame + b"\r\n")
         self.wfile.write(b"0\r\n\r\n")
 
-    def do_POST(self):
+    def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         type(self).received.append((self.path, body))
         if self.path == "/v1/messages":
             if body.get("drop"):
                 # One usage event, then the connection dies mid-stream
                 # (no terminal chunk), as when the tunnel is torn down.
-                import socket
-
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Transfer-Encoding", "chunked")
@@ -213,12 +216,12 @@ class FakeUpstream(http.server.BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def proxy():
+def proxy() -> Iterator[Proxy]:
     FakeUpstream.received = []
     upstream = http.server.ThreadingHTTPServer(("127.0.0.1", tunnel.free_port()), FakeUpstream)
     upstream.daemon_threads = True
     threading.Thread(target=upstream.serve_forever, args=(0.01,), daemon=True).start()
-    lines = []
+    lines: list[str] = []
     srv = tunnel.TunnelProxy(tunnel.free_port(), upstream.server_address[1], say=lines.append)
     threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
     yield srv.server_address[1], lines
@@ -226,7 +229,7 @@ def proxy():
     upstream.shutdown(); upstream.server_close()
 
 
-def post(port, payload, path="/v1/chat/completions"):
+def post(port: int, payload: dict[str, Any], path: str = "/v1/chat/completions") -> tuple[int, str]:
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     conn.request("POST", path, body=json.dumps(payload),
                  headers={"Content-Type": "application/json"})
@@ -234,7 +237,7 @@ def post(port, payload, path="/v1/chat/completions"):
     return r.status, r.read().decode()
 
 
-def _completion_line(lines, timeout=5.0):
+def _completion_line(lines: list[str], timeout: float = 5.0) -> str | None:
     """The proxy logs completion after relaying, so wait for it."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -245,7 +248,7 @@ def _completion_line(lines, timeout=5.0):
     return None
 
 
-def test_proxy_logs_non_streaming_request_and_usage(proxy):
+def test_proxy_logs_non_streaming_request_and_usage(proxy: Proxy) -> None:
     port, lines = proxy
     status, body = post(port, {"model": "fake-model", "messages": [
         {"role": "user", "content": "first"}, {"role": "user", "content": "the latest one"}]})
@@ -257,7 +260,7 @@ def test_proxy_logs_non_streaming_request_and_usage(proxy):
     assert FakeUpstream.received[0][1].get("stream_options") is None
 
 
-def test_proxy_streams_and_logs_usage(proxy):
+def test_proxy_streams_and_logs_usage(proxy: Proxy) -> None:
     port, lines = proxy
     status, body = post(port, {"model": "fake-model", "stream": True,
                                "messages": [{"role": "user", "content": "stream please"}]})
@@ -268,7 +271,7 @@ def test_proxy_streams_and_logs_usage(proxy):
     assert done and "reasoning=4" in done and "output=3" in done and "tok/s" in done, lines
 
 
-def test_proxy_logs_anthropic_messages(proxy):
+def test_proxy_logs_anthropic_messages(proxy: Proxy) -> None:
     port, lines = proxy
     status, body = post(port, {"model": "m", "messages": [{"role": "user", "content": [
         {"type": "text", "text": "anthropic latest"}]}]}, path="/v1/messages")
@@ -278,7 +281,7 @@ def test_proxy_logs_anthropic_messages(proxy):
     assert done and "/v1/messages" in done and "prompt=20" in done and "output=13" in done and "tok/s" in done, lines
 
 
-def test_proxy_logs_anthropic_streaming_split_usage(proxy):
+def test_proxy_logs_anthropic_streaming_split_usage(proxy: Proxy) -> None:
     port, lines = proxy
     status, body = post(port, {"model": "m", "stream": True, "messages": []}, path="/v1/messages")
     assert status == 200 and "message_delta" in body
@@ -286,7 +289,7 @@ def test_proxy_logs_anthropic_streaming_split_usage(proxy):
     assert done and "prompt=20" in done and "output=13" in done and "total=33" in done, lines
 
 
-def test_proxy_logs_responses_api(proxy):
+def test_proxy_logs_responses_api(proxy: Proxy) -> None:
     port, lines = proxy
     status, _ = post(port, {"model": "m", "input": "responses latest"}, path="/v1/responses")
     assert status == 200
@@ -295,7 +298,7 @@ def test_proxy_logs_responses_api(proxy):
     assert done and "/v1/responses" in done and "reasoning=8" in done and "output=13" in done, lines
 
 
-def test_proxy_passes_other_endpoints_through_unlogged(proxy):
+def test_proxy_passes_other_endpoints_through_unlogged(proxy: Proxy) -> None:
     port, lines = proxy
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     conn.request("GET", "/v1/models")
@@ -303,11 +306,9 @@ def test_proxy_passes_other_endpoints_through_unlogged(proxy):
     assert lines == []
 
 
-def test_proxy_forwards_stream_chunks_as_they_arrive(proxy):
+def test_proxy_forwards_stream_chunks_as_they_arrive(proxy: Proxy) -> None:
     """A slow upstream must not hold back early chunks: first byte should
     reach the client well before the upstream's pause ends."""
-    import socket
-
     port, _lines = proxy
     payload = json.dumps({"model": "fake-model", "stream": True, "slow": True,
                           "messages": [{"role": "user", "content": "slow please"}]}).encode()
@@ -330,7 +331,7 @@ def test_proxy_forwards_stream_chunks_as_they_arrive(proxy):
     assert first_arrived < 0.45, f"first chunk took {first_arrived:.2f}s (upstream pauses 0.6s)"
 
 
-def test_proxy_ends_truncated_stream_cleanly(proxy):
+def test_proxy_ends_truncated_stream_cleanly(proxy: Proxy) -> None:
     """Upstream dropping mid-stream: forward what arrived, terminate the
     chunked response, and log a completion line instead of 'failed'."""
     port, lines = proxy
@@ -341,10 +342,8 @@ def test_proxy_ends_truncated_stream_cleanly(proxy):
     assert not any("failed" in ln for ln in lines), lines
 
 
-def test_proxy_forwards_chunked_request_bodies(proxy):
+def test_proxy_forwards_chunked_request_bodies(proxy: Proxy) -> None:
     """Clients that send Transfer-Encoding: chunked must not arrive empty."""
-    import socket
-
     port, lines = proxy
     payload = json.dumps({"model": "fake-model",
                           "messages": [{"role": "user", "content": "chunked hello"}]}).encode()

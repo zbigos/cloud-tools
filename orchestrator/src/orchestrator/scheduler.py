@@ -1,18 +1,19 @@
 """One pass of the scheduler: what :class:`~orchestrator.server.OrchestratorApp` does per tick.
 
-CPU jobs are handled by ``dispatch.py`` and ``cpu_jobs.py``; this module sequences the
-stages and looks after serving pods and agent jobs.
+CPU jobs are handled by ``cpu_jobs/dispatch.py``. This module runs the stages of a tick in
+order, and looks after serving pods and agent jobs.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
+from abc import ABC, abstractmethod
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Protocol
 
-from .agent.runtime import AgentRuntime
+from .agent import AgentRuntime
 from .catalog import MODELS
 from .cpu_jobs.dispatch import Dispatcher
 from .cpu_jobs.discover import ExternalPod
@@ -28,56 +29,67 @@ log = logging.getLogger(__name__)
 
 
 class PodBackend(Protocol):
+    """Creates and destroys the pods that serve models. CPU jobs don't go through this."""
+
     def provision(self, pod: Pod) -> str:
         """Create the pod's instance and return its instance id."""
         ...
 
     def destroy(self, pod: Pod) -> None:
-        ...
+        """Destroy the pod's instance. Raises if that can't be confirmed."""
 
 
 class DryRunBackend:
     """Creates nothing. Pods get synthetic ids so the state machine runs."""
 
     def provision(self, pod: Pod) -> str:
+        """A made-up instance id."""
         return f"dryrun-{pod.pod_key}"
 
     def destroy(self, pod: Pod) -> None:
-        pass
+        """Nothing to do: there is no instance."""
 
 
-class Scheduler:
-    """The scheduling half of the app. The attributes are set by ``OrchestratorApp``."""
+class Scheduler(ABC):
+    """The scheduling half of the app. What it asks of the other half is abstract here."""
 
-    store: JobStore
-    router: Router
-    backend: PodBackend
-    owner_id: str
-    listing: PodListing
-    dispatcher: Dispatcher | None
-    heartbeat: Heartbeat
-    agent_runtime: AgentRuntime | None
-    _lock: threading.Lock
-    _ml_workers: set[str]  # agent jobs with a live runtime thread
+    def __init__(self, *, store: JobStore, router: Router, backend: PodBackend, owner_id: str,
+                 listing: PodListing, heartbeat: Heartbeat, agent_runtime: AgentRuntime | None) -> None:
+        self.store = store
+        self.router = router
+        self.backend = backend
+        self.owner_id = owner_id
+        self.listing = listing
+        self.heartbeat = heartbeat
+        self.agent_runtime = agent_runtime  # None: agent jobs get a pod, but nothing drives them
+        self.dispatcher: Dispatcher | None = None  # None: CPU jobs stay queued
+        self._lock = threading.Lock()  # one tick at a time
+        self._ml_workers: set[str] = set()  # agent jobs with a live runtime thread
 
+    @abstractmethod
     def scheduler_running(self) -> bool:
-        raise NotImplementedError
+        """Has the operator started the scheduler?"""
 
+    @abstractmethod
     def auto_pod_creation(self) -> bool:
-        raise NotImplementedError
+        """May jobs get pods without the operator's help?"""
 
+    @abstractmethod
     def max_in_flight_ml(self) -> int:
-        raise NotImplementedError
+        """How many agents may use the model at once."""
 
+    @abstractmethod
     def external_pods(self) -> list[ExternalPod]:
-        raise NotImplementedError
+        """The pods ``podctl`` lists, possibly from a cache."""
 
+    @abstractmethod
     def terminate_pod(self, pod_key: str) -> Pod:
-        raise NotImplementedError
+        """Destroy a serving pod and end its jobs. Raises if the provider doesn't confirm."""
 
+    @abstractmethod
     def _transition(self, job_id: str, status: JobStatus, *, error: str | None = None,
                     exit_code: int | None = None) -> Job:
-        raise NotImplementedError
+        """Move a job to another status and tell subscribers."""
 
     def tick(self) -> None:
         """One pass. While the scheduler is stopped nothing new starts, but CPU jobs that

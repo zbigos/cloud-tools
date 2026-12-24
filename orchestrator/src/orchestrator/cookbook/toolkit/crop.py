@@ -57,11 +57,15 @@ Box = tuple[int, int, int, int]  # x0, y0, x1, y1 in full-res pixels
 
 
 class CropJob(NamedTuple):
+    """One crop to make, before padding."""
+
     name: str
     box: Box
 
 
 class DeskewedScan(NamedTuple):
+    """The straightened page and its size in pixels."""
+
     image: Image.Image
     width: int
     height: int
@@ -116,6 +120,7 @@ def load_deskewed(scan: str, stem: str, angle: float) -> DeskewedScan:
 
 
 def parse_spec(spec: str) -> CropJob:
+    """``NAME:X0:Y0:X1:Y1``."""
     name, *coords = spec.split(":")
     if len(coords) != 4:
         raise SystemExit(f"--spec must be NAME:X0:Y0:X1:Y1, got {spec!r}")
@@ -124,11 +129,13 @@ def parse_spec(spec: str) -> CropJob:
 
 
 def parse_band_spec(spec: str) -> tuple[str, int]:
+    """``NAME:BAND_INDEX``."""
     name, idx = spec.split(":")
     return name, int(idx)
 
 
 def parse_line_spec(spec: str) -> tuple[str, int]:
+    """``NAME:LINE_INDEX``."""
     name, idx = spec.split(":")
     return name, int(idx)
 
@@ -140,6 +147,7 @@ def bands_overlapped(meta: PageMeta, x0: int, y0: int, x1: int, y1: int) -> list
 
 
 def main() -> None:
+    """Make the crops and add them to the manifest."""
     ap = argparse.ArgumentParser()
     ap.add_argument("scan")
     ap.add_argument("coords", nargs="*", type=int,

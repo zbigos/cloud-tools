@@ -20,12 +20,12 @@ import subprocess
 import sys
 import threading
 from datetime import datetime, timezone
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import FrameType, TracebackType
 
 from .heartbeat import announce
 from .server import OrchestratorApp
+from .web.handler import WebServer
 
 log = logging.getLogger(__name__)
 
@@ -85,7 +85,7 @@ def _new_code_works() -> bool:
     return check.returncode == 0
 
 
-def serve(app: OrchestratorApp, server: ThreadingHTTPServer) -> None:
+def serve(app: OrchestratorApp, server: WebServer) -> None:
     """Run until a signal says otherwise. After a SIGHUP this doesn't return."""
     restart = threading.Event()
 
@@ -95,7 +95,7 @@ def serve(app: OrchestratorApp, server: ThreadingHTTPServer) -> None:
                 if not _new_code_works():
                     return
                 restart.set()
-            server._stop.set()  # type: ignore[attr-defined]  # no new tick
+            server.stop_ticking.set()  # no new tick
             server.shutdown()
         threading.Thread(target=shut_down, daemon=True).start()
 
@@ -109,10 +109,10 @@ def serve(app: OrchestratorApp, server: ThreadingHTTPServer) -> None:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
-    server._stop.set()  # type: ignore[attr-defined]
+    server.stop_ticking.set()
     server.server_close()
     if restart.is_set():
-        server._scheduler_thread.join(LAST_TICK_S)  # type: ignore[attr-defined]
+        server.scheduler_thread.join(LAST_TICK_S)
         signal.signal(signal.SIGHUP, signal.SIG_IGN)  # survives the exec: a second one mustn't kill us halfway
         log.info("restarting as %s", sys.orig_argv)
         sys.stdout.flush()

@@ -28,6 +28,8 @@ READ_LIMIT = 1 << 20
 
 
 class LaunchInfo(TypedDict):
+    """``launch.json``."""
+
     argv: list[str]
     pod_name: str
     attempt: int
@@ -82,6 +84,7 @@ class RunProgress:
         return self.finished_rc is not None and self.created_at is None and self.destroy_error is None
 
     def add(self, event: RunEvent) -> None:
+        """Take in the next event. Events of an unknown kind only end up in ``phases``."""
         name, at = event.get("event", ""), _time(event.get("ts"))
         if name == "started":
             self.pid = event.get("pid")
@@ -106,6 +109,8 @@ class RunProgress:
 
 
 class RunDir:
+    """The files of one CPU job's runs. A new attempt moves the last one's to ``previous-*``."""
+
     def __init__(self, root: Path, job_id: str) -> None:
         self.path = root / job_id
         self._output_offset: int | None = None
@@ -138,6 +143,7 @@ class RunDir:
         os.replace(temporary, self.path / "launch.json")
 
     def is_running(self) -> bool:
+        """Is podctl alive? Asks for the lock, so it is right after a daemon restart too."""
         try:
             lock = os.open(self.path / "lock", os.O_RDWR)
         except FileNotFoundError:
@@ -183,6 +189,7 @@ class RunDir:
         return min(100.0, max(0.0, float(found[-1]))) if found else None
 
     def output_tail(self, limit: int = 300) -> str:
+        """The last ``limit`` bytes of the output, for error messages. Empty if there is none."""
         try:
             with (self.path / "output.log").open("rb") as f:
                 f.seek(max(0, f.seek(0, os.SEEK_END) - limit))

@@ -24,6 +24,7 @@ def budget_holder(store: JobStore, job: Job) -> Job | None:
 
 
 def budget_total(store: JobStore, holder: Job) -> float:
+    """The agent's own budget in dollars, or the default from the settings."""
     assert isinstance(holder.spec, MLJobSpec)
     given = holder.spec.budget_usd
     return settings.get(store, "default_agent_budget_usd") if given is None else given
@@ -39,6 +40,7 @@ class Pool:
 
     @property
     def spent(self) -> float:
+        """Dollars spent so far by all runs, finished ones included."""
         return sum(r.spent(self.now) for r in self.runs)
 
     @property
@@ -53,10 +55,13 @@ class Pool:
 
     @property
     def open_runs(self) -> list[CpuRun]:
+        """The runs whose pod may still be billing."""
         return [r for r in self.runs if r.is_open]
 
 
 class BudgetInfo(TypedDict):
+    """An agent family's budget in dollars."""
+
     total_usd: float
     spent_usd: float
     remaining_usd: float
@@ -71,6 +76,9 @@ class CostInfo(TypedDict, total=False):
 
 
 def cost_info(store: JobStore, job: Job) -> CostInfo:
+    """The budget behind a job, and for a CPU job when its pod stops and what is wrong with it.
+
+    There is no ``budget`` for a CPU job that the operator queued."""
     info: CostInfo = {}
     ledger, now = Ledger(store), datetime.now(timezone.utc)
     if (holder := budget_holder(store, job)) is not None:

@@ -123,6 +123,7 @@ def _finish(path: str, width: int, page: DeskewedPage,
 
 def run_bands(path: str, width: int = 2000, skew_range: float = 8.0,
               pad: int = 3) -> tuple[PageSegmentation, Mask]:
+    """The default method. Returns the lines, and the straightened ink mask they were found in."""
     import bands as bands_mod
     page = _deskew_mask(path, width, skew_range)
     mask = page.mask
@@ -148,6 +149,7 @@ def run_bands(path: str, width: int = 2000, skew_range: float = 8.0,
 
 def run_projection(path: str, width: int = 2000, skew_range: float = 8.0,
                    pad: int = 3) -> tuple[PageSegmentation, Mask]:
+    """The older method, for comparison. Returns the same as :func:`run_bands`."""
     page = _deskew_mask(path, width, skew_range)
     mask = page.mask
     col_ranges = columns_mod.find_columns(mask)
@@ -186,6 +188,7 @@ def make_overlay(input_path: str, result: PageSegmentation, width: int = 2000) -
 
 
 def main() -> None:
+    """Segment one scan; write the JSON and the overlay."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("input", help="scan image (png/jpg)")
     ap.add_argument("--out-dir", required=True)

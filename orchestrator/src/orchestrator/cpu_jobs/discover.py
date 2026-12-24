@@ -15,7 +15,7 @@ import subprocess
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
@@ -28,6 +28,8 @@ class DiscoveryError(RuntimeError):
 
 @dataclass(frozen=True)
 class ExternalPod:
+    """One pod as ``podctl ls`` lists it, whoever started it."""
+
     instance_id: str
     name: str
     status: str
@@ -38,7 +40,8 @@ class ExternalPod:
     created_at: datetime | None = None
     stop_at: datetime | None = None
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
+        """The fields as JSON types."""
         return {
             "instance_id": self.instance_id, "name": self.name, "status": self.status,
             "shape": self.shape, "model": self.model, "cost_per_hr": self.cost_per_hr,
@@ -57,7 +60,7 @@ def _parse_dt(value: object) -> datetime | None:
         return None
 
 
-def parse_ls(payload: dict, serve_state: dict | None) -> list[ExternalPod]:
+def parse_ls(payload: dict[str, Any], serve_state: dict[str, Any] | None) -> list[ExternalPod]:
     """Turn ``podctl --json ls`` output into external pods."""
     serve_state = serve_state or {}
     pods = []
@@ -93,7 +96,7 @@ def discover_pods(*, podctl_bin: str = "podctl", serve_state_path: Path | None =
         payload = json.loads(proc.stdout)
     except ValueError:
         raise DiscoveryError("podctl ls did not answer with JSON") from None
-    state: dict = {}
+    state: dict[str, Any] = {}
     try:
         raw = json.loads((serve_state_path or DEFAULT_SERVE_STATE).read_text())
         if isinstance(raw, dict):

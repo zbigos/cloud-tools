@@ -34,6 +34,7 @@ def straighten(gray_img: Image.Image, angle: float) -> Image.Image:
 
 def contrast_stretch(gray_img: Image.Image, lo_pct: float = 1.0,
                      hi_pct: float = 99.0) -> Image.Image:
+    """Spread the grey levels over the full range, but never fewer than ``MIN_LEVELS``."""
     arr = np.asarray(gray_img, dtype=np.float32)
     lo, hi = np.percentile(arr, [lo_pct, hi_pct])
     lo = min(lo, hi - MIN_LEVELS)

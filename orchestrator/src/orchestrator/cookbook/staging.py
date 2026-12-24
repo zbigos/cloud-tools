@@ -24,7 +24,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from ..agent.tools.context import StageContext
+from ..agent import StageContext
 from ..paths import is_plain_name, resolve_inside, safe_copy_tree
 from ..schema import Job
 
@@ -64,7 +64,7 @@ def prepare_hook(job: Job, workspace: Path) -> StageContext | None:
     """``AgentRuntime.prepare`` hook: stage cookbook inputs, return tool context.
 
     Sources are host paths and are trusted: only the driver may write this
-    state (see ``agent_spawn.ML_SPEC_KEYS``). Destinations are checked anyway.
+    state (see ``ML_SPEC_KEYS`` in ``agent/spawn.py``). Destinations are checked anyway.
     """
     state = getattr(job.spec, "context", None)
     cookbook = (state.state or {}).get(STATE_KEY) if state is not None else None

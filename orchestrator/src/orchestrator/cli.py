@@ -11,17 +11,19 @@ import argparse
 import logging
 import sys
 from functools import partial
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from .daemon import AlreadyRunning, InstanceLock, serve
 from .cpu_jobs.podctl_client import PodctlClient
-from .agent.sandbox import GIB, BwrapSandbox, SandboxLimits
+from .agent import BwrapSandbox
+from .agent.sandbox import GIB, SandboxLimits
 from .server import OrchestratorApp, make_server
 from .store import DatabaseTooNewError, JobStore, default_db_path
+from .web.handler import WebServer
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """The options of ``orchestrator``."""
     parser = argparse.ArgumentParser(prog="orchestrator", description=__doc__)
     parser.add_argument("--db", default=None, help="SQLite path (default: $ORCHESTRATOR_DB or "
                         "$XDG_DATA_HOME/orchestrator/jobs.db)")
@@ -53,12 +55,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def sandbox_limits(args: argparse.Namespace) -> SandboxLimits:
+    """The ``--sandbox-*`` options as limits, where 0 means none."""
     return SandboxLimits(memory_bytes=int(args.sandbox_memory_gb * GIB) or None,
                          processes=args.sandbox_processes or None,
                          file_bytes=int(args.sandbox_file_gb * GIB) or None)
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run the daemon until it is told to stop. Returns 1 if another one already uses the database."""
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     try:
@@ -70,7 +74,8 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def build(args: argparse.Namespace) -> tuple[OrchestratorApp, ThreadingHTTPServer]:
+def build(args: argparse.Namespace) -> tuple[OrchestratorApp, WebServer]:
+    """The app and its web server. The server's scheduler thread is already ticking when this returns."""
     store = JobStore(args.db) if args.db else JobStore()
     client = PodctlClient(args.podctl)
     executor = None

@@ -53,6 +53,11 @@ class Admission:
 
 
 class Deadlines:
+    """Decides how long each pod of a budget may run, and moves the provider's deadlines.
+
+    :class:`~orchestrator.cpu_jobs.dispatch.Dispatcher` asks :meth:`admit` before it starts a pod and calls
+    :meth:`tend` on every tick."""
+
     def __init__(self, store: JobStore, ledger: Ledger, client: PodctlClient, clock: Callable[[], datetime]) -> None:
         self._store = store
         self._ledger = ledger
@@ -63,6 +68,7 @@ class Deadlines:
         self._jobs: dict[str, Job] = {}  # read once per look at a pool
 
     def pool(self, holder: Job) -> Pool:
+        """The budget that ``holder`` holds, as it stands now."""
         self._jobs.clear()
         return Pool(budget_total(self._store, holder), self._ledger.pool(holder.id), self._clock())
 

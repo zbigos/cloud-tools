@@ -4,15 +4,13 @@ Specs live in their own modules: :mod:`orchestrator.cpu` and
 :mod:`orchestrator.ml`, both subclassing the :class:`JobSpec` ABC in
 :mod:`orchestrator.schema`. The daemon (:mod:`orchestrator.server`) runs
 the scheduler + web UI; CPU jobs run via ``podctl run``
-(:mod:`orchestrator.cpu_jobs.executor`) and ML jobs via the agent runtime
-(:mod:`orchestrator.agent.runtime`) inside sealed sandboxes
-(:mod:`orchestrator.agent.sandbox`).
+(:mod:`orchestrator.cpu_jobs`) and ML jobs via the agent runtime, inside
+sealed sandboxes (:mod:`orchestrator.agent`).
 """
 
-from .agent.backends import HttpChatBackend, ScriptedBackend
-from .agent.runtime import AgentRuntime
+from .agent import (AgentRuntime, BwrapSandbox, ExecResult, HttpChatBackend, Sandbox, ScriptedBackend,
+                    sandbox_available)
 from .cpu import CPUJobSpec, DownloadSpec
-from .agent.sandbox import BwrapSandbox, ExecResult, Sandbox, sandbox_available
 from .ml import ChatMessage, MLContext, MLJobSpec
 from .pods import POD_TRANSITIONS, Pod, PodSpec, PodStatus
 from .schema import (

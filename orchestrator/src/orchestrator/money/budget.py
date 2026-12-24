@@ -24,6 +24,7 @@ class Slot:
 
 
 def cost(rate_per_hr: float, seconds: float) -> float:
+    """In dollars. A negative time costs nothing."""
     return rate_per_hr * max(0.0, seconds) / 3600
 
 

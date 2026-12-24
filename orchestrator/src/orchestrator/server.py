@@ -4,14 +4,14 @@ Stdlib only (``http.server``). The daemon *sits and chills*: it reads the
 :class:`JobStore`, and on each tick (when the scheduler is started) assigns
 queued ML jobs to pods, provisions pods through a :class:`PodBackend`, and
 retires pods whose lifetime has run out. The default backend is dry-run —
-it hands out synthetic instance ids and creates nothing real; a RunPod
-backend arrives with the runner. The web UI is server-rendered HTML with
-plain POST forms: no JavaScript, no framework.
+it hands out synthetic instance ids and creates nothing real. CPU jobs run
+on real pods if there is a ``cpu_executor``. The web UI (``web/``) calls the
+methods here.
 
-Control surface, all via forms on ``/``:
+What an operator can do:
 
 - start/stop the scheduler (persisted in the ``meta`` table),
-- allow/disallow *automatic* pod creation for queued ML jobs,
+- allow/disallow *automatic* pod creation for queued jobs (CPU jobs wait for it too),
 - kick off a pod by hand (model, shape, lifetime, capacity) and assign
   every pending job for that model to it,
 - terminate a pod, cancel a job, queue a new ML or CPU job.
@@ -21,14 +21,13 @@ Control surface, all via forms on ``/``:
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
 from .cpu_jobs import files as cpu_files
 from . import settings
-from .agent.runtime import AgentRuntime
+from .agent import AgentRuntime
 from .cpu import CPUJobSpec
 from .cpu_jobs.follow import CpuJobs
 from .money.deadlines import Deadlines
@@ -59,6 +58,11 @@ AUTO_POD_KEY = "auto_pod_creation"
 # ------------------------------------------------------------------- app ---
 
 class OrchestratorApp(Scheduler):
+    """The daemon without its process and web server: the scheduler plus what an operator can do.
+
+    All status changes go through :meth:`_transition`. The web handlers and the scheduler thread share
+    one instance."""
+
     def __init__(self, store: JobStore, *, backend: PodBackend | None = None,
                  owner_id: str = "operator", tick_seconds: float = 5.0,
                  discover: Callable[[], list[ExternalPod]] | None = None,
@@ -67,21 +71,15 @@ class OrchestratorApp(Scheduler):
                  agent_runtime: AgentRuntime | None = None,
                  podctl: PodctlClient | None = None,
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
-        self.store = store
-        self.backend: PodBackend = backend if backend is not None else DryRunBackend()
-        self.owner_id = owner_id
-        self.tick_seconds = tick_seconds
-        self._lock = threading.Lock()
-        self.router = Router(store)
-        self.cpu_executor = cpu_executor
-        self.agent_runtime = agent_runtime
-        self._ml_workers = set()
-        self.heartbeat = Heartbeat(store, tick_seconds)
-        self.ledger = Ledger(store)
         self.podctl = podctl or (cpu_executor.client if cpu_executor else PodctlClient())
-        self.listing = PodListing(self.podctl, discover, discovery_ttl)
+        super().__init__(store=store, router=Router(store),
+                         backend=backend if backend is not None else DryRunBackend(), owner_id=owner_id,
+                         listing=PodListing(self.podctl, discover, discovery_ttl),
+                         heartbeat=Heartbeat(store, tick_seconds), agent_runtime=agent_runtime)
+        self.tick_seconds = tick_seconds
+        self.cpu_executor = cpu_executor
+        self.ledger = Ledger(store)
         self.cpu_jobs: CpuJobs | None = None
-        self.dispatcher = None
         if cpu_executor is not None:
             self.cpu_jobs = CpuJobs(store, self.ledger, cpu_executor, transition=self._transition,
                                     notify_progress=self.notify_progress, listing=self.listing.this_tick,
@@ -97,19 +95,24 @@ class OrchestratorApp(Scheduler):
 
     @property
     def dry_run(self) -> bool:
+        """Are serving pods only pretended? CPU jobs can be real all the same."""
         return isinstance(self.backend, DryRunBackend)
 
     # -- control flags (persisted in meta) -----------------------------------
     def scheduler_running(self) -> bool:
+        """Has the operator started the scheduler? Not whether it works; see ``heartbeat``."""
         return self.store.get_setting(SCHEDULER_KEY, "0") == "1"
 
     def set_scheduler_running(self, running: bool) -> None:
+        """Applies from the next tick, and survives a restart."""
         self.store.set_setting(SCHEDULER_KEY, "1" if running else "0")
 
     def auto_pod_creation(self) -> bool:
+        """May queued jobs get pods by themselves? CPU jobs wait for this as well."""
         return self.store.get_setting(AUTO_POD_KEY, "0") == "1"
 
     def set_auto_pod_creation(self, enabled: bool) -> None:
+        """Applies from the next tick, and survives a restart."""
         self.store.set_setting(AUTO_POD_KEY, "1" if enabled else "0")
 
     def archive_threshold_h(self) -> float:
@@ -117,6 +120,7 @@ class OrchestratorApp(Scheduler):
         return settings.get(self.store, "archive_threshold_h")
 
     def set_archive_threshold_h(self, hours: float) -> None:
+        """Raises ``ValueError`` if it is out of range."""
         settings.put(self.store, "archive_threshold_h", str(hours))
 
     def max_in_flight_ml(self) -> int:
@@ -125,6 +129,7 @@ class OrchestratorApp(Scheduler):
         return int(settings.get(self.store, "max_in_flight_ml"))
 
     def set_max_in_flight_ml(self, value: int) -> None:
+        """Raises ``ValueError`` if it is out of range."""
         settings.put(self.store, "max_in_flight_ml", str(value))
 
     # -- notifications -----------------------------------------------------------
@@ -142,6 +147,7 @@ class OrchestratorApp(Scheduler):
         return job
 
     def notify_progress(self, job_id: str, progress_pct: float) -> Job:
+        """Store a job's progress and tell subscribers. Raises if the job is already over."""
         job = self.store.set_progress(job_id, progress_pct)
         self.router.emit(Event.JOB_PROGRESS,
                          f"job {job.name or job_id} ({job.kind.value}) at {progress_pct:g}%",
@@ -189,7 +195,7 @@ class OrchestratorApp(Scheduler):
         for job in self.store.list_jobs(kind=JobKind.ML, status=JobStatus.QUEUED):
             if assigned >= max_jobs:
                 break
-            if job.spec.model == model and job.pod_key is None:  # type: ignore[attr-defined]
+            if isinstance(job.spec, MLJobSpec) and job.spec.model == model and job.pod_key is None:
                 self.store.assign_pod(job.id, pod.pod_key)
                 assigned += 1
         self.router.emit(Event.POD_CREATED,
@@ -200,12 +206,14 @@ class OrchestratorApp(Scheduler):
 
     def create_ml_job(self, *, prompt: str, model: str, system_prompt: str | None = None,
                       max_turns: int | None = None) -> Job:
+        """Queue an agent job for the operator."""
         return self._emit_job_queued(self.store.create_job(
             MLJobSpec(prompt=prompt, model=model, system_prompt=system_prompt or None,
                       max_turns=max_turns),
             owner_id=self.owner_id))
 
     def create_cpu_job(self, *, shape: str, image: str, command: str) -> Job:
+        """Queue a CPU job for the operator. It has no budget, only the default time limit."""
         return self._emit_job_queued(self.store.create_job(
             CPUJobSpec(shape=shape, image=image, command=command), owner_id=self.owner_id))
 
@@ -219,7 +227,7 @@ class OrchestratorApp(Scheduler):
         if run is None or not run.is_open:
             cpu_files.discard_files(job)
         elif self.cpu_jobs is not None:
-            self.cpu_jobs.stop(job)
+            self.cpu_jobs.processes.stop(job)
         return job
 
     # -- view --------------------------------------------------------------------
@@ -228,4 +236,5 @@ class OrchestratorApp(Scheduler):
         return self.listing.cached()
 
     def state(self) -> dict[str, Any]:
+        """Everything the dashboard shows, as JSON types."""
         return build_state(self)

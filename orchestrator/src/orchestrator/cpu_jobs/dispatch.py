@@ -38,6 +38,10 @@ PRICE_RETRY = timedelta(minutes=1)
 
 
 class Dispatcher:
+    """Starts queued CPU jobs, and queues them again when there was no capacity.
+
+    The scheduler calls :meth:`follow` on every tick and :meth:`launch` only while it may start pods."""
+
     def __init__(self, store: JobStore, ledger: Ledger, jobs: CpuJobs, deadlines: Deadlines,
                  executor: PodctlExecutor, *, transition: Transition, clock: Callable[[], datetime],
                  jitter: Callable[[], float] = lambda: random.uniform(0.8, 1.2)) -> None:
@@ -69,8 +73,8 @@ class Dispatcher:
 
     def _tend(self, holder: Job) -> None:
         for job_id in self._deadlines.tend(holder, lambda: self._slots(self._queued(), holder.id)):
-            self._jobs.stop(self._transition(job_id, JobStatus.FAILED,
-                                             error="budget exhausted: there is no money left for this pod"))
+            self._jobs.processes.stop(self._transition(job_id, JobStatus.FAILED,
+                                                       error="budget exhausted: there is no money left for this pod"))
 
     def launch(self) -> None:
         """Start queued jobs, oldest first, as far as limits, budgets and capacity allow."""

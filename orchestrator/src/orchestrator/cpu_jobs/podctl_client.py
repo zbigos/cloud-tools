@@ -23,6 +23,8 @@ class PodctlError(JobError):
 
 
 class PodctlClient:
+    """Runs ``podctl`` and waits for it. ``runner`` replaces ``subprocess.run`` in tests."""
+
     def __init__(self, podctl_bin: str = "podctl", *, runner: Runner = subprocess.run) -> None:
         self.podctl_bin = podctl_bin
         self._runner = runner
@@ -67,9 +69,11 @@ class PodctlClient:
         return held
 
     def destroy(self, instance_id: str) -> None:
+        """Destroy a pod. Returning means that podctl confirmed it."""
         self._run("destroy", instance_id, "-y", timeout=150)
 
     def list_pods(self) -> list[ExternalPod]:
+        """All pods that aren't terminated, also those the daemon didn't start."""
         try:
             return discover_pods(podctl_bin=self.podctl_bin, runner=self._runner)
         except DiscoveryError as e:

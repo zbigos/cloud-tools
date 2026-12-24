@@ -25,7 +25,7 @@ ACTIVE = (JobStatus.ALLOCATING, JobStatus.PROVISIONING, JobStatus.SETUP, JobStat
 
 def count_running(ledger: Ledger, jobs: CpuJobs) -> int:
     """CPU jobs whose podctl is still at work."""
-    return sum(jobs.run_dir(run.job_id).is_running() for run in ledger.open_runs())
+    return sum(jobs.processes.run_dir(run.job_id).is_running() for run in ledger.open_runs())
 
 
 def settle_untracked(store: JobStore, ledger: Ledger, *, transition: Transition,

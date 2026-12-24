@@ -16,7 +16,8 @@ from pathlib import Path
 
 from .daemon import AlreadyRunning, InstanceLock, serve
 from .cpu_jobs.podctl_client import PodctlClient
-from .agent.sandbox import GIB, BwrapSandbox, SandboxLimits
+from .agent import BwrapSandbox
+from .agent.sandbox import GIB, SandboxLimits
 from .server import OrchestratorApp, make_server
 from .store import DatabaseTooNewError, JobStore, default_db_path
 
@@ -82,7 +83,7 @@ def build(args: argparse.Namespace) -> tuple[OrchestratorApp, ThreadingHTTPServe
                           discover=(lambda: []) if args.no_discovery else None,
                           cpu_executor=executor, podctl=client)
     if args.agent_http:
-        from .agent.runtime import AgentRuntime, HttpChatBackend
+        from .agent import AgentRuntime, HttpChatBackend
         from .cookbook import prepare_hook
         app.agent_runtime = AgentRuntime(
             store, app.router,

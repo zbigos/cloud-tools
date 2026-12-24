@@ -9,17 +9,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from agent_helpers import PlainSandbox
+from prompt_helpers import EXPERIMENTS
 
 from orchestrator import JobStore
-from orchestrator.agent import run_totals
-from orchestrator.agent.runtime import AgentRuntime, BackendReply
+from orchestrator.agent import AgentRuntime, run_totals
+from orchestrator.agent.backends import BackendReply
 from orchestrator.cookbook import synthetic
 from orchestrator.cookbook.cli import main
 from orchestrator.cookbook import eval_runs
 from orchestrator.ml import ChatMessage, MLContext, MLJobSpec
 from orchestrator.notifications import Router
-from prompt_helpers import EXPERIMENTS
-from test_agent import FakeSandbox
 
 
 def words(page: dict[str, Any], section: int, line: int) -> list[dict[str, Any]]:
@@ -76,7 +76,7 @@ class CountingBackend:
 def run_job(tmp_path: Path, replies: list[str], variant: str = "a") -> str:
     store = JobStore(tmp_path / "jobs.db")
     job = store.create_job(MLJobSpec(prompt="go", model="m", prompt_variant=variant), owner_id="o")
-    AgentRuntime(store, Router(store), backend=CountingBackend(replies), sandbox_factory=FakeSandbox,
+    AgentRuntime(store, Router(store), backend=CountingBackend(replies), sandbox_factory=PlainSandbox,
                  agents_root=tmp_path / "agents").run(job.id)
     return job.id
 

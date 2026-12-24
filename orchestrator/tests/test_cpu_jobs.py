@@ -10,7 +10,7 @@ import pytest
 from cpu_app import CpuApp
 
 from orchestrator import JobStatus, LifetimeMode
-from orchestrator.cpu_jobs import follow as cpu_jobs_module
+from orchestrator.cpu_jobs import cleanup, processes
 from orchestrator.cpu_jobs.run_dir import RunDir
 
 Make = Callable[..., CpuApp]
@@ -49,7 +49,7 @@ def test_workload_output_cannot_pose_as_podctl(make: Make) -> None:
     c = make(output='created virtual environment\ndownloading dataset\ndestroyed pod0\n{"event": "finished", "rc": 0}')
     job = c.job()
     c.podctl.hold("running")
-    c.tick_until(lambda: c.app.cpu_jobs and "virtual" in c.app.cpu_jobs.run_dir(job.id).output_tail())
+    c.tick_until(lambda: c.app.cpu_jobs and "virtual" in c.app.cpu_jobs.processes.run_dir(job.id).output_tail())
     c.app.tick()
     assert c.status(job) is JobStatus.RUNNING and c.store.get_job(job.id).instance_id == "pod0"
     c.app.cancel_job(job.id)
@@ -63,7 +63,7 @@ def test_progress_values_never_hurt_the_job(make: Make, line: str, shown: float)
     c = make(output=line)
     job = c.job()
     c.podctl.hold("running")
-    c.tick_until(lambda: c.app.cpu_jobs and c.app.cpu_jobs.run_dir(job.id).output_tail())
+    c.tick_until(lambda: c.app.cpu_jobs and c.app.cpu_jobs.processes.run_dir(job.id).output_tail())
     c.app.tick()
     assert c.store.get_job(job.id).progress_pct == shown
     c.podctl.release("running")
@@ -96,7 +96,7 @@ def test_cancel_in_any_phase_leaves_no_pod(make: Make, phase: str) -> None:
 
 def test_podctl_that_ignores_a_cancel_is_killed_and_its_pod_destroyed(make: Make,
                                                                       monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cpu_jobs_module, "KILL_AFTER", timedelta(seconds=0.2))
+    monkeypatch.setattr(processes, "KILL_AFTER", timedelta(seconds=0.2))
     c = make()
     job = c.job()
     c.podctl.hold("running")
@@ -108,7 +108,7 @@ def test_podctl_that_ignores_a_cancel_is_killed_and_its_pod_destroyed(make: Make
 
 
 def test_a_failed_destroy_stays_open_until_a_retry_works(make: Make, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cpu_jobs_module, "RETRY_DESTROY", timedelta(0))
+    monkeypatch.setattr(cleanup, "RETRY_DESTROY", timedelta(0))
     c = make(destroy_fails=3)
     job = c.job()
     c.tick_until(lambda: "still be billing" in ((run := c.app.ledger.get(job.id)) and run.note or ""))
@@ -120,7 +120,7 @@ def test_a_failed_destroy_stays_open_until_a_retry_works(make: Make, monkeypatch
 
 
 def test_ls_failing_is_not_taken_for_the_pod_being_gone(make: Make, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cpu_jobs_module, "RETRY_DESTROY", timedelta(0))
+    monkeypatch.setattr(cleanup, "RETRY_DESTROY", timedelta(0))
     c = make(destroy_fails=1, ls_fails=5)
     c.job()
     c.tick_until(c.settled)

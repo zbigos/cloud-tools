@@ -69,8 +69,8 @@ class Dispatcher:
 
     def _tend(self, holder: Job) -> None:
         for job_id in self._deadlines.tend(holder, lambda: self._slots(self._queued(), holder.id)):
-            self._jobs.stop(self._transition(job_id, JobStatus.FAILED,
-                                             error="budget exhausted: there is no money left for this pod"))
+            self._jobs.processes.stop(self._transition(job_id, JobStatus.FAILED,
+                                                       error="budget exhausted: there is no money left for this pod"))
 
     def launch(self) -> None:
         """Start queued jobs, oldest first, as far as limits, budgets and capacity allow."""

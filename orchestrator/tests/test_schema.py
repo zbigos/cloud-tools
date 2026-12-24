@@ -128,3 +128,12 @@ def test_job_to_json_is_plain_jsonable():
               created_at=now, updated_at=now)
     assert json.loads(job.to_json())["kind"] == "cpu"
     assert _jsonable(JobStatus.RUNNING) == "running"
+
+
+def test_chat_message_images_round_trip(tmp_path):
+    msg = ChatMessage("user", "[image: band_00.jpg]",
+                      images=({"path": "band_00.jpg", "media_type": "image/jpeg"},))
+    assert ChatMessage.from_dict(msg.to_dict()) == msg
+    assert ChatMessage.from_dict({"role": "user", "content": "hi"}).images == ()
+    with pytest.raises(ValueError):
+        ChatMessage("user", "hi", images=({"media_type": "image/jpeg"},))

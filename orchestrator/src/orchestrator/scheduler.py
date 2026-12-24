@@ -12,7 +12,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Protocol
 
-from .agent.runtime import AgentRuntime
+from .agent import AgentRuntime
 from .catalog import MODELS
 from .cpu_jobs.dispatch import Dispatcher
 from .cpu_jobs.discover import ExternalPod

@@ -28,7 +28,7 @@ from typing import Any
 
 from .cpu_jobs import files as cpu_files
 from . import settings
-from .agent.runtime import AgentRuntime
+from .agent import AgentRuntime
 from .cpu import CPUJobSpec
 from .cpu_jobs.follow import CpuJobs
 from .money.deadlines import Deadlines
@@ -219,7 +219,7 @@ class OrchestratorApp(Scheduler):
         if run is None or not run.is_open:
             cpu_files.discard_files(job)
         elif self.cpu_jobs is not None:
-            self.cpu_jobs.stop(job)
+            self.cpu_jobs.processes.stop(job)
         return job
 
     # -- view --------------------------------------------------------------------

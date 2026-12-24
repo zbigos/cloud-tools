@@ -9,9 +9,9 @@ the scheduler + web UI; CPU jobs run via ``podctl run``
 (:mod:`orchestrator.agent.sandbox`).
 """
 
-from .agent.runtime import AgentRuntime, HttpChatBackend, ScriptedBackend
+from .agent import (AgentRuntime, BwrapSandbox, ExecResult, HttpChatBackend, Sandbox, ScriptedBackend,
+                    sandbox_available)
 from .cpu import CPUJobSpec, DownloadSpec
-from .agent.sandbox import BwrapSandbox, ExecResult, Sandbox, sandbox_available
 from .ml import ChatMessage, MLContext, MLJobSpec
 from .pods import POD_TRANSITIONS, Pod, PodSpec, PodStatus
 from .schema import (

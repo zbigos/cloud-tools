@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from agent_helpers import ml_job, scripted_runtime
 from orchestrator.agent.loops import detect_fuzzy_loop, detect_loop
@@ -10,7 +11,7 @@ from orchestrator.agent.stuck import MAX_CONSECUTIVE_LOOPS, MAX_CONSECUTIVE_PARS
 from orchestrator.schema import JobStatus
 
 
-def test_detect_loop_flags_repeated_phrase():
+def test_detect_loop_flags_repeated_phrase() -> None:
     assert detect_loop('{"tool": "report_status", "args": {"message": "ok"}}') is None
     loop = detect_loop("the word błyszczą błyszczą błyszczą błyszczą błyszczą")
     assert loop and loop["unit"] == "błyszczą" and loop["count"] >= 4
@@ -20,7 +21,7 @@ def test_detect_loop_flags_repeated_phrase():
     assert detect_loop("masła masła is fine here") is None
 
 
-def test_detect_fuzzy_loop_flags_numbered_enumeration_spiral():
+def test_detect_fuzzy_loop_flags_numbered_enumeration_spiral() -> None:
     spiral = "\n".join(
         f'{n}. Line {n}: "1 łyżeczka mąki wrocławskej" — s21: '
         f'"1 łyżeczka mąki wrocławskej" — yes.' for n in range(167, 173))
@@ -39,7 +40,7 @@ def test_detect_fuzzy_loop_flags_numbered_enumeration_spiral():
         '4. mąki wrocławska') is not None
 
 
-def test_runtime_intervenes_on_looping_reply(tmp_path):
+def test_runtime_intervenes_on_looping_reply(tmp_path: Path) -> None:
     replies = [
         "błyszczą błyszczą błyszczą błyszczą błyszczą błyszczą",
         json.dumps({"tool": "report_status", "args": {"message": "recovered"}}),
@@ -55,7 +56,7 @@ def test_runtime_intervenes_on_looping_reply(tmp_path):
     assert "błyszczą" in ctx.state["trace"][0]["reply"]
 
 
-def test_runtime_intervenes_on_fuzzy_enumeration_loop(tmp_path):
+def test_runtime_intervenes_on_fuzzy_enumeration_loop(tmp_path: Path) -> None:
     spiral = "\n".join(
         f'{n}. Line {n}: "1 łyżeczka mąki wrocławskej" — s21: '
         f'"1 łyżeczka mąki wrocławskej" — yes.' for n in range(160, 168))
@@ -74,7 +75,7 @@ def test_runtime_intervenes_on_fuzzy_enumeration_loop(tmp_path):
     assert "160. Line 160" in ctx.state["trace"][0]["reply"]
 
 
-def test_runtime_fails_after_repeated_loops(tmp_path):
+def test_runtime_fails_after_repeated_loops(tmp_path: Path) -> None:
     replies = ["word word word word word"] * MAX_CONSECUTIVE_LOOPS
     store, backend, runtime = scripted_runtime(tmp_path, replies)
     done = runtime.run(ml_job(store).id)
@@ -82,7 +83,7 @@ def test_runtime_fails_after_repeated_loops(tmp_path):
     assert "looping replies" in (done.error or "")
 
 
-def test_runtime_fails_fast_on_repeated_unparseable_replies(tmp_path):
+def test_runtime_fails_fast_on_repeated_unparseable_replies(tmp_path: Path) -> None:
     replies = ['prose, not JSON'] * (MAX_CONSECUTIVE_PARSE_FAILURES + 2)
     store, backend, runtime = scripted_runtime(tmp_path, replies)
     job = ml_job(store)
@@ -94,7 +95,7 @@ def test_runtime_fails_fast_on_repeated_unparseable_replies(tmp_path):
     assert store.get_ml_context(job.id).state["trace"]
 
 
-def test_runtime_refuses_identical_call_streak(tmp_path):
+def test_runtime_refuses_identical_call_streak(tmp_path: Path) -> None:
     call = json.dumps({"tool": "report_status",
                        "args": {"message": "same", "progress_pct": 10}})
     replies = [call, call, call,

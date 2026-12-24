@@ -6,12 +6,12 @@ from __future__ import annotations
 from orchestrator.agent.prompt_builder import build_system_prompt
 
 
-def test_default_prompt_documents_spawn_ml_job():
+def test_default_prompt_documents_spawn_ml_job() -> None:
     assert "spawn_ml_job" in build_system_prompt()
     assert "children/<job_id>" in build_system_prompt()
 
 
-def test_build_system_prompt_filters_tools():
+def test_build_system_prompt_filters_tools() -> None:
     text = build_system_prompt(("read_file", "write_file"))
     assert "read_file" in text and "write_file" in text
     assert "exec" not in text and "spawn_ml_job" not in text and "crop" not in text

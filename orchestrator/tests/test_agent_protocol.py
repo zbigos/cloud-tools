@@ -105,7 +105,7 @@ def test_an_action_quoted_in_a_broken_one_is_not_run() -> None:
         extract_json(BROKEN_QUOTE)
 
 
-def test_extract_json_skips_prompt_echo_and_control_tokens():
+def test_extract_json_skips_prompt_echo_and_control_tokens() -> None:
     raw = (
         'to=self< |message|># task ... {"tool": "<name>", "args": {...}} '
         '... {"shape": "cpu3c-2"}\n'
@@ -116,7 +116,7 @@ def test_extract_json_skips_prompt_echo_and_control_tokens():
     assert extract_json('```json\n{"final": "done"}\n```') == {"final": "done"}
 
 
-def test_extract_json_accepts_chat_template_tool_form():
+def test_extract_json_accepts_chat_template_tool_form() -> None:
     """The model sometimes answers in chat-template style: self/commentary
     turns, then `assistant to=<tool>` with bare JSON args. Take the LAST
     tool message and wrap it as an action."""
@@ -137,7 +137,7 @@ def test_extract_json_accepts_chat_template_tool_form():
     assert extract_json(raw2) == {"tool": "crop", "args": {"band": 0}}
 
 
-def test_extract_json_tolerates_literal_newlines_in_strings():
+def test_extract_json_tolerates_literal_newlines_in_strings() -> None:
     # Models write multi-line file contents with real line breaks in the
     # JSON string; strict parsing discarded the whole turn for that.
     action = extract_json('{"tool": "write_file", "args": {"path": "x.txt", '

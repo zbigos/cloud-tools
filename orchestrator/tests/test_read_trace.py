@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from agent_helpers import ml_job, scripted_runtime
 from orchestrator.schema import JobStatus
 
 
-def test_read_trace_overview_gives_counts_and_index(tmp_path):
+def test_read_trace_overview_gives_counts_and_index(tmp_path: Path) -> None:
     replies = [
         json.dumps({"tool": "report_status",
                     "args": {"message": "one", "progress_pct": 10}}),
@@ -33,7 +34,7 @@ def test_read_trace_overview_gives_counts_and_index(tmp_path):
     assert not list((tmp_path / "agents" / second.id / "workspace" / "traces").glob("*"))
 
 
-def test_read_trace_dump_to_custom_path(tmp_path):
+def test_read_trace_dump_to_custom_path(tmp_path: Path) -> None:
     replies = [
         json.dumps({"tool": "report_status",
                     "args": {"message": "one", "progress_pct": 10}}),
@@ -55,7 +56,7 @@ def test_read_trace_dump_to_custom_path(tmp_path):
     assert "[turn 2]" not in dumped.read_text()
 
 
-def test_read_trace_reads_database_only(tmp_path):
+def test_read_trace_reads_database_only(tmp_path: Path) -> None:
     # First job completes with a distinctive action; second reads its trace.
     replies = [
         json.dumps({"tool": "report_status",
@@ -79,7 +80,7 @@ def test_read_trace_reads_database_only(tmp_path):
     assert results and "first done" in results[0].content
 
 
-def test_read_trace_span_returns_only_the_slice(tmp_path):
+def test_read_trace_span_returns_only_the_slice(tmp_path: Path) -> None:
     replies = [
         json.dumps({"tool": "report_status",
                     "args": {"message": "one", "progress_pct": 10}}),

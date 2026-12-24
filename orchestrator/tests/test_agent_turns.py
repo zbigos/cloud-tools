@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from agent_helpers import make_runtime, ml_job, scripted_runtime
 from orchestrator.agent.backends import BackendReply, ScriptedBackend
@@ -11,7 +12,7 @@ from orchestrator.schema import JobStatus
 from orchestrator.store import JobStore
 
 
-def test_agent_writes_exec_reports_and_finishes(tmp_path):
+def test_agent_writes_exec_reports_and_finishes(tmp_path: Path) -> None:
     replies = [
         json.dumps({"tool": "report_status",
                     "args": {"message": "starting work", "progress_pct": 10}}),
@@ -37,7 +38,7 @@ def test_agent_writes_exec_reports_and_finishes(tmp_path):
     assert backend.calls[0][1].content == "do a thing"
 
 
-def test_history_stores_canonical_actions_not_raw_reply(tmp_path):
+def test_history_stores_canonical_actions_not_raw_reply(tmp_path: Path) -> None:
     # Raw generations carry control tokens / prompt echoes; storing them
     # makes the model imitate the noise. History must hold clean JSON.
     replies = [
@@ -60,7 +61,7 @@ def test_history_stores_canonical_actions_not_raw_reply(tmp_path):
     assert "no JSON object found" in parse_errors[0]
 
 
-def test_agent_invalid_json_gets_error_and_recovers(tmp_path):
+def test_agent_invalid_json_gets_error_and_recovers(tmp_path: Path) -> None:
     store, backend, runtime = scripted_runtime(tmp_path, ["not json at all",
                                                   json.dumps({"final": "ok"})])
     done = runtime.run(ml_job(store).id)
@@ -69,7 +70,7 @@ def test_agent_invalid_json_gets_error_and_recovers(tmp_path):
     assert roles.count("tool") == 1  # the parse-error feedback
 
 
-def test_agent_disallowed_tool_is_rejected(tmp_path):
+def test_agent_disallowed_tool_is_rejected(tmp_path: Path) -> None:
     replies = [
         json.dumps({"tool": "write_file", "args": {"path": "nope.txt", "content": "x"}}),
         json.dumps({"final": "accepted the restriction"}),
@@ -80,7 +81,7 @@ def test_agent_disallowed_tool_is_rejected(tmp_path):
     assert not (tmp_path / "agents" / job.id / "workspace" / "nope.txt").exists()
 
 
-def test_agent_path_escape_is_rejected(tmp_path):
+def test_agent_path_escape_is_rejected(tmp_path: Path) -> None:
     replies = [
         json.dumps({"tool": "write_file", "args": {"path": "../evil.txt", "content": "x"}}),
         json.dumps({"final": "stayed inside"}),
@@ -91,7 +92,7 @@ def test_agent_path_escape_is_rejected(tmp_path):
     assert not (tmp_path / "agents" / done.id / "evil.txt").exists()
 
 
-def test_agent_max_turns_fails(tmp_path):
+def test_agent_max_turns_fails(tmp_path: Path) -> None:
     replies = [json.dumps({"tool": "exec", "args": {"command": "true"}})] * 3
     store, backend, runtime = scripted_runtime(tmp_path, replies)
     job = ml_job(store, max_turns=2)
@@ -100,7 +101,7 @@ def test_agent_max_turns_fails(tmp_path):
     assert "max_turns" in (done.error or "")
 
 
-def test_agent_resumes_from_existing_context(tmp_path):
+def test_agent_resumes_from_existing_context(tmp_path: Path) -> None:
     store = JobStore(tmp_path / "jobs.db")
     job = ml_job(store)
     store.append_message(job.id, ChatMessage("system", "custom system"))
@@ -113,9 +114,10 @@ def test_agent_resumes_from_existing_context(tmp_path):
     assert backend.calls[0][0].content == "custom system"
 
 
-def test_runtime_records_raw_replies_and_reasoning_in_trace(tmp_path):
+def test_runtime_records_raw_replies_and_reasoning_in_trace(tmp_path: Path) -> None:
     class ReasoningBackend:
-        def complete(self, messages, *, model=None, job_id=None):
+        def complete(self, messages: list[ChatMessage], *, model: str | None = None,
+                     job_id: str | None = None) -> BackendReply:
             return BackendReply(content='{"final": "done"}',
                                 reasoning="first I check the layout")
 
@@ -130,9 +132,10 @@ def test_runtime_records_raw_replies_and_reasoning_in_trace(tmp_path):
     assert trace[0]["action"] == {"final": "done"}
 
 
-def test_runtime_records_real_context_tokens(tmp_path):
+def test_runtime_records_real_context_tokens(tmp_path: Path) -> None:
     class UsageBackend:
-        def complete(self, messages, *, model=None, job_id=None):
+        def complete(self, messages: list[ChatMessage], *, model: str | None = None,
+                     job_id: str | None = None) -> BackendReply:
             return BackendReply(content='{"final": "done"}', prompt_tokens=98765)
 
     store = JobStore(tmp_path / "jobs.db")

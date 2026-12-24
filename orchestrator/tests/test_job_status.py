@@ -62,7 +62,7 @@ def test_other_calls_are_still_refused_the_third_time(family: tuple[Agent, Job, 
     assert "times in a row" in results[2]["error"]
 
 
-def test_job_status_wait_s_blocks_and_reports(tmp_path):
+def test_job_status_wait_s_blocks_and_reports(tmp_path: Path) -> None:
     store, backend, runtime = scripted_runtime(tmp_path, [
         json.dumps({"tool": "spawn_ml_job",
                     "args": {"spec": {"prompt": "child", "model": "glimmer-1.5"}}}),

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
+from typing import cast
 
 from agent_helpers import FakeSandbox
 from orchestrator.agent.backends import ScriptedBackend
@@ -16,7 +18,7 @@ from orchestrator.server import DryRunBackend, OrchestratorApp
 from orchestrator.store import JobStore
 
 
-def test_scheduler_runs_ml_job_with_agent_runtime(tmp_path):
+def test_scheduler_runs_ml_job_with_agent_runtime(tmp_path: Path) -> None:
     app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), backend=DryRunBackend(),
                           discover=lambda: [ExternalPod(
                               instance_id="real-1", name="podctl-glimmer-1.5",
@@ -41,7 +43,7 @@ def test_scheduler_runs_ml_job_with_agent_runtime(tmp_path):
     assert app.state()["agents"][0]["turns"] >= 3
 
 
-def test_ml_job_adopts_running_external_pod_instead_of_creating(tmp_path):
+def test_ml_job_adopts_running_external_pod_instead_of_creating(tmp_path: Path) -> None:
 
     app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), backend=DryRunBackend(),
                           discover=lambda: [ExternalPod(
@@ -65,7 +67,7 @@ def test_ml_job_adopts_running_external_pod_instead_of_creating(tmp_path):
     assert job.status is JobStatus.RUNNING
 
 
-def test_scheduler_without_runtime_leaves_ml_jobs_running(tmp_path):
+def test_scheduler_without_runtime_leaves_ml_jobs_running(tmp_path: Path) -> None:
     app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), backend=DryRunBackend(),
                           discover=lambda: [ExternalPod(
                               instance_id="real-1", name="podctl-glimmer-1.5",
@@ -78,12 +80,12 @@ def test_scheduler_without_runtime_leaves_ml_jobs_running(tmp_path):
     assert app.store.list_jobs()[0].status is JobStatus.RUNNING
 
 
-def test_scheduler_ml_in_flight_cap(tmp_path):
+def test_scheduler_ml_in_flight_cap(tmp_path: Path) -> None:
     # With the default cap of 1, a second RUNNING ML job is not started
     # while the first worker is still registered.
     app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), backend=DryRunBackend())
     app._ml_workers.add("first")
-    app.agent_runtime = object()  # non-None: _start_ml_jobs proceeds
+    app.agent_runtime = cast(AgentRuntime, object())  # non-None: _start_ml_jobs proceeds
     app.store.create_job(MLJobSpec(prompt="a", model="glimmer-1.5"), owner_id="o")
     app.store.create_job(MLJobSpec(prompt="b", model="glimmer-1.5"), owner_id="o")
     for job in app.store.list_jobs():

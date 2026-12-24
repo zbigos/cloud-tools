@@ -11,7 +11,7 @@ from orchestrator.ml import MLContext, MLJobSpec
 from orchestrator.schema import JobStatus
 
 
-def test_find_uncertain_lists_uncertain_words(tmp_path):
+def test_find_uncertain_lists_uncertain_words(tmp_path: Path) -> None:
     data = {"recipes": [{"sections": [{"heading": "Składniki", "lines": [
         {"words": [{"text": "mąki", "status": "certain"},
                    {"text": "masła", "status": "uncertain",
@@ -32,7 +32,7 @@ def test_find_uncertain_lists_uncertain_words(tmp_path):
     assert '"uncertain": 1' in result.content and '"gave_up": 1' in result.content
 
 
-def test_validate_read_back_gate(tmp_path):
+def test_validate_read_back_gate(tmp_path: Path) -> None:
     replies = [
         json.dumps({"tool": "write_file",
                     "args": {"path": "t.json", "content": '{"recipes": []}'}}),

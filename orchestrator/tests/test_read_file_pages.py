@@ -56,7 +56,7 @@ def test_following_the_hints_reads_everything_once(tmp_path: Path, text: str) ->
     assert "".join(pages) == text
 
 
-def test_write_file_append_mode(tmp_path):
+def test_write_file_append_mode(tmp_path: Path) -> None:
     replies = [
         json.dumps({"tool": "write_file",
                     "args": {"path": "big.py", "content": "line1\n"}}),
@@ -71,7 +71,7 @@ def test_write_file_append_mode(tmp_path):
         == "line1\nline2\n"
 
 
-def test_read_file_offset_alias_and_truncation_hint(tmp_path):
+def test_read_file_offset_alias_and_truncation_hint(tmp_path: Path) -> None:
     replies = [
         json.dumps({"tool": "write_file", "args": {
             "path": "big.txt", "content": "\n".join(f"line {i}" for i in range(2000))}}),

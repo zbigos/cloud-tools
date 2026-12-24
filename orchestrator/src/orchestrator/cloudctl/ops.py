@@ -11,13 +11,13 @@ import time
 from dataclasses import replace
 from datetime import datetime, timezone
 
-from . import settings
-from .agent_resume import grant_new_turns
-from .daemon import InstanceLock
-from .heartbeat import TICK_KEY, current_daemon
-from .ledger import Ledger
-from .pools import budget_holder, cost_info
-from .store import JobError, JobStore
+from .. import settings
+from ..agent.resume import grant_new_turns
+from ..daemon import InstanceLock
+from ..heartbeat import TICK_KEY, current_daemon
+from ..money.ledger import Ledger
+from ..money.pools import budget_holder, cost_info
+from ..store import JobError, JobStore
 
 
 def _store(args: argparse.Namespace) -> JobStore:
@@ -79,7 +79,7 @@ def cmd_settings(args: argparse.Namespace) -> int:
 
 def cmd_scheduler(args: argparse.Namespace) -> int:
     """Start/stop/report the scheduler flag, like the buttons in the UI. Applies from the next tick."""
-    from .server import SCHEDULER_KEY
+    from ..server import SCHEDULER_KEY
     store = _store(args)
     if args.action == "status":
         running = store.get_setting(SCHEDULER_KEY, "0") == "1"

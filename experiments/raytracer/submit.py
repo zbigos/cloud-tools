@@ -21,7 +21,7 @@ from pathlib import Path
 
 from orchestrator.cpu import CPUJobSpec
 from orchestrator.daemon import InstanceLock
-from orchestrator.executor import PodctlExecutor
+from orchestrator.cpu_jobs.executor import PodctlExecutor
 from orchestrator.server import OrchestratorApp
 from orchestrator.store import JobStore, default_db_path
 

@@ -8,7 +8,7 @@ from typing import Any
 from fake_podctl import FakePodctl
 
 from orchestrator import CPUJobSpec, Job, JobStatus, JobStore, MLJobSpec
-from orchestrator.executor import PodctlExecutor
+from orchestrator.cpu_jobs.executor import PodctlExecutor
 from orchestrator.server import OrchestratorApp
 
 

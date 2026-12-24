@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..ml import MLJobSpec
-from ..run_totals import summarize
+from ..agent.run_totals import summarize
 from ..store import JobStore
 from . import eval_runs
 

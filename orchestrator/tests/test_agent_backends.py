@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from orchestrator.agent_backends import HttpChatBackend
+from orchestrator.agent.backends import HttpChatBackend
 from orchestrator.cli import build_parser
 from orchestrator.ml import ChatMessage
 
@@ -24,7 +24,7 @@ class Server:
         self.answers = list(answers)
         self.requests: list[dict[str, Any]] = []
         monkeypatch.setattr(urllib.request, "urlopen", self.urlopen)
-        monkeypatch.setattr("orchestrator.agent_backends.time.sleep", lambda s: None)
+        monkeypatch.setattr("orchestrator.agent.backends.time.sleep", lambda s: None)
 
     def urlopen(self, request: urllib.request.Request, timeout: float) -> io.BytesIO:
         assert isinstance(request.data, bytes)

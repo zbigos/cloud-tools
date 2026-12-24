@@ -12,7 +12,7 @@ from fake_podctl import FakePodctl
 
 from orchestrator import CPUJobSpec, Job, JobStatus, JobStore
 from orchestrator.heartbeat import TICK_KEY, DaemonInfo, current_daemon
-from orchestrator.ledger import Ledger
+from orchestrator.money.ledger import Ledger
 from orchestrator.server import AUTO_POD_KEY, SCHEDULER_KEY
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -63,7 +63,7 @@ class Daemon:
         return self.process.wait(timeout=10)
 
     def cloudctl(self, *args: str) -> "subprocess.CompletedProcess[str]":
-        return subprocess.run([sys.executable, "-m", "orchestrator.cloudctl", "--db", str(self.store.path), *args],
+        return subprocess.run([sys.executable, "-m", "orchestrator.cloudctl.main", "--db", str(self.store.path), *args],
                               capture_output=True, text=True, env=self.env(), timeout=60)
 
     def job(self) -> Job:

@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import TypedDict
 from urllib.parse import urlsplit
 
-from .notifications import Channel
-from .paths import resolve_inside
+from ..notifications import Channel
+from ..paths import resolve_inside
 
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 

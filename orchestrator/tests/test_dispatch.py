@@ -7,7 +7,7 @@ import pytest
 from cpu_app import CpuApp
 
 from orchestrator import JobStatus
-from orchestrator.dispatch import MAX_FAILURES
+from orchestrator.cpu_jobs.dispatch import MAX_FAILURES
 
 
 class Clock:

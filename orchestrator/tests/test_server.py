@@ -6,8 +6,8 @@ import urllib.parse
 import pytest
 
 from orchestrator import MLJobSpec, JobStatus, LifetimeMode, JobStore
-from orchestrator.formatting import _elapsed, _pretty
-from orchestrator.pages import render_dashboard
+from orchestrator.web.formatting import _elapsed, _pretty
+from orchestrator.web.pages import render_dashboard
 from orchestrator.server import DryRunBackend, OrchestratorApp, make_server
 
 
@@ -123,7 +123,7 @@ def test_pretty_decodes_json_escapes_and_indents():
 
 def test_job_page_shows_reasoning_trace(client):
     app, port = client
-    from orchestrator.agent import AgentRuntime, BackendReply
+    from orchestrator.agent.runtime import AgentRuntime, BackendReply
     from orchestrator.notifications import Router
     from test_agent import FakeSandbox
 
@@ -188,7 +188,7 @@ def test_manual_kickoff_assigns_pending_and_scheduler_provisions(client):
 
 
 def test_auto_pod_creation_only_when_allowed(tmp_path):
-    from orchestrator.discover import ExternalPod
+    from orchestrator.cpu_jobs.discover import ExternalPod
     app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), backend=DryRunBackend(),
                           discover=lambda: [ExternalPod(
                               instance_id="real-720k", name="podctl-glimmer-1.5-720kctx",
@@ -296,7 +296,7 @@ def test_unknown_action_is_400(client):
 
 
 def test_external_pods_shown_read_only(tmp_path):
-    from orchestrator.discover import ExternalPod
+    from orchestrator.cpu_jobs.discover import ExternalPod
     app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), discover=lambda: [
         ExternalPod(instance_id="abc123", name="podctl-glimmer-1.5", status="running",
                     shape="gpu:NVIDIA A40", model="glimmer-1.5", cost_per_hr=0.59,
@@ -307,7 +307,7 @@ def test_external_pods_shown_read_only(tmp_path):
 
 def test_managed_pod_not_duplicated_as_external(tmp_path):
     # A provisioned managed pod also appears in podctl's list; show it once.
-    from orchestrator.discover import ExternalPod
+    from orchestrator.cpu_jobs.discover import ExternalPod
     app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), discover=lambda: [
         ExternalPod(instance_id="inst-1", name="podctl-x", status="running",
                     shape="gpu:NVIDIA A40", model="glimmer-1.5", cost_per_hr=0.59,
@@ -351,7 +351,7 @@ def test_managed_pod_priced_from_live_instance(tmp_path):
     # An adopted pod on an A40 bills $0.59/hr from when the instance
     # started, not from the catalogue (no A40 rate) or adoption time.
     from datetime import datetime, timedelta, timezone
-    from orchestrator.discover import ExternalPod
+    from orchestrator.cpu_jobs.discover import ExternalPod
     started = datetime.now(timezone.utc) - timedelta(hours=2)
     app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), discover=lambda: [
         ExternalPod(instance_id="inst-9", name="podctl-glimmer-1.5-720kctx",

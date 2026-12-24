@@ -9,7 +9,7 @@ repo by default (``$ORCHESTRATOR_DB``, else
 git-ignored. Pass an explicit path (e.g. a ``tmp_path`` in tests) to use
 it anywhere else.
 
-DDL and versioning live in :mod:`orchestrator.db_schema`; :meth:`JobStore.__init__`
+DDL and versioning live in :mod:`orchestrator.store.db_schema`; :meth:`JobStore.__init__`
 creates all tables idempotently via ``init_db``.
 """
 
@@ -25,11 +25,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from .cpu import CPUJobSpec
+from ..cpu import CPUJobSpec
 from .db_schema import init_db
-from .ml import ChatMessage, MLContext, MLJobSpec
-from .pods import POD_TRANSITIONS, Pod, PodSpec, PodStatus
-from .schema import (
+from ..ml import ChatMessage, MLContext, MLJobSpec
+from ..pods import POD_TRANSITIONS, Pod, PodSpec, PodStatus
+from ..schema import (
     ALLOWED_TRANSITIONS,
     TERMINAL_STATUSES,
     ArtifactKind,
@@ -91,7 +91,7 @@ class Artifact:
             raise ValueError(f"size_bytes must be >= 0, got {self.size_bytes!r}")
 
     def to_dict(self) -> dict:
-        from .schema import _jsonable
+        from ..schema import _jsonable
         return _jsonable(self)
 
 
@@ -153,7 +153,7 @@ class JobStore:
     # -- notifications ---------------------------------------------------------
     def record_notification(self, notification: Any) -> None:
         """Persist a notification (see ``orchestrator.notifications``)."""
-        from .notifications import Notification
+        from ..notifications import Notification
         if not isinstance(notification, Notification):
             raise TypeError(f"expected Notification, got {type(notification).__name__}")
         with self._connect() as conn:
@@ -176,7 +176,7 @@ class JobStore:
     def list_notifications(self, *, job_id: str | None = None, event: Any | None = None,
                            limit: int | None = None) -> list[Any]:
         """Newest first. ``event`` is an ``Event`` member or its value."""
-        from .notifications import Event, Notification
+        from ..notifications import Event, Notification
         where, params = [], []
         if job_id is not None:
             where.append("job_id = ?"); params.append(job_id)
@@ -519,7 +519,7 @@ class JobStore:
 
     @staticmethod
     def _pod_from_row(row: sqlite3.Row) -> Pod:
-        from .schema import LifetimeMode
+        from ..schema import LifetimeMode
         return Pod(
             pod_key=row["pod_key"], model=row["model"], shape=row["shape"],
             lifetime=LifetimeMode(row["lifetime"]), lifetime_bound_s=row["lifetime_bound_s"],

@@ -35,10 +35,10 @@ import sys
 import time
 from pathlib import Path
 
-from .cloudctl_ops import add_commands
-from .ml import MLContext
-from .schema import TERMINAL_STATUSES
-from .store import JobStore
+from .ops import add_commands
+from ..ml import MLContext
+from ..schema import TERMINAL_STATUSES
+from ..store import JobStore
 
 
 def _open_store(db: str | None) -> JobStore:
@@ -189,7 +189,7 @@ def _render_detail(job, ctx: MLContext, trace: list[dict],
 
 
 def _cmd_trace(args: argparse.Namespace) -> int:
-    from .store import JobNotFoundError
+    from ..store import JobNotFoundError
 
     store = _open_store(args.db)
     try:

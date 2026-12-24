@@ -11,9 +11,9 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
-from .ml import ChatMessage, MLContext
-from .schema import Job
-from .store import JobStore
+from ..ml import ChatMessage, MLContext
+from ..schema import Job
+from ..store import JobStore
 
 TURNS_USED = "turns_used"
 TURNS_FORGIVEN = "turns_forgiven"  # of those used, how many no longer count towards max_turns

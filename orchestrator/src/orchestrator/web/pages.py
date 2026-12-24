@@ -6,19 +6,19 @@ import json
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from .catalog import MODELS
+from ..catalog import MODELS
 from .formatting import (_age, _bar, _elapsed, _empty, _esc, _fmt_context, _fmt_dt, _money, _pretty,
                          _rate)
-from .heartbeat import HeartbeatState
-from .ml import MLJobSpec
-from .notifications import Event
-from .pools import cost_info
-from .schema import JobKind
+from ..heartbeat import HeartbeatState
+from ..ml import MLJobSpec
+from ..notifications import Event
+from ..money.pools import cost_info
+from ..schema import JobKind
 from .state_view import _external_cost
-from .templates import render
+from .render import render
 
 if TYPE_CHECKING:
-    from .server import OrchestratorApp as App
+    from ..server import OrchestratorApp as App
 
 
 def _job_row(job: dict[str, Any], *, with_cancel: bool) -> str:

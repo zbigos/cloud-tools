@@ -10,10 +10,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .agent_protocol import MAX_TOOL_OUTPUT_CHARS
-from .paths import resolve_guest
-from .schema import Job
-from .store import JobStore
+from .protocol import MAX_TOOL_OUTPUT_CHARS
+from ..paths import resolve_guest
+from ..schema import Job
+from ..store import JobStore
 
 # Part of the result that is not content: names, numbers and the note.
 _OVERHEAD_CHARS = 600

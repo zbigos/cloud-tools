@@ -7,9 +7,9 @@ from pathlib import Path
 from typing import Any
 
 from orchestrator import Job, JobStore, MLContext, MLJobSpec
-from orchestrator.agent import AgentRuntime, ScriptedBackend, StageContext
+from orchestrator.agent.runtime import AgentRuntime, ScriptedBackend, StageContext
 from orchestrator.notifications import Router
-from orchestrator.sandbox import ExecResult
+from orchestrator.agent.sandbox import ExecResult
 
 FINAL = json.dumps({"final": "done"})
 

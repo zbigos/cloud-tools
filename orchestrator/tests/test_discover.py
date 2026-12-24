@@ -3,7 +3,7 @@ import subprocess
 
 import pytest
 
-from orchestrator.discover import DiscoveryError, discover_pods, parse_ls
+from orchestrator.cpu_jobs.discover import DiscoveryError, discover_pods, parse_ls
 
 PAYLOAD = {"instances": [
     {"id": "abc123", "name": "podctl-glimmer-1.5", "status": "running",

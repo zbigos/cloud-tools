@@ -14,9 +14,9 @@ import pytest
 from agent_helpers import PlainSandbox
 
 from orchestrator import ChatMessage, Job, JobStatus, JobStore, MLJobSpec, Pod, PodSpec
-from orchestrator.agent import AgentRuntime, BackendReply
+from orchestrator.agent.runtime import AgentRuntime, BackendReply
 from orchestrator.heartbeat import TICK_KEY
-from orchestrator.pages import render_dashboard
+from orchestrator.web.pages import render_dashboard
 from orchestrator.server import OrchestratorApp, make_server
 
 

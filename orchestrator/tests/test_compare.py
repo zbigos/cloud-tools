@@ -10,8 +10,9 @@ from typing import Any
 
 import pytest
 
-from orchestrator import JobStore, run_totals
-from orchestrator.agent import AgentRuntime, BackendReply
+from orchestrator import JobStore
+from orchestrator.agent import run_totals
+from orchestrator.agent.runtime import AgentRuntime, BackendReply
 from orchestrator.cookbook import synthetic
 from orchestrator.cookbook.cli import main
 from orchestrator.cookbook import eval_runs

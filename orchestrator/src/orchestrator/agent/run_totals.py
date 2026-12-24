@@ -9,8 +9,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .ml import MLContext
-from .schema import Job
+from ..ml import MLContext
+from ..schema import Job
 
 KEY = "totals"
 

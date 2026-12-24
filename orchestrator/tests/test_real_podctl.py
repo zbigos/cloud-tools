@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from orchestrator import CPUJobSpec, JobStatus, JobStore, MLJobSpec
-from orchestrator.executor import PodctlExecutor
+from orchestrator.cpu_jobs.executor import PodctlExecutor
 from orchestrator.server import OrchestratorApp
 
 pytestmark = pytest.mark.skipif(shutil.which("podctl") is None, reason="needs podctl installed")

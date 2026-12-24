@@ -5,9 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from orchestrator import SCHEMA_VERSION, JobStatus, JobStore, db_schema
-from orchestrator.db_schema import DatabaseTooNewError
-from orchestrator.ledger import Ledger
+from orchestrator import SCHEMA_VERSION, JobStatus, JobStore
+from orchestrator.store import db_schema
+from orchestrator.store import DatabaseTooNewError
+from orchestrator.money.ledger import Ledger
 
 V4 = (Path(__file__).parent / "data" / "schema_v4.sql").read_text()
 

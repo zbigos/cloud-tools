@@ -19,10 +19,10 @@ from typing import Any
 import pytest
 
 from orchestrator import CPUJobSpec, Job, JobStatus, JobStore, MLJobSpec
-from orchestrator.discover import ExternalPod
-from orchestrator.executor import PodctlExecutor
-from orchestrator.podctl_client import PodctlClient, PodctlError
-from orchestrator.runs import RunDir
+from orchestrator.cpu_jobs.discover import ExternalPod
+from orchestrator.cpu_jobs.executor import PodctlExecutor
+from orchestrator.cpu_jobs.podctl_client import PodctlClient, PodctlError
+from orchestrator.cpu_jobs.run_dir import RunDir
 from orchestrator.server import OrchestratorApp
 
 

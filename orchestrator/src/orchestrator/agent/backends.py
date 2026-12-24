@@ -10,7 +10,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from .ml import ChatMessage
+from ..ml import ChatMessage
 
 
 @dataclass

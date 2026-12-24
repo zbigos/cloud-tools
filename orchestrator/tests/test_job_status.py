@@ -48,7 +48,7 @@ def test_the_answer_after_many_polls_is_given(family: tuple[Agent, Job, Job],
         if len(naps) == 4:
             finish(agent, child, "drawn")
 
-    monkeypatch.setattr("orchestrator.agent_spawn.time.sleep", nap)
+    monkeypatch.setattr("orchestrator.agent.spawn.time.sleep", nap)
     results, _ = agent.run(parent, *[call("job_status", job_id=child.id, wait_s=45)] * 5)
     assert [r["status"] for r in results] == ["queued"] * 3 + ["succeeded"] * 2
     assert results[3]["summary"] == "drawn"

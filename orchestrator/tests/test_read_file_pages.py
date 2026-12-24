@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from agent_helpers import Agent, call
-from orchestrator.agent_protocol import MAX_TOOL_OUTPUT_CHARS
+from orchestrator.agent.protocol import MAX_TOOL_OUTPUT_CHARS
 
 
 def read(tmp_path: Path, text: str, **args: Any) -> dict[str, Any]:

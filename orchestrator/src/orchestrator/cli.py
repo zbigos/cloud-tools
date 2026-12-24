@@ -15,11 +15,10 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from .daemon import AlreadyRunning, InstanceLock, serve
-from .db_schema import DatabaseTooNewError
-from .podctl_client import PodctlClient
-from .sandbox import GIB, BwrapSandbox, SandboxLimits
+from .cpu_jobs.podctl_client import PodctlClient
+from .agent.sandbox import GIB, BwrapSandbox, SandboxLimits
 from .server import OrchestratorApp, make_server
-from .store import JobStore, default_db_path
+from .store import DatabaseTooNewError, JobStore, default_db_path
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -76,14 +75,14 @@ def build(args: argparse.Namespace) -> tuple[OrchestratorApp, ThreadingHTTPServe
     client = PodctlClient(args.podctl)
     executor = None
     if args.cpu_executor:
-        from .executor import PodctlExecutor
+        from .cpu_jobs.executor import PodctlExecutor
         executor = PodctlExecutor(podctl_bin=args.podctl, client=client,
                                   base_dir=Path(args.base_dir) if args.base_dir else None)
     app = OrchestratorApp(store, owner_id=args.owner, tick_seconds=args.tick,
                           discover=(lambda: []) if args.no_discovery else None,
                           cpu_executor=executor, podctl=client)
     if args.agent_http:
-        from .agent import AgentRuntime, HttpChatBackend
+        from .agent.runtime import AgentRuntime, HttpChatBackend
         from .cookbook import prepare_hook
         app.agent_runtime = AgentRuntime(
             store, app.router,

@@ -7,8 +7,8 @@ import pytest
 from agent_helpers import FINAL, Agent, PlainSandbox, call
 
 from orchestrator import ChatMessage, Job, JobStatus
-from orchestrator.agent import AgentRuntime, BackendReply
-from orchestrator.cloudctl import main as cloudctl
+from orchestrator.agent.runtime import AgentRuntime, BackendReply
+from orchestrator.cloudctl.main import main as cloudctl
 from orchestrator.notifications import Router
 
 TURN = call("report_status", message="working")

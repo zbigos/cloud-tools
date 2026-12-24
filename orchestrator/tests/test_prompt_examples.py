@@ -11,8 +11,8 @@ from typing import Any
 import pytest
 
 from orchestrator import JobStore
-from orchestrator.agent import AgentRuntime, ScriptedBackend
-from orchestrator.agent_protocol import find_loop
+from orchestrator.agent.runtime import AgentRuntime, ScriptedBackend
+from orchestrator.agent.protocol import find_loop
 from orchestrator.cookbook import synthetic
 from orchestrator.cookbook.config import DriverConfig, PageResult
 from orchestrator.cookbook.driver import _check_validator_coverage, apply_reread_fixes, run_prep
@@ -128,7 +128,7 @@ def test_trace_review_calls_show_what_the_prompt_says(tmp_path: Path) -> None:
 
 
 def test_job_examples_are_valid_specs(tmp_path: Path) -> None:
-    from orchestrator.agent import build_system_prompt
+    from orchestrator.agent.runtime import build_system_prompt
     texts = [build_system_prompt(variant="b")]
     texts += [(EXPERIMENTS / n / "agent_prompt_b.md").read_text(encoding="utf-8")
               for n in ("comic", "raytracer")]

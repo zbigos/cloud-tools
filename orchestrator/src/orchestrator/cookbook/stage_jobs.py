@@ -8,7 +8,7 @@ import shutil
 import time
 from pathlib import Path
 
-from ..agent import build_system_prompt
+from ..agent.runtime import build_system_prompt
 from ..ml import MLContext, MLJobSpec
 from ..paths import resolve_inside
 from ..schema import Job, JobStatus, TERMINAL_STATUSES

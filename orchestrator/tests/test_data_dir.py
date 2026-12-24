@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from orchestrator import JobStore
-from orchestrator.agent import AgentRuntime, ScriptedBackend
+from orchestrator.agent.runtime import AgentRuntime, ScriptedBackend
 from orchestrator.cookbook.config import DriverConfig
 from orchestrator.data_dir import default_agents_root
 from orchestrator.notifications import Router

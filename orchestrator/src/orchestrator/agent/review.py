@@ -22,7 +22,7 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
-from .paths import resolve_guest
+from ..paths import resolve_guest
 
 # validate.py has the same list; it runs on its own and cannot import this one.
 PROMOTION_KEYS = ("recipe", "section", "line", "word_index", "text", "reason", "crop")

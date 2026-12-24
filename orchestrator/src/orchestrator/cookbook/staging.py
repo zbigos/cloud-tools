@@ -24,7 +24,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from ..agent import StageContext
+from ..agent.runtime import StageContext
 from ..paths import is_plain_name, resolve_inside, safe_copy_tree
 from ..schema import Job
 

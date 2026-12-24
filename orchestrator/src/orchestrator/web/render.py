@@ -17,7 +17,7 @@ _PLACEHOLDER = re.compile(r"\{\{\s*(\w+)\s*\}\}")
 
 @lru_cache(maxsize=None)
 def _load(name: str) -> str:
-    return resources.files("orchestrator").joinpath("templates", name).read_text(encoding="utf-8")
+    return resources.files("orchestrator.web").joinpath("templates", name).read_text(encoding="utf-8")
 
 
 def render(name: str, context: Mapping[str, object]) -> str:

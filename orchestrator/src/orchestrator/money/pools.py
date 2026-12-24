@@ -11,11 +11,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TypedDict
 
-from . import settings
+from .. import settings
 from .ledger import CpuRun, Ledger
-from .ml import MLJobSpec
-from .schema import Job, JobKind
-from .store import JobStore
+from ..ml import MLJobSpec
+from ..schema import Job, JobKind
+from ..store import JobStore
 
 
 def budget_holder(store: JobStore, job: Job) -> Job | None:

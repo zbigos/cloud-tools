@@ -10,9 +10,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .cpu import CPUJobSpec
+from ..cpu import CPUJobSpec
 from .podctl_client import PodctlClient
-from .schema import LifetimeMode
+from ..schema import LifetimeMode
 
 DEFAULT_MAX_RUNTIME_S = 1800
 

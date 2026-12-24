@@ -10,8 +10,8 @@ import pytest
 from cpu_app import CpuApp
 
 from orchestrator import JobStatus, LifetimeMode
-from orchestrator import cpu_jobs as cpu_jobs_module
-from orchestrator.runs import RunDir
+from orchestrator.cpu_jobs import follow as cpu_jobs_module
+from orchestrator.cpu_jobs.run_dir import RunDir
 
 Make = Callable[..., CpuApp]
 

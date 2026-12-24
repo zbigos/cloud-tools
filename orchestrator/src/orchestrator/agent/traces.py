@@ -12,11 +12,11 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, TypeVar
 
-from .agent_protocol import truncate
-from .ml import ChatMessage, MLContext, MLJobSpec
-from .paths import resolve_guest
-from .schema import Job
-from .store import JobStore
+from .protocol import truncate
+from ..ml import ChatMessage, MLContext, MLJobSpec
+from ..paths import resolve_guest
+from ..schema import Job
+from ..store import JobStore
 
 # The dump file has everything. Inline, one long message must not push out the rest.
 INLINE_CAP = 1500

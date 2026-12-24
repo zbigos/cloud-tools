@@ -22,10 +22,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "orchestrator" / "src"))
 
 from orchestrator import JobStore
-from orchestrator.agent import AgentRuntime, ScriptedBackend
+from orchestrator.agent.runtime import AgentRuntime, ScriptedBackend
 from orchestrator.ml import MLJobSpec
 from orchestrator.notifications import Router
-from orchestrator.sandbox import BwrapSandbox, sandbox_available
+from orchestrator.agent.sandbox import BwrapSandbox, sandbox_available
 
 MINI = '''import sys
 w, h = int(sys.argv[1]), int(sys.argv[2])

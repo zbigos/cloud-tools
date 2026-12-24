@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from orchestrator.agent_protocol import (AmbiguousReply, extract_json, find_loop,
+from orchestrator.agent.protocol import (AmbiguousReply, extract_json, find_loop,
                                          parse_error_hint)
 
 READ = {"tool": "read_file", "args": {"path": "a"}}

@@ -11,7 +11,7 @@ import re
 from collections.abc import Iterator
 from typing import Any, NamedTuple
 
-from .agent_loops import (MIN_FINAL_LINES, Loop, detect_degenerate, detect_fuzzy_loop,
+from .loops import (MIN_FINAL_LINES, Loop, detect_degenerate, detect_fuzzy_loop,
                           detect_loop)
 
 MAX_TOOL_OUTPUT_CHARS = 8000

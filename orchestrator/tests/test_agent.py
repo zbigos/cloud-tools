@@ -5,10 +5,10 @@ from pathlib import Path
 
 
 from orchestrator import JobStore
-from orchestrator.agent import AgentRuntime, ScriptedBackend
+from orchestrator.agent.runtime import AgentRuntime, ScriptedBackend
 from orchestrator.ml import MLContext, MLJobSpec
 from orchestrator.notifications import Router
-from orchestrator.sandbox import ExecResult
+from orchestrator.agent.sandbox import ExecResult
 from orchestrator.schema import JobKind, JobStatus
 from orchestrator.server import DryRunBackend, OrchestratorApp
 
@@ -219,7 +219,7 @@ def test_agent_resumes_from_existing_context(tmp_path):
 
 
 def test_scheduler_runs_ml_job_with_agent_runtime(tmp_path):
-    from orchestrator.discover import ExternalPod
+    from orchestrator.cpu_jobs.discover import ExternalPod
     app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), backend=DryRunBackend(),
                           discover=lambda: [ExternalPod(
                               instance_id="real-1", name="podctl-glimmer-1.5",
@@ -246,7 +246,7 @@ def test_scheduler_runs_ml_job_with_agent_runtime(tmp_path):
 
 def test_http_backend_forwards_tool_message_name(monkeypatch):
     import urllib.request
-    from orchestrator.agent import HttpChatBackend
+    from orchestrator.agent.runtime import HttpChatBackend
     from orchestrator.ml import ChatMessage
 
     seen = {}
@@ -276,7 +276,7 @@ def test_http_backend_forwards_tool_message_name(monkeypatch):
 
 
 def test_extract_json_skips_prompt_echo_and_control_tokens():
-    from orchestrator.agent import _extract_json
+    from orchestrator.agent.runtime import _extract_json
     raw = (
         'to=self< |message|># task ... {"tool": "<name>", "args": {...}} '
         '... {"shape": "cpu3c-2"}\n'
@@ -291,7 +291,7 @@ def test_extract_json_accepts_chat_template_tool_form():
     """The model sometimes answers in chat-template style: self/commentary
     turns, then `assistant to=<tool>` with bare JSON args. Take the LAST
     tool message and wrap it as an action."""
-    from orchestrator.agent import _extract_json
+    from orchestrator.agent.runtime import _extract_json
     raw = (
         ' to=self<|message|>Need read meta, vocabulary, schema, page.'
         '<|eom|><|start|>assistant to=commentary<|message|>'
@@ -312,7 +312,7 @@ def test_extract_json_accepts_chat_template_tool_form():
 def test_http_backend_retries_5xx(monkeypatch):
     import urllib.error
     import urllib.request
-    from orchestrator.agent import HttpChatBackend
+    from orchestrator.agent.runtime import HttpChatBackend
     from orchestrator.ml import ChatMessage
 
     attempts = []
@@ -334,7 +334,7 @@ def test_http_backend_retries_5xx(monkeypatch):
         return FakeResponse()
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-    monkeypatch.setattr("orchestrator.agent_backends.time.sleep", lambda s: None)
+    monkeypatch.setattr("orchestrator.agent.backends.time.sleep", lambda s: None)
     assert HttpChatBackend("http://127.0.0.1:9").complete(
         [ChatMessage("user", "hi")]).content == "recovered"
     assert len(attempts) == 2
@@ -342,7 +342,7 @@ def test_http_backend_retries_5xx(monkeypatch):
 
 def test_http_backend_captures_reasoning_content(monkeypatch):
     import urllib.request
-    from orchestrator.agent import HttpChatBackend
+    from orchestrator.agent.runtime import HttpChatBackend
     from orchestrator.ml import ChatMessage
 
     class FakeResponse:
@@ -371,7 +371,7 @@ def test_http_backend_captures_reasoning_content(monkeypatch):
 def test_runtime_records_raw_replies_and_reasoning_in_trace(tmp_path):
     class ReasoningBackend:
         def complete(self, messages, *, model=None, job_id=None):
-            from orchestrator.agent import BackendReply
+            from orchestrator.agent.runtime import BackendReply
             return BackendReply(content='{"final": "done"}',
                                 reasoning="first I check the layout")
 
@@ -393,7 +393,7 @@ def test_runtime_records_raw_replies_and_reasoning_in_trace(tmp_path):
 def test_runtime_records_real_context_tokens(tmp_path):
     class UsageBackend:
         def complete(self, messages, *, model=None, job_id=None):
-            from orchestrator.agent import BackendReply
+            from orchestrator.agent.runtime import BackendReply
             return BackendReply(content='{"final": "done"}', prompt_tokens=98765)
 
     store = JobStore(tmp_path / "jobs.db")
@@ -578,7 +578,7 @@ def test_read_trace_span_returns_only_the_slice(tmp_path):
 
 
 def test_runtime_fails_fast_on_repeated_unparseable_replies(tmp_path):
-    from orchestrator.agent import MAX_CONSECUTIVE_PARSE_FAILURES
+    from orchestrator.agent.runtime import MAX_CONSECUTIVE_PARSE_FAILURES
     replies = ['prose, not JSON'] * (MAX_CONSECUTIVE_PARSE_FAILURES + 2)
     store, backend, runtime = _runtime(tmp_path, replies)
     job = _ml_job(store)
@@ -591,7 +591,7 @@ def test_runtime_fails_fast_on_repeated_unparseable_replies(tmp_path):
 
 
 def test_ml_job_adopts_running_external_pod_instead_of_creating(tmp_path):
-    from orchestrator.discover import ExternalPod
+    from orchestrator.cpu_jobs.discover import ExternalPod
     from orchestrator.pods import PodStatus
     from orchestrator.schema import LifetimeMode
 
@@ -767,7 +767,7 @@ def test_child_outputs_collected_into_parent_workspace(tmp_path):
 def test_extract_json_tolerates_literal_newlines_in_strings():
     # Models write multi-line file contents with real line breaks in the
     # JSON string; strict parsing discarded the whole turn for that.
-    from orchestrator.agent import _extract_json
+    from orchestrator.agent.runtime import _extract_json
     action = _extract_json('{"tool": "write_file", "args": {"path": "x.txt", '
                            '"content": "line one\nline two\n"}}')
     assert action["tool"] == "write_file"
@@ -804,13 +804,13 @@ def test_job_status_wait_s_blocks_and_reports(tmp_path):
 
 
 def test_default_prompt_documents_spawn_ml_job():
-    from orchestrator.agent import DEFAULT_SYSTEM_PROMPT
+    from orchestrator.agent.runtime import DEFAULT_SYSTEM_PROMPT
     assert "spawn_ml_job" in DEFAULT_SYSTEM_PROMPT
     assert "children/<job_id>" in DEFAULT_SYSTEM_PROMPT
 
 
 def test_scheduler_without_runtime_leaves_ml_jobs_running(tmp_path):
-    from orchestrator.discover import ExternalPod
+    from orchestrator.cpu_jobs.discover import ExternalPod
     app = OrchestratorApp(JobStore(tmp_path / "jobs.db"), backend=DryRunBackend(),
                           discover=lambda: [ExternalPod(
                               instance_id="real-1", name="podctl-glimmer-1.5",
@@ -825,7 +825,7 @@ def test_scheduler_without_runtime_leaves_ml_jobs_running(tmp_path):
 
 # ------------------------------------------------------- loop detection --
 def test_detect_loop_flags_repeated_phrase():
-    from orchestrator.agent import _detect_loop
+    from orchestrator.agent.runtime import _detect_loop
     assert _detect_loop('{"tool": "report_status", "args": {"message": "ok"}}') is None
     loop = _detect_loop("the word błyszczą błyszczą błyszczą błyszczą błyszczą")
     assert loop and loop["unit"] == "błyszczą" and loop["count"] >= 4
@@ -852,7 +852,7 @@ def test_runtime_intervenes_on_looping_reply(tmp_path):
 
 
 def test_runtime_fails_after_repeated_loops(tmp_path):
-    from orchestrator.agent import MAX_CONSECUTIVE_LOOPS
+    from orchestrator.agent.runtime import MAX_CONSECUTIVE_LOOPS
     replies = ["word word word word word"] * MAX_CONSECUTIVE_LOOPS
     store, backend, runtime = _runtime(tmp_path, replies)
     done = runtime.run(_ml_job(store).id)
@@ -861,7 +861,7 @@ def test_runtime_fails_after_repeated_loops(tmp_path):
 
 
 def test_detect_fuzzy_loop_flags_numbered_enumeration_spiral():
-    from orchestrator.agent import _detect_fuzzy_loop
+    from orchestrator.agent.runtime import _detect_fuzzy_loop
     spiral = "\n".join(
         f'{n}. Line {n}: "1 łyżeczka mąki wrocławskej" — s21: '
         f'"1 łyżeczka mąki wrocławskej" — yes.' for n in range(167, 173))
@@ -916,7 +916,7 @@ def test_runtime_refuses_identical_call_streak(tmp_path):
 
 
 def test_build_system_prompt_filters_tools():
-    from orchestrator.agent import build_system_prompt
+    from orchestrator.agent.runtime import build_system_prompt
     text = build_system_prompt(("read_file", "write_file"))
     assert "read_file" in text and "write_file" in text
     assert "exec" not in text and "spawn_ml_job" not in text and "crop" not in text

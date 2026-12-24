@@ -53,10 +53,10 @@ disallow_incomplete_defs = false
 # 2. Existing type errors, not checked at all.
 [[tool.mypy.overrides]]
 module = [
-    "orchestrator.agent",
+    "orchestrator.agent.runtime",
     "orchestrator.cli",
-    "orchestrator.cloudctl",
+    "orchestrator.cloudctl.main",
     "orchestrator.server",
-    "orchestrator.store",
+    "orchestrator.store.jobs",
 ]
 ignore_errors = true

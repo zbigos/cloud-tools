@@ -44,26 +44,26 @@ from pathlib import Path
 from typing import Any
 
 from . import run_totals, system_prompts
-from .agent_backends import (BackendReply, ChatBackend, HttpChatBackend,  # noqa: F401
+from .backends import (BackendReply, ChatBackend, HttpChatBackend,  # noqa: F401
                              ScriptedBackend)
-from .agent_files import read_file, write_file
-from .agent_loops import detect_fuzzy_loop as _detect_fuzzy_loop  # noqa: F401
-from .agent_loops import detect_loop as _detect_loop  # noqa: F401
-from .agent_protocol import extract_json as _extract_json
-from .agent_protocol import find_loop, truncate
-from .agent_protocol import parse_error_hint as _parse_error_hint
-from .agent_resume import TURNS_USED, AgentSession
-from .agent_review import crosscheck_promotions, find_uncertain
-from .agent_spawn import (TOOL_ALIASES, canonical_tools, collect_child_outputs, is_open_poll,
+from .files import read_file, write_file
+from .loops import detect_fuzzy_loop as _detect_fuzzy_loop  # noqa: F401
+from .loops import detect_loop as _detect_loop  # noqa: F401
+from .protocol import extract_json as _extract_json
+from .protocol import find_loop, truncate
+from .protocol import parse_error_hint as _parse_error_hint
+from .resume import TURNS_USED, AgentSession
+from .review import crosscheck_promotions, find_uncertain
+from .spawn import (TOOL_ALIASES, canonical_tools, collect_child_outputs, is_open_poll,
                           job_status, spawn_cpu_job, spawn_ml_job)
-from .agent_traces import read_trace
-from .data_dir import default_agents_root
-from .ml import ChatMessage
-from .notifications import Event, Router
-from .paths import find_escaping_link, is_plain_name, resolve_guest, resolve_inside
+from .traces import read_trace
+from ..data_dir import default_agents_root
+from ..ml import ChatMessage
+from ..notifications import Event, Router
+from ..paths import find_escaping_link, is_plain_name, resolve_guest, resolve_inside
 from .sandbox import BwrapSandbox, ExecResult, Sandbox
-from .schema import Job, JobKind, JobStatus
-from .store import JobStore
+from ..schema import Job, JobKind, JobStatus
+from ..store import JobStore
 
 # Per-job image pool: the agent manages up to this many images at
 # once (see _tool_read_image / _tool_evict_image). Only pooled images

@@ -8,10 +8,10 @@ from agent_helpers import Agent, call
 from cpu_app import CpuApp
 
 from orchestrator import JobStatus, JobStore, MLJobSpec, PodStatus
-from orchestrator.cloudctl import main as cloudctl
-from orchestrator.discover import ExternalPod
-from orchestrator.pages import render_dashboard, render_ml_job
-from orchestrator.podctl_client import PodctlClient, PodctlError
+from orchestrator.cloudctl.main import main as cloudctl
+from orchestrator.cpu_jobs.discover import ExternalPod
+from orchestrator.web.pages import render_dashboard, render_ml_job
+from orchestrator.cpu_jobs.podctl_client import PodctlClient, PodctlError
 from orchestrator.server import OrchestratorApp
 
 

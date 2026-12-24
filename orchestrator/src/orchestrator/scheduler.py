@@ -12,14 +12,14 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Protocol
 
-from .agent import AgentRuntime
+from .agent.runtime import AgentRuntime
 from .catalog import MODELS
-from .dispatch import Dispatcher
-from .discover import ExternalPod
+from .cpu_jobs.dispatch import Dispatcher
+from .cpu_jobs.discover import ExternalPod
 from .heartbeat import Heartbeat
 from .ml import MLJobSpec
 from .notifications import Event, Router
-from .pod_listing import PodListing
+from .cpu_jobs.pod_listing import PodListing
 from .pods import Pod, PodSpec, PodStatus
 from .schema import Job, JobKind, JobStatus, LifetimeMode
 from .store import JobStore

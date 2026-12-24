@@ -7,8 +7,8 @@ import re
 
 import pytest
 
-from orchestrator import agent, system_prompts
-from orchestrator.agent import TOOL_NAMES, build_system_prompt
+from orchestrator.agent import runtime as agent, system_prompts
+from orchestrator.agent.runtime import TOOL_NAMES, build_system_prompt
 from orchestrator.cookbook import prompts as prompt_lib
 from orchestrator.ml import MLJobSpec
 from prompt_helpers import EXPERIMENTS, STAGE_TOOLS, actions, json_blocks, render_stage

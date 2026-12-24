@@ -1,6 +1,6 @@
 import pytest
 
-from orchestrator.sandbox import BwrapSandbox, sandbox_available
+from orchestrator.agent.sandbox import BwrapSandbox, sandbox_available
 
 pytestmark = pytest.mark.skipif(not sandbox_available(), reason="bwrap not installed")
 

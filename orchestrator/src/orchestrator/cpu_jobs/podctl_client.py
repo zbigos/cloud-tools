@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .discover import DiscoveryError, ExternalPod, discover_pods
-from .store import JobError
+from ..store import JobError
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 

@@ -18,9 +18,9 @@ import shutil
 from dataclasses import replace
 from pathlib import Path
 
-from .cpu import CPUJobSpec
-from .paths import guest_relative, resolve_inside, safe_copy_tree
-from .schema import Job
+from ..cpu import CPUJobSpec
+from ..paths import guest_relative, resolve_inside, safe_copy_tree
+from ..schema import Job
 
 
 def stage_files(spec: CPUJobSpec, job_id: str, agent_dir: Path) -> tuple[CPUJobSpec, list[str]]:

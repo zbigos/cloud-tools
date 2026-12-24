@@ -8,16 +8,16 @@ as JPEG q95. Every crop is appended to <out-dir>/manifest.json so rounds
 of crops are auditable.
 
 Usage:
-    python3 -I tools/crop.py <scan.png> x0 y0 x1 y1 \
+    python3 -I crop.py <scan.png> x0 y0 x1 y1 \
         --out-dir work/<stem>/crops --name line20_word2
 
-    python3 -I tools/crop.py <scan.png> --out-dir work/<stem>/crops \
+    python3 -I crop.py <scan.png> --out-dir work/<stem>/crops \
         --spec line01:0:500:6600:1000 --spec line02:0:1100:6600:1600 ...
 
-    python3 -I tools/crop.py <scan.png> --out-dir work/<stem>/crops \
+    python3 -I crop.py <scan.png> --out-dir work/<stem>/crops \
         --band 3 --name band03_full
 
-    python3 -I tools/crop.py <scan.png> --out-dir work/<stem>/crops \
+    python3 -I crop.py <scan.png> --out-dir work/<stem>/crops \
         --band-spec band02_full:2 --band-spec band03_full:3 ...
 
 --band N crops the whole Nth band (0-based, from work/<stem>/meta.json
@@ -32,21 +32,54 @@ deskews and contrast-stretches the scan ONCE for all crops — the single
 form pays that ~10-15 s cost per crop, which dominated tool time in
 the medium pass-1 trace.
 """
-import argparse, json, os
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from typing import TYPE_CHECKING, NamedTuple, TypedDict
+
 import numpy as np
 from PIL import Image, ImageOps
 
+if TYPE_CHECKING:
+    from prep_layout import PageMeta
+
 Image.MAX_IMAGE_PIXELS = None
 
+Box = tuple[int, int, int, int]  # x0, y0, x1, y1 in full-res pixels
 
-def load_deskewed(scan, stem, angle):
+
+class CropJob(NamedTuple):
+    name: str
+    box: Box
+
+
+class DeskewedScan(NamedTuple):
+    image: Image.Image
+    width: int
+    height: int
+
+
+class ManifestEntry(TypedDict):
+    """One crop in <out-dir>/manifest.json."""
+    name: str
+    file: str
+    box_full_res: list[int]
+    requested: list[int]
+    bands_overlapped: list[int]
+    pad: int
+    deskew_deg: float
+    image_size: list[int]
+
+
+def load_deskewed(scan: str, stem: str, angle: float) -> DeskewedScan:
     """Deskewed + contrast-stretched grayscale, cached per scan.
 
     Loading, rotating and percentile-stretching a 70-143 MP scan costs
     ~10-15 s per crop.py invocation. The result is cached as a raw
     uint8 .npy under work/<stem>/.cache/, keyed on source size/mtime
     and deskew angle, so repeat crops load in well under a second.
-    Returns (PIL Image, W, H).
     """
     cache_dir = os.path.join("work", stem, ".cache")
     npy = os.path.join(cache_dir, "deskewed.npy")
@@ -59,25 +92,25 @@ def load_deskewed(scan, stem, angle):
         try:
             with open(meta_path) as f:
                 if json.load(f) == key:
-                    im = Image.fromarray(np.load(npy))
-                    return im, *im.size
+                    cached = Image.fromarray(np.load(npy))
+                    return DeskewedScan(cached, *cached.size)
         except Exception:
             pass  # corrupt/stale cache: fall through and rebuild
-    with Image.open(scan) as im:
-        im = ImageOps.exif_transpose(im).convert("L")
+    with Image.open(scan) as src:
+        im = ImageOps.exif_transpose(src).convert("L")
         if abs(angle) > 0.3:
-            im = im.rotate(angle, resample=Image.BICUBIC, expand=False)
+            im = im.rotate(angle, resample=Image.Resampling.BICUBIC, expand=False)
         im = contrast_stretch(im)
     os.makedirs(cache_dir, exist_ok=True)
     np.save(npy, np.asarray(im))
     with open(meta_path, "w") as f:
         json.dump(key, f)
     print(f"cache built: {npy}")
-    return im, *im.size
+    return DeskewedScan(im, *im.size)
 
 
-def contrast_stretch(gray_img, lo_pct=1.0, hi_pct=99.0):
-    import numpy as np
+def contrast_stretch(gray_img: Image.Image, lo_pct: float = 1.0,
+                     hi_pct: float = 99.0) -> Image.Image:
     arr = np.asarray(gray_img, dtype=np.float32)
     lo, hi = np.percentile(arr, [lo_pct, hi_pct])
     if hi <= lo:
@@ -87,30 +120,31 @@ def contrast_stretch(gray_img, lo_pct=1.0, hi_pct=99.0):
         mode="L")
 
 
-def parse_spec(spec):
+def parse_spec(spec: str) -> CropJob:
     name, *coords = spec.split(":")
     if len(coords) != 4:
         raise SystemExit(f"--spec must be NAME:X0:Y0:X1:Y1, got {spec!r}")
-    return name, tuple(int(c) for c in coords)
+    x0, y0, x1, y1 = (int(c) for c in coords)
+    return CropJob(name, (x0, y0, x1, y1))
 
 
-def parse_band_spec(spec):
+def parse_band_spec(spec: str) -> tuple[str, int]:
     name, idx = spec.split(":")
     return name, int(idx)
 
 
-def parse_line_spec(spec):
+def parse_line_spec(spec: str) -> tuple[str, int]:
     name, idx = spec.split(":")
     return name, int(idx)
 
 
-def bands_overlapped(meta, x0, y0, x1, y1):
+def bands_overlapped(meta: PageMeta, x0: int, y0: int, x1: int, y1: int) -> list[int]:
     """Indices of meta.json bands whose [y0, y1] intersects [y0, y1]."""
     return [i for i, b in enumerate(meta.get("bands", []))
             if b["y0"] < y1 and y0 < b["y1"]]
 
 
-def main():
+def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("scan")
     ap.add_argument("coords", nargs="*", type=int,
@@ -135,20 +169,20 @@ def main():
     stem = os.path.splitext(os.path.basename(args.scan))[0]
     meta_path = os.path.join("work", stem, "meta.json")
     angle = 0.0
-    meta = {}
+    meta: PageMeta = {}
     if os.path.exists(meta_path):
         with open(meta_path) as f:
             meta = json.load(f)
             angle = meta.get("deskew_deg", 0.0)
 
-    def band_job(name, idx):
+    def band_job(name: str, idx: int) -> CropJob:
         bands = meta.get("bands", [])
         if not 0 <= idx < len(bands):
             raise SystemExit(f"--band {idx}: meta.json has {len(bands)} bands")
         b = bands[idx]
-        return name, (0, b["y0"], 10 ** 9, b["y1"])  # x1 clamped to W below
+        return CropJob(name, (0, b["y0"], 10 ** 9, b["y1"]))  # x1 clamped to W below
 
-    def line_job(name, idx):
+    def line_job(name: str, idx: int) -> CropJob:
         lines = meta.get("lines", [])
         if not lines:
             raise SystemExit("--line: meta.json has no per-line geometry "
@@ -156,7 +190,7 @@ def main():
         if not 0 <= idx < len(lines):
             raise SystemExit(f"--line {idx}: meta.json has {len(lines)} lines")
         ln = lines[idx]
-        return name, (ln.get("x0", 0), ln["y0"], ln.get("x1", 10 ** 9), ln["y1"])
+        return CropJob(name, (ln.get("x0", 0), ln["y0"], ln.get("x1", 10 ** 9), ln["y1"]))
 
     if args.band_spec or args.line_spec:
         jobs = [band_job(*parse_band_spec(s)) for s in args.band_spec] + \
@@ -170,15 +204,15 @@ def main():
         jobs = [parse_spec(s) for s in args.spec]
     elif len(args.coords) == 4:
         x0, y0, x1, y1 = args.coords
-        jobs = [(args.name or f"crop_{x0}_{y0}_{x1}_{y1}",
-                 (x0, y0, x1, y1))]
+        jobs = [CropJob(args.name or f"crop_{x0}_{y0}_{x1}_{y1}",
+                        (x0, y0, x1, y1))]
     else:
         ap.error("give 4 positional coords, --spec, --band, or --band-spec")
 
     os.makedirs(args.out_dir, exist_ok=True)
     im, W, H = load_deskewed(args.scan, stem, angle)
     manifest = os.path.join(args.out_dir, "manifest.json")
-    entries = []
+    entries: list[ManifestEntry] = []
     if os.path.exists(manifest):
         with open(manifest) as f:
             entries = json.load(f)

@@ -124,8 +124,7 @@ def run_build(cfg: DriverConfig, scan: Path, final_json: Path,
               work_dir: Path) -> Path:
     """Deterministic build: validate -> overlays -> strip -> HTML.
 
-    Mirrors toolkit/build_page.sh step for step, with paths
-    parameterized instead of the repo-root layout.
+    Runs the toolkit scripts with explicit paths, so any folder layout works.
     """
     stem = scan.stem
     pages = cfg.pages_dir

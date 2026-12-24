@@ -17,13 +17,20 @@ lines written so tightly that ascenders + descenders form their own
 profile peak.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import numpy as np
 from scipy import ndimage, signal
 
 from components import Component
 
+if TYPE_CHECKING:
+    from shapes import Floats, LineBox, Mask
 
-def _find_bands(profile: np.ndarray, line_height: float,
+
+def _find_bands(profile: Floats, line_height: float,
                 distance_frac: float = 0.35, prominence_frac: float = 0.04,
                 height_frac: float = 0.03) -> list[tuple[int, int]]:
     smooth_win = int(np.clip(round(line_height / 18.0), 3, 5))
@@ -46,7 +53,7 @@ def _find_bands(profile: np.ndarray, line_height: float,
     return list(zip(cuts[:-1], cuts[1:]))
 
 
-def _is_thin(profile: np.ndarray, y0: int, y1: int, line_height: float,
+def _is_thin(profile: Floats, y0: int, y1: int, line_height: float,
              height_frac: float = 0.4, concentration: float = 0.85) -> bool:
     """Underline / ascender-spike band: short and ink concentrated."""
     if y1 - y0 >= height_frac * line_height:
@@ -56,10 +63,11 @@ def _is_thin(profile: np.ndarray, y0: int, y1: int, line_height: float,
         return True
     win = int(0.3 * line_height)
     best = max(sub[i:i + win].sum() for i in range(max(1, len(sub) - win + 1)))
-    return best / sub.sum() > concentration
+    return bool(best / sub.sum() > concentration)
 
 
-def _merge_thin(bands, profile, line_height):
+def _merge_thin(bands: list[tuple[int, int]], profile: Floats,
+                line_height: float) -> list[tuple[int, int]]:
     """Merge thin bands into the following band (previous if last)."""
     out: list[list[int]] = []
     pending_thin = None
@@ -77,7 +85,8 @@ def _merge_thin(bands, profile, line_height):
 
 
 def _split_at_column_gaps(comps: list[Component], line_height: float,
-                          gap_frac: float = 1.4, min_side_comps: int = 3):
+                          gap_frac: float = 1.4,
+                          min_side_comps: int = 3) -> list[list[Component]]:
     """Split a band's components at column-scale gaps only."""
     comps = sorted(comps, key=lambda c: c.x0)
     if len(comps) < 2 * min_side_comps:
@@ -100,12 +109,12 @@ def _split_at_column_gaps(comps: list[Component], line_height: float,
     return [comps]
 
 
-def segment_column(mask_region: np.ndarray, comps: list[Component],
-                   line_height: float, pad: int = 3) -> list[dict]:
+def segment_column(mask_region: Mask, comps: list[Component],
+                   line_height: float, pad: int = 3) -> list[LineBox]:
     """Segment one column mask into line dicts (region coordinates)."""
     profile = mask_region.sum(axis=1).astype(np.float64)
     bands = _merge_thin(_find_bands(profile, line_height), profile, line_height)
-    lines = []
+    lines: list[LineBox] = []
     for y0, y1 in bands:
         sub = mask_region[y0:y1]
         if not sub.any():

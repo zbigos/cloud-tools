@@ -23,9 +23,12 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 from .schema import JobKind, _check_keys, _require_nonempty
+
+if TYPE_CHECKING:
+    from .store import JobStore
 
 SUBSCRIBERS_KEY = "notification_subscribers"
 
@@ -79,14 +82,14 @@ class Subscriber:
     def wants_all_events(self) -> bool:
         return not self.events
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {"id": self.id, "name": self.name, "channel": self.channel.value,
                 "target": self.target, "enabled": self.enabled,
                 "events": list(self.events), "kinds": list(self.kinds),
                 "min_progress_pct": self.min_progress_pct}
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Subscriber":
+    def from_dict(cls, data: dict[str, Any]) -> "Subscriber":
         _check_keys(data, {"id", "name", "channel", "target", "enabled", "events",
                            "kinds", "min_progress_pct"}, {"id", "name", "channel"},
                        "Subscriber")
@@ -99,6 +102,13 @@ class Subscriber:
                    target=data.get("target"), enabled=bool(data.get("enabled", True)),
                    events=tuple(data.get("events", [])), kinds=tuple(data.get("kinds", [])),
                    min_progress_pct=data.get("min_progress_pct", 10))
+
+
+class Delivery(TypedDict):
+    """Outcome of one delivery attempt."""
+    subscriber: str
+    ok: bool
+    error: NotRequired[str]
 
 
 @dataclass(frozen=True)
@@ -116,9 +126,9 @@ class Notification:
     job_id: str | None = None
     payload: dict[str, Any] = field(default_factory=dict)
     status: str = "pending"
-    deliveries: tuple[dict[str, Any], ...] = ()
+    deliveries: tuple[Delivery, ...] = ()
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {"id": self.id, "event": self.event.value, "message": self.message,
                 "created_at": self.created_at.isoformat(), "job_id": self.job_id,
                 "status": self.status, "deliveries": list(self.deliveries),
@@ -128,7 +138,7 @@ class Notification:
 class Router:
     """Records events in the store and delivers them to matching subscribers."""
 
-    def __init__(self, store: Any) -> None:
+    def __init__(self, store: JobStore) -> None:
         self.store = store
         self._last_progress: dict[tuple[str, str], int] = {}  # (subscriber, job) -> last pct sent
 
@@ -173,7 +183,7 @@ class Router:
 
     def _deliver_to_all(self, notification: Notification, kind: JobKind | None) -> Notification:
         """Attempt delivery to every matching subscriber and settle status."""
-        deliveries: list[dict[str, Any]] = []
+        deliveries: list[Delivery] = []
         for sub in self.subscribers():
             if sub.enabled and self._matches(sub, notification.event, kind, notification):
                 deliveries.append(self._deliver(sub, notification))
@@ -208,16 +218,18 @@ class Router:
             self._last_progress[key] = pct // step
         return True
 
-    def _deliver(self, sub: Subscriber, notification: Notification) -> dict[str, Any]:
+    def _deliver(self, sub: Subscriber, notification: Notification) -> Delivery:
         """One delivery attempt. Returns a result entry; never raises."""
         try:
             if sub.channel is Channel.WEBHOOK:
+                assert sub.target is not None  # Subscriber.__post_init__ requires it
                 req = urllib.request.Request(
                     sub.target, data=json.dumps(notification.to_dict()).encode(),
                     headers={"Content-Type": "application/json"}, method="POST")
                 with urllib.request.urlopen(req, timeout=5):
                     pass
             elif sub.channel is Channel.CHAT:
+                assert sub.target is not None  # as above
                 path = Path(sub.target).expanduser()
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with path.open("a", encoding="utf-8") as fh:

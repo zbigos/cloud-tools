@@ -17,7 +17,8 @@ The tests that need a real `sshd` also need root, and the `shellcheck` one needs
 | `test_money.py` | price limits, `price`, `extend --until` |
 | `test_lost_pods.py` | no pod stays behind when a create call or a cleanup goes wrong |
 | `test_events.py` | what `run --events` records |
-| `test_exec_quoting.py` | how `exec` passes arguments to the remote shell |
+| `test_exec_quoting.py` | how `exec` and `run` pass arguments to the remote shell |
+| `test_config.py` | which config file is read, and that a named one must exist |
 | `test_workload_ssh.py` | `podctl run` against a local `sshd` |
 | `test_credentials.py` | sources, scopes, no keys in output or config |
 | `test_state.py` | `serve.json` survives parallel writers and damage |

@@ -16,6 +16,11 @@ from .money import _guard_cost
 from .pod_options import _build_spec, _spec_options
 
 
+def _shell_line(command: tuple[str, ...]) -> str:
+    """One argument is a shell line; several are quoted, so that they arrive as given."""
+    return command[0] if len(command) == 1 else shlex.join(command)
+
+
 @click.command(name="ssh")
 @click.argument("instance_id")
 @click.option("--ssh-key", type=click.Path(path_type=Path))
@@ -39,8 +44,7 @@ def exec_cmd(o: Ctx, instance_id: str, command: tuple[str, ...], ssh_key: Path |
         podctl exec ID -- 'nproc && free -g | head'  # one argument is a shell line
     """
     t = _target(o, instance_id, ssh_key)
-    line = command[0] if len(command) == 1 else shlex.join(command)
-    sys.exit(ssh.ssh_exec(t, line, cwd=cwd))
+    sys.exit(ssh.ssh_exec(t, _shell_line(command), cwd=cwd))
 
 
 @click.command(context_settings={"ignore_unknown_options": True})
@@ -58,7 +62,9 @@ def run(o: Ctx, command: tuple[str, ...], upload: Path | None, downloads: tuple[
         yes: bool, allow_unknown_price: bool, events_path: Path | None, **kw: Any) -> None:
     """One-shot: create, run COMMAND over ssh, (fetch results), destroy.
 
-        podctl run --shape cpu3c-2-4 -- 'nproc && python3 -c "print(2**100)"'
+    \b
+        podctl run --shape cpu3c-2 -- python3 -c "print(1, 2)"  # arguments arrive exactly as given
+        podctl run --shape cpu3c-2 -- 'nproc && free -g'        # one argument is a shell line
     """
     def body(events: EventLog) -> int:
         priv, _ = _key_paths(o, kw.get("ssh_key"))
@@ -66,7 +72,7 @@ def run(o: Ctx, command: tuple[str, ...], upload: Path | None, downloads: tuple[
             kw["max_runtime"] = "2h"  # dead-man's switch if this process dies before cleanup
         spec = _build_spec(o, **kw)
         _guard_cost(o, spec, yes, "run on", allow_unknown=allow_unknown_price)
-        return workload.run(o.provider, spec, " ".join(command), key_path=priv, upload=upload, downloads=downloads,
+        return workload.run(o.provider, spec, _shell_line(command), key_path=priv, upload=upload, downloads=downloads,
                             keep=keep, say=lambda m: click.echo(m, err=True), events=events)
 
     sys.exit(record(events_path, body))

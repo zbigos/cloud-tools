@@ -11,7 +11,7 @@ import time
 import pytest
 from click.testing import CliRunner
 
-from podctl import workload
+from podctl import ssh, workload
 from podctl.cli import main
 
 pytestmark = pytest.mark.skipif(not (shutil.which("sshd") or os.path.exists("/usr/sbin/sshd")) or os.geteuid() != 0,
@@ -52,8 +52,9 @@ def sshd(tmp_path):
 
 def test_run_end_to_end(sshd, tmp_path, monkeypatch):
     remote = tmp_path / "remote_workspace"
-    monkeypatch.setattr(workload, "REMOTE_WORKDIR", str(remote))
-    monkeypatch.setattr(workload, "STATE_DIR", tmp_path / "state")
+    for module in (ssh, workload):
+        monkeypatch.setattr(module, "REMOTE_WORKDIR", str(remote))
+    monkeypatch.setattr(ssh, "STATE_DIR", tmp_path / "state")
     state = tmp_path / "fake_state.json"
     cfg = tmp_path / "config.toml"
     cfg.write_text(f'default_provider = "fake"\n[providers.fake]\nstate_file = "{state}"\n'
@@ -79,8 +80,9 @@ def test_run_end_to_end(sshd, tmp_path, monkeypatch):
 
 
 def test_run_destroys_on_failure(sshd, tmp_path, monkeypatch):
-    monkeypatch.setattr(workload, "REMOTE_WORKDIR", str(tmp_path / "rw"))
-    monkeypatch.setattr(workload, "STATE_DIR", tmp_path / "state")
+    for module in (ssh, workload):
+        monkeypatch.setattr(module, "REMOTE_WORKDIR", str(tmp_path / "rw"))
+    monkeypatch.setattr(ssh, "STATE_DIR", tmp_path / "state")
     state = tmp_path / "s.json"
     cfg = tmp_path / "c.toml"
     cfg.write_text(f'default_provider = "fake"\n[providers.fake]\nstate_file = "{state}"\n'

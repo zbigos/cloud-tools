@@ -15,6 +15,7 @@ from ..config import Config
 from ..models import to_jsonable
 from ..providers import get_provider_class
 from ..providers.base import Provider
+from ..ssh import SSHTarget
 
 
 class Ctx:
@@ -80,3 +81,16 @@ def _parse_iso(v: object) -> datetime | None:
         return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
     except ValueError:
         return None
+
+
+def _key_paths(o: Ctx, ssh_key: Path | None) -> tuple[Path, Path]:
+    priv = Path(ssh_key or o.setting("ssh_private_key", "~/.ssh/id_ed25519")).expanduser()
+    pub = Path(o.setting("ssh_public_key", f"{priv}.pub")).expanduser() if not ssh_key else Path(f"{priv}.pub")
+    if not pub.exists():
+        raise click.ClickException(f"no SSH public key at {pub}; generate with: ssh-keygen -t ed25519")
+    return priv, pub
+
+
+def _target(o: Ctx, instance_id, ssh_key=None):
+    priv, _ = _key_paths(o, ssh_key)
+    return SSHTarget.from_instance(o.provider.get_instance(instance_id), priv)

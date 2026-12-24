@@ -10,7 +10,7 @@ from decimal import Decimal
 import click
 
 from .common import Ctx, _duration, _fmt_money, _fmt_stop, _parse_iso
-from ..models import Instance, InstanceSpec, Shape
+from ..models import Instance, InstanceSpec, Shape, to_jsonable
 
 
 def _guard_cost(o: Ctx, spec: InstanceSpec, yes: bool, what: str, *, allow_unknown: bool = False,
@@ -158,3 +158,20 @@ def _report(o: Ctx, inst: Instance, label: str) -> None:
     else:
         click.echo("  auto-stop:      never; billed until you `podctl destroy` it")
     click.echo("  (compute only; volume storage is billed separately)")
+
+
+@click.command()
+@click.pass_obj
+def balance(o: Ctx):
+    """Account balance and burn rate."""
+    b = o.provider.balance()
+
+    def table():
+        click.echo(f"balance:     {_fmt_money(b.balance, 2)} {b.currency}")
+        click.echo(f"spend/hr:    {_fmt_money(b.spend_per_hr)}")
+        if b.spend_limit is not None:
+            click.echo(f"spend limit: {_fmt_money(b.spend_limit, 2)}")
+        h = b.hours_remaining
+        click.echo(f"runway:      {'∞' if h is None else f'{h:.1f} h'}")
+
+    o.emit({**to_jsonable(b), "hours_remaining": b.hours_remaining}, table)

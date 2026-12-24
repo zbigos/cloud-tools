@@ -18,12 +18,13 @@ from pathlib import Path
 import pytest
 from fake_pod import SSH, Stub, alive, model_server, wait_until, write_command, write_config
 
-from podctl import workload
+from podctl import ssh
 from podctl.providers.base import ProviderError
+from podctl.ssh import SSHTarget
 from podctl.tunnel import ssh_forward
+from podctl.tunnel.ports import free_port
+from podctl.tunnel.proxy import TunnelProxy
 from podctl.tunnel.ssh_forward import SSHForward, open_tunnel
-from podctl.tunnel.proxy import TunnelProxy, free_port
-from podctl.workload import SSHTarget
 
 SSHD = "/usr/sbin/sshd"
 needs_sshd = pytest.mark.skipif(not os.path.exists(SSHD) or os.geteuid() != 0 or not shutil.which("ssh"),
@@ -38,7 +39,7 @@ def stub() -> Iterator[Stub]:
 
 @pytest.fixture
 def target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SSHTarget:
-    monkeypatch.setattr(workload, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(ssh, "STATE_DIR", tmp_path / "state")
     for name in ("host", "id"):
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(tmp_path / name)], check=True)
     (tmp_path / "id.pub").rename(tmp_path / "authorized")

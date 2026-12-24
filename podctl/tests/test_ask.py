@@ -7,8 +7,8 @@ from typing import Any
 
 import pytest
 
-from podctl.serving import serve
-from podctl.workload import SSHTarget
+from podctl.serving import ask as asking
+from podctl.ssh import SSHTarget
 
 
 def test_ask_reports_token_limit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -22,9 +22,9 @@ def test_ask_reports_token_limit(monkeypatch: pytest.MonkeyPatch) -> None:
                             "message": {"content": "", "reasoning_content": "Should we include type hints?"}}]}
         return subprocess.CompletedProcess(args, 0, json.dumps(out), "")
 
-    monkeypatch.setattr(serve.subprocess, "run", fake_run)
-    out = serve.ask(pod, "m", "hi", api_key=None)
-    assert sent["body"]["max_tokens"] == serve.ASK_MAX_TOKENS
+    monkeypatch.setattr(asking.subprocess, "run", fake_run)
+    out = asking.ask(pod, "m", "hi", api_key=None)
+    assert sent["body"]["max_tokens"] == asking.ASK_MAX_TOKENS
     assert out.startswith("[reasoning]\nShould we include type hints?\n[answer]\n")
     assert "hit the 8192-token limit while still reasoning" in out
 
@@ -32,5 +32,5 @@ def test_ask_reports_token_limit(monkeypatch: pytest.MonkeyPatch) -> None:
         out = {"choices": [{"finish_reason": "stop", "message": {"content": "hello"}}]}
         return subprocess.CompletedProcess(args, 0, json.dumps(out), "")
 
-    monkeypatch.setattr(serve.subprocess, "run", fine)
-    assert serve.ask(pod, "m", "hi", api_key=None, max_tokens=10) == "hello"
+    monkeypatch.setattr(asking.subprocess, "run", fine)
+    assert asking.ask(pod, "m", "hi", api_key=None, max_tokens=10) == "hello"

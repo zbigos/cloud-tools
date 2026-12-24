@@ -14,7 +14,7 @@ from podctl import state
 from podctl.cli import main
 from podctl.providers.fake import SHAPES
 from podctl.serving import sizing
-from podctl.serving.serve import preset_for
+from podctl.serving.presets import preset_for
 
 
 @pytest.fixture(autouse=True)

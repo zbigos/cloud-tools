@@ -10,18 +10,18 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import IO, TYPE_CHECKING
+from typing import IO
 
 import click
 
-from ..serving import claude_code, serve
 from ..models import Instance
+from ..serving import boot, claude_code
+from ..serving.pod_spec import PORT
 from ..serving.server_info import ServerFacts, preflight, server_facts
+from ..ssh import SSHTarget
+from ..state import recall
 from ..tunnel.ssh_forward import open_tunnel
-from ..workload import SSHTarget
-
-if TYPE_CHECKING:
-    from .common import Ctx
+from .common import Ctx, _key_paths
 
 LOG_DIR = Path("~/.cache/podctl/logs").expanduser()
 
@@ -41,7 +41,7 @@ def _find_claude() -> str:
 
 
 def _require_ready(target: SSHTarget) -> None:
-    phase = serve.phase(target)
+    phase = boot.phase(target)
     if phase != "ready":
         raise click.ClickException(f"{target.instance_id} is not ready (phase: {phase}). "
                                    f"See: podctl model status {target.instance_id}")
@@ -83,7 +83,7 @@ def _print_env(target: SSHTarget, info: dict, *, port: int, context: int | None,
     facts = ServerFacts()
     if not (context and info.get("served_name")):  # otherwise there is nothing to ask the pod
         _require_ready(target)
-        with open_tunnel(target, serve.PORT, say=_say, log_requests=False) as temporary:
+        with open_tunnel(target, PORT, say=_say, log_requests=False) as temporary:
             facts = server_facts(temporary, info.get("api_key"))
     click.echo(claude_code.export_lines(_settings(port, info, facts, context, max_output)))
     _say(f"# in another terminal: podctl model tunnel {target.instance_id} --local-port {port}")
@@ -93,7 +93,7 @@ def _run(claude: str, args: tuple[str, ...], target: SSHTarget, info: dict, *, l
          max_output: int | None) -> int:
     api_key = info.get("api_key")
     with _request_log(target.instance_id) as (log_file, log), \
-            open_tunnel(target, serve.PORT, local_port=local_port, say=log, ssh_stderr=log_file) as port:
+            open_tunnel(target, PORT, local_port=local_port, say=log, ssh_stderr=log_file) as port:
         settings = _settings(port, info, server_facts(port, api_key), context, max_output)
         model = settings["ANTHROPIC_MODEL"]
         _say(f"checking {model} on http://127.0.0.1:{port} ...")
@@ -110,67 +110,64 @@ def _still_running(inst: Instance) -> str:
             f"  podctl destroy {inst.id}")
 
 
-def register(group: click.Group, key_paths: Callable[[Ctx, Path | None], tuple[Path, Path]]) -> None:
-    """Add both commands to the ``model`` group. ``cli`` passes its key lookup in,
-    since importing ``cli`` from here would be circular."""
+@click.command("tunnel")
+@click.argument("instance_id")
+@click.option("--local-port", default=8000, show_default=True)
+@click.option("--no-log", is_flag=True, help="Don't log requests / token usage to stderr.")
+@click.pass_obj
+def model_tunnel(o: Ctx, instance_id: str, local_port: int, no_log: bool) -> None:
+    """Forward localhost:PORT to the pod's API via a logging proxy (Ctrl-C to close).
 
-    @group.command("tunnel")
-    @click.argument("instance_id")
-    @click.option("--local-port", default=8000, show_default=True)
-    @click.option("--no-log", is_flag=True, help="Don't log requests / token usage to stderr.")
-    @click.pass_obj
-    def model_tunnel(o: Ctx, instance_id: str, local_port: int, no_log: bool) -> None:
-        """Forward localhost:PORT to the pod's API via a logging proxy (Ctrl-C to close).
-
-        The SSH forward lands on a throwaway local port and a local proxy sits in
-        front of it on --local-port, logging each request's latest message
-        and, after the response, its reasoning/output token counts and tok/s.
-        A dropped SSH connection is restarted; requests wait up to 10 s for it.
-        """
-        target = SSHTarget.from_instance(o.provider.get_instance(instance_id), key_paths(o, None)[0])
-        info = serve.recall(instance_id)
-        with open_tunnel(target, serve.PORT, local_port=local_port, say=_say, log_requests=not no_log):
-            _say(f"http://localhost:{local_port}/v1  model={info.get('served_name', '?')}"
-                 + ("  (needs the api key: podctl model info)" if info.get("api_key") else ""))
-            try:
-                threading.Event().wait()
-            except KeyboardInterrupt:
-                pass
-
-    @group.command("claude")
-    @click.argument("instance_id")
-    @click.argument("claude_args", nargs=-1, type=click.UNPROCESSED)
-    @click.option("--local-port", type=click.IntRange(1, 65535),
-                  help="Local port of the tunnel. Default: a free one (8000 with --print-env).")
-    @click.option("--context", type=click.IntRange(min=1), help="Context size in tokens. Default: ask the server.")
-    @click.option("--max-output", type=click.IntRange(min=1),
-                  help="Longest reply in tokens. Default: an eighth of the context, between 4096 and 32000.")
-    @click.option("--print-env", is_flag=True,
-                  help="Only print the exports, for a `claude` you start yourself next to `podctl model tunnel`.")
-    @click.option("--ssh-key", type=click.Path(path_type=Path))
-    @click.pass_obj
-    def model_claude(o: Ctx, instance_id: str, claude_args: tuple[str, ...], local_port: int | None,
-                     context: int | None, max_output: int | None, print_env: bool, ssh_key: Path | None) -> None:
-        """Run Claude Code against the pod's model, through a tunnel.
-
-        \b
-            podctl model claude ID
-            podctl model claude ID -- -p "fix the tests"   # after --: arguments for claude
-            eval "$(podctl model claude ID --print-env)"   # with `podctl model tunnel ID` elsewhere
-        """
-        claude = "" if print_env else _find_claude()
-        inst = o.provider.get_instance(instance_id)
-        target = SSHTarget.from_instance(inst, key_paths(o, ssh_key)[0])
-        info = serve.recall(instance_id)
-        if print_env:
-            _print_env(target, info, port=local_port or serve.PORT, context=context, max_output=max_output)
-            return
-        if any(a == "--settings" or a.startswith("--settings=") for a in claude_args):
-            _warn("your --settings replaces the file podctl passes; an `env` block in your settings can now win")
-        _require_ready(target)
+    The SSH forward lands on a throwaway local port and a local proxy sits in
+    front of it on --local-port, logging each request's latest message
+    and, after the response, its reasoning/output token counts and tok/s.
+    A dropped SSH connection is restarted; requests wait up to 10 s for it.
+    """
+    target = SSHTarget.from_instance(o.provider.get_instance(instance_id), _key_paths(o, None)[0])
+    info = recall(instance_id)
+    with open_tunnel(target, PORT, local_port=local_port, say=_say, log_requests=not no_log):
+        _say(f"http://localhost:{local_port}/v1  model={info.get('served_name', '?')}"
+             + ("  (needs the api key: podctl model info)" if info.get("api_key") else ""))
         try:
-            code = _run(claude, claude_args, target, info, local_port=local_port or 0, context=context,
-                        max_output=max_output)
-        finally:
-            _say(_still_running(inst))
-        sys.exit(code)
+            threading.Event().wait()
+        except KeyboardInterrupt:
+            pass
+
+
+@click.command("claude")
+@click.argument("instance_id")
+@click.argument("claude_args", nargs=-1, type=click.UNPROCESSED)
+@click.option("--local-port", type=click.IntRange(1, 65535),
+              help="Local port of the tunnel. Default: a free one (8000 with --print-env).")
+@click.option("--context", type=click.IntRange(min=1), help="Context size in tokens. Default: ask the server.")
+@click.option("--max-output", type=click.IntRange(min=1),
+              help="Longest reply in tokens. Default: an eighth of the context, between 4096 and 32000.")
+@click.option("--print-env", is_flag=True,
+              help="Only print the exports, for a `claude` you start yourself next to `podctl model tunnel`.")
+@click.option("--ssh-key", type=click.Path(path_type=Path))
+@click.pass_obj
+def model_claude(o: Ctx, instance_id: str, claude_args: tuple[str, ...], local_port: int | None,
+                 context: int | None, max_output: int | None, print_env: bool, ssh_key: Path | None) -> None:
+    """Run Claude Code against the pod's model, through a tunnel.
+
+    \b
+        podctl model claude ID
+        podctl model claude ID -- -p "fix the tests"   # after --: arguments for claude
+        eval "$(podctl model claude ID --print-env)"   # with `podctl model tunnel ID` elsewhere
+    """
+    claude = "" if print_env else _find_claude()
+    inst = o.provider.get_instance(instance_id)
+    target = SSHTarget.from_instance(inst, _key_paths(o, ssh_key)[0])
+    info = recall(instance_id)
+    if print_env:
+        _print_env(target, info, port=local_port or PORT, context=context, max_output=max_output)
+        return
+    if any(a == "--settings" or a.startswith("--settings=") for a in claude_args):
+        _warn("your --settings replaces the file podctl passes; an `env` block in your settings can now win")
+    _require_ready(target)
+    try:
+        code = _run(claude, claude_args, target, info, local_port=local_port or 0, context=context,
+                    max_output=max_output)
+    finally:
+        _say(_still_running(inst))
+    sys.exit(code)

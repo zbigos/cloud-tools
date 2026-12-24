@@ -10,7 +10,12 @@ target-version = "py311"
 extend-exclude = ["experiments/raytracer/output"]
 
 [tool.ruff.lint]
-select = ["E9", "F", "B006", "B018", "B904"]
+# D100-D104: a docstring on every public module, class, method and function. ANN: hints in
+# the tests too, which mypy doesn't check.
+select = ["E9", "F", "B006", "B018", "B904", "D100", "D101", "D102", "D103", "D104", "ANN001", "ANN2"]
+
+[tool.ruff.lint.per-file-ignores]
+"*/tests/*" = ["D"]
 
 [tool.mypy]
 ignore_missing_imports = true

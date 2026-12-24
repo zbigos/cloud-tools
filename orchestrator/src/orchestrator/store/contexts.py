@@ -12,7 +12,10 @@ from .jobs import JobTable
 
 
 class ContextTable(JobTable):
+    """One conversation per agent job. The methods raise ``ValueError`` for a CPU job."""
+
     def get_ml_context(self, job_id: str) -> MLContext:
+        """The latest conversation, not the one from the spec. Empty if none was ever stored."""
         job = self.get_job(job_id)
         if job.kind is not JobKind.ML:
             raise ValueError(f"job {job_id} is a {job.kind.value} job; only ML jobs have context")
@@ -23,6 +26,7 @@ class ContextTable(JobTable):
         return MLContext.from_dict(json.loads(row["context_json"]))
 
     def set_ml_context(self, job_id: str, context: MLContext) -> MLContext:
+        """Replace the whole conversation and count its version up. Returns what was stored."""
         job = self.get_job(job_id)
         if job.kind is not JobKind.ML:
             raise ValueError(f"job {job_id} is a {job.kind.value} job; only ML jobs have context")
@@ -42,6 +46,9 @@ class ContextTable(JobTable):
         return stored
 
     def append_message(self, job_id: str, message: ChatMessage) -> MLContext:
+        """Add a message, stamped with the current time if it has none.
+
+        Reads and rewrites the whole conversation, so a job must have only one writer at a time."""
         if message.created_at is None:
             message = replace(message, created_at=iso(utc_now()))
         context = self.get_ml_context(job_id)

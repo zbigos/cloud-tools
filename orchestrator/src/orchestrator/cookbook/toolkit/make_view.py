@@ -18,11 +18,13 @@ from PIL import Image, ImageOps
 
 
 def binarize(gray: Image.Image, threshold: int = 180) -> Image.Image:
+    """Black and white only. Loses faint strokes."""
     return gray.point(lambda p: 255 if p > threshold else 0)
 
 
 def contrast_stretch(gray_img: Image.Image, lo_pct: float = 1.0,
                      hi_pct: float = 99.0) -> Image.Image:
+    """Spread the grey levels between two percentiles over the full range."""
     arr = np.asarray(gray_img, dtype=np.float32)
     lo, hi = np.percentile(arr, [lo_pct, hi_pct])
     if hi <= lo:
@@ -33,6 +35,7 @@ def contrast_stretch(gray_img: Image.Image, lo_pct: float = 1.0,
 
 
 def main() -> None:
+    """Write one view of one image."""
     ap = argparse.ArgumentParser()
     ap.add_argument("source")
     ap.add_argument("--kind", required=True,

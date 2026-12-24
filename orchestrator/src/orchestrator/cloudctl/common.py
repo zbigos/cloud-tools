@@ -12,4 +12,5 @@ Commands: TypeAlias = "argparse._SubParsersAction[argparse.ArgumentParser]"
 
 
 def open_store(args: argparse.Namespace) -> JobStore:
+    """The database named by ``--db``, else the default one. Creates it if there is none."""
     return JobStore(args.db) if args.db else JobStore()

@@ -12,12 +12,19 @@ from typing import Protocol
 
 
 class SettingsStore(Protocol):
-    def get_setting(self, key: str, default: str | None = None) -> str | None: ...
-    def set_setting(self, key: str, value: str) -> None: ...
+    """The part of ``JobStore`` that settings need."""
+
+    def get_setting(self, key: str, default: str | None = None) -> str | None:
+        """The stored text, or ``default``."""
+
+    def set_setting(self, key: str, value: str) -> None:
+        """Store the text, replacing what was there."""
 
 
 @dataclass(frozen=True)
 class Setting:
+    """A number with a default and limits. ``whole`` means integers only."""
+
     default: float
     low: float
     high: float
@@ -25,6 +32,7 @@ class Setting:
     whole: bool = True
 
     def parse(self, key: str, text: str) -> float:
+        """The value of ``text``. Raises ``ValueError``, naming ``key``, if it isn't allowed."""
         try:
             value = int(text) if self.whole else float(text)
         except ValueError:
@@ -57,6 +65,7 @@ def get(store: SettingsStore, key: str) -> float:
 
 
 def put(store: SettingsStore, key: str, text: str) -> None:
+    """Check and store a value. Raises ``ValueError`` for an unknown key or a value out of range."""
     if key not in SETTINGS:
         raise ValueError(f"unknown setting {key!r} (known: {', '.join(SETTINGS)})")
     store.set_setting(key, str(SETTINGS[key].parse(key, text)))

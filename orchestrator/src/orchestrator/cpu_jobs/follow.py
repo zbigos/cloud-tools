@@ -31,11 +31,16 @@ PHASES = {"creating": JobStatus.ALLOCATING, "created": JobStatus.PROVISIONING, "
 
 
 class Transition(Protocol):
+    """How this package changes a job's status: ``OrchestratorApp._transition``."""
+
     def __call__(self, job_id: str, status: JobStatus, *, error: str | None = None,
-                 exit_code: int | None = None) -> Job: ...
+                 exit_code: int | None = None) -> Job:
+        """Raises ``InvalidTransitionError`` if the job can't move there, or was just moved elsewhere."""
 
 
 class CpuJobs:
+    """Launches CPU jobs and brings their status, ledger entry and files up to date on every tick."""
+
     def __init__(self, store: JobStore, ledger: Ledger, executor: PodctlExecutor, *, transition: Transition,
                  notify_progress: Callable[[str, float], object], listing: Callable[[], list[ExternalPod]],
                  clock: Callable[[], datetime]) -> None:

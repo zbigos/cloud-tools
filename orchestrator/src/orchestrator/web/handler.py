@@ -52,6 +52,7 @@ def _choice(value: str, yes: str, no: str) -> bool:
 
 
 def make_handler(app: App) -> type[GuardedHandler]:
+    """The request handler class for ``app``: all routes and form actions."""
     class Handler(GuardedHandler):
         server_version = "Orchestrator/0.1"
 
@@ -184,6 +185,7 @@ class WebServer(ThreadingHTTPServer):
 
 
 def make_server(app: App, host: str = "127.0.0.1", port: int = 8080) -> WebServer:
+    """Bind the port and start the scheduler thread. The caller runs ``serve_forever()``."""
     server = WebServer(app, host, port)
     server.scheduler_thread.start()
     return server

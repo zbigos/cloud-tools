@@ -29,6 +29,7 @@ class PodctlProcesses:
         self._signalled: set[str] = set()
 
     def run_dir(self, job_id: str) -> RunDir:
+        """The job's run directory. It may not exist yet."""
         return self._dirs.setdefault(job_id, RunDir(self._runs_dir, job_id))
 
     def start(self, job_id: str, argv: Sequence[str], *, pod_name: str, attempt: int) -> None:

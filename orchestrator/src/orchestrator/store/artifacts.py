@@ -43,16 +43,20 @@ class Artifact:
             raise ValueError(f"size_bytes must be >= 0, got {self.size_bytes!r}")
 
     def to_dict(self) -> dict[str, Any]:
+        """The fields as JSON types."""
         data: dict[str, Any] = _jsonable(self)
         return data
 
 
 class ArtifactTable(JobTable):
+    """Records files. Copying and deleting them is up to the caller."""
+
     def record_artifact(self, job_id: str, *, kind: ArtifactKind, name: str,
                         path: str | None = None, remote_path: str | None = None,
                         sha256: str | None = None, size_bytes: int | None = None,
                         media_type: str | None = None,
                         metadata: dict[str, Any] | None = None) -> Artifact:
+        """Raises ``JobNotFoundError``, or ``ValueError`` if there is neither a ``path`` nor a ``remote_path``."""
         self.get_job(job_id)
         artifact = Artifact(id=uuid.uuid4().hex, job_id=job_id, kind=kind, name=name,
                             created_at=utc_now(), path=path, remote_path=remote_path,
@@ -68,6 +72,7 @@ class ArtifactTable(JobTable):
         return artifact
 
     def list_artifacts(self, job_id: str, *, kind: ArtifactKind | None = None) -> list[Artifact]:
+        """Oldest first. Empty for an unknown job."""
         sql = "SELECT * FROM artifacts WHERE job_id = ?"
         params: list[Any] = [job_id]
         if kind is not None:
@@ -77,6 +82,7 @@ class ArtifactTable(JobTable):
             return [self._artifact_from_row(r) for r in conn.execute(sql, params)]
 
     def get_artifact(self, artifact_id: str) -> Artifact:
+        """Raises ``ArtifactNotFoundError`` for an unknown id."""
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM artifacts WHERE id = ?", (artifact_id,)).fetchone()
         if row is None:

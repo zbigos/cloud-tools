@@ -21,6 +21,7 @@ from .common import Commands, open_store
 
 
 def cmd_state(args: argparse.Namespace) -> int:
+    """Print job counts, pods and settings as JSON."""
     # state() needs a running app (external-pod discovery etc.); the
     # JSON the daemon serves on /api/state is the same data. Locally we
     # can only show the store-backed parts, so print job counts.
@@ -93,11 +94,13 @@ def cmd_restart(args: argparse.Namespace) -> int:
 
 
 def add_state(sub: Commands) -> None:
+    """Register ``cloudctl state``."""
     state = sub.add_parser("state", help="store summary (db, job counts, pods)")
     state.set_defaults(func=cmd_state)
 
 
 def add_settings(sub: Commands) -> None:
+    """Register ``cloudctl settings``. Its help lists every setting."""
     known = "\n".join(f"  {key:26s}{s.help} (default {s.default:g})" for key, s in settings.SETTINGS.items())
     change = sub.add_parser("settings", help="show or change the daemon's settings",
                             formatter_class=argparse.RawDescriptionHelpFormatter, epilog=f"settings:\n{known}")
@@ -107,12 +110,14 @@ def add_settings(sub: Commands) -> None:
 
 
 def add_scheduler(sub: Commands) -> None:
+    """Register ``cloudctl scheduler``."""
     scheduler = sub.add_parser("scheduler", help="start, stop or report the scheduler")
     scheduler.add_argument("action", choices=["start", "stop", "status"])
     scheduler.set_defaults(func=cmd_scheduler)
 
 
 def add_restart(sub: Commands) -> None:
+    """Register ``cloudctl restart``."""
     restart = sub.add_parser("restart", help="restart the daemon with the code now on disk, without disturbing jobs")
     restart.add_argument("--timeout", type=float, default=60.0, help="seconds to wait for it to come back")
     restart.set_defaults(func=cmd_restart)

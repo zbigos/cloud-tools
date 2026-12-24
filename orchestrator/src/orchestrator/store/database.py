@@ -17,6 +17,7 @@ from .db_schema import init_db
 
 
 def default_db_path() -> Path:
+    """``$ORCHESTRATOR_DB``, else ``orchestrator/jobs.db`` under ``$XDG_DATA_HOME`` or ``~/.local/share``."""
     if p := os.environ.get("ORCHESTRATOR_DB"):
         return Path(p).expanduser()
     base = os.environ.get("XDG_DATA_HOME") or "~/.local/share"
@@ -24,18 +25,22 @@ def default_db_path() -> Path:
 
 
 def utc_now() -> datetime:
+    """All stored times are UTC, with their offset."""
     return datetime.now(timezone.utc)
 
 
 def iso(dt: datetime | None) -> str | None:
+    """A time as the database keeps it."""
     return dt.isoformat() if dt else None
 
 
 def parse_time(ts: str) -> datetime:
+    """Reads what :func:`iso` wrote."""
     return datetime.fromisoformat(ts)
 
 
 def parse_time_or_none(ts: str | None) -> datetime | None:
+    """For columns that may be empty."""
     return parse_time(ts) if ts else None
 
 

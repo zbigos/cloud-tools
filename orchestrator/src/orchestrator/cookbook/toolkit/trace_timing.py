@@ -20,18 +20,23 @@ from typing import NamedTuple
 
 
 class PendingCall(NamedTuple):
+    """A tool call without its result yet."""
+
     tool: str
     input: object
     started: datetime
 
 
 class TimedCall(NamedTuple):
+    """A finished tool call. Sorts by duration."""
+
     seconds: float
     tool: str
     snippet: str
 
 
 def parse_ts(s: str) -> datetime | None:
+    """None if it isn't an ISO time."""
     try:
         return datetime.fromisoformat(s.replace("Z", "+00:00"))
     except Exception:
@@ -39,6 +44,7 @@ def parse_ts(s: str) -> datetime | None:
 
 
 def main() -> None:
+    """Print the timing tables for one transcript."""
     ap = argparse.ArgumentParser()
     ap.add_argument("transcript")
     ap.add_argument("--top", type=int, default=15)
@@ -85,6 +91,7 @@ def main() -> None:
 
 
 def snippet(inp: object, limit: int = 110) -> str:
+    """What a call was about, on one line."""
     if isinstance(inp, dict):
         for key in ("command", "file_path", "skill", "description", "prompt"):
             if key in inp:

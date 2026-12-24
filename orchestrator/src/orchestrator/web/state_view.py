@@ -18,6 +18,7 @@ ACTIVE_STATUSES = (JobStatus.ALLOCATING, JobStatus.PROVISIONING, JobStatus.SETUP
 
 
 def build_state(app: App) -> dict[str, Any]:
+    """What the dashboard and the archive show, as JSON types. Reads every job and conversation each time."""
     now = datetime.now(timezone.utc)
     externals = app.external_pods()
     open_runs = app.ledger.open_runs()
@@ -43,7 +44,7 @@ def build_state(app: App) -> dict[str, Any]:
                               started_at=ext.created_at if ext else None)})
     jobs: list[dict[str, Any]] = [{**j.to_dict(), "note": notes.get(j.id)} for j in app.store.list_jobs()]
     # ML jobs with a peek into what the agent is doing: turn count and
-    # the latest status report it filed (see agent.py).
+    # the latest status report it filed (see agent/).
     agents = []
     for j in jobs:
         if j["kind"] != JobKind.ML.value:

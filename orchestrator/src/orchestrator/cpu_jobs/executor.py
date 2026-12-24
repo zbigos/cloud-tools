@@ -2,8 +2,8 @@
 
 The orchestrator stays standalone: it runs the ``podctl`` command instead of importing it.
 ``podctl run`` is create -> upload -> exec -> download -> destroy, which maps onto a
-:class:`~orchestrator.cpu.CPUJobSpec` almost directly. ``runs.py`` starts and follows it,
-``cpu_jobs.py`` turns what it reports into job states.
+:class:`~orchestrator.cpu.CPUJobSpec` almost directly. ``run_dir.py`` starts it, ``follow.py``
+turns what it reports into job states.
 """
 
 from __future__ import annotations

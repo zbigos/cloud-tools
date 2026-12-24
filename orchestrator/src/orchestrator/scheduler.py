@@ -1,7 +1,7 @@
 """One pass of the scheduler: what :class:`~orchestrator.server.OrchestratorApp` does per tick.
 
-CPU jobs are handled by ``dispatch.py`` and ``cpu_jobs.py``; this module sequences the
-stages and looks after serving pods and agent jobs.
+CPU jobs are handled by ``cpu_jobs/dispatch.py``. This module runs the stages of a tick in
+order, and looks after serving pods and agent jobs.
 """
 
 from __future__ import annotations
@@ -29,22 +29,25 @@ log = logging.getLogger(__name__)
 
 
 class PodBackend(Protocol):
+    """Creates and destroys the pods that serve models. CPU jobs don't go through this."""
+
     def provision(self, pod: Pod) -> str:
         """Create the pod's instance and return its instance id."""
         ...
 
     def destroy(self, pod: Pod) -> None:
-        ...
+        """Destroy the pod's instance. Raises if that can't be confirmed."""
 
 
 class DryRunBackend:
     """Creates nothing. Pods get synthetic ids so the state machine runs."""
 
     def provision(self, pod: Pod) -> str:
+        """A made-up instance id."""
         return f"dryrun-{pod.pod_key}"
 
     def destroy(self, pod: Pod) -> None:
-        pass
+        """Nothing to do: there is no instance."""
 
 
 class Scheduler(ABC):

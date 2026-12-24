@@ -17,6 +17,7 @@ from .common import Commands, open_store
 
 
 def cmd_jobs(args: argparse.Namespace) -> int:
+    """List the newest jobs, newest first (``--json``: oldest first, as full records)."""
     store = open_store(args)
     jobs = store.list_jobs()
     if args.kind:
@@ -35,6 +36,7 @@ def cmd_jobs(args: argparse.Namespace) -> int:
 
 
 def cmd_show(args: argparse.Namespace) -> int:
+    """Print one job as JSON, with its budget, and for an agent the size of its conversation."""
     store = open_store(args)
     job = store.get_job(args.job_id)
     print(json.dumps({**job.to_dict(), **cost_info(store, job)}, indent=2))
@@ -48,6 +50,7 @@ def cmd_show(args: argparse.Namespace) -> int:
 
 
 def cmd_wait(args: argparse.Namespace) -> int:
+    """Block until the job is over. Exit code 0 only if it succeeded."""
     store = open_store(args)
     while True:
         job = store.get_job(args.job_id)
@@ -96,6 +99,7 @@ def cmd_budget(args: argparse.Namespace) -> int:
 
 
 def add_jobs(sub: Commands) -> None:
+    """Register ``cloudctl jobs``."""
     jobs = sub.add_parser("jobs", help="list jobs")
     jobs.add_argument("--status", default=None)
     jobs.add_argument("--kind", default=None, choices=["ml", "cpu"])
@@ -105,12 +109,14 @@ def add_jobs(sub: Commands) -> None:
 
 
 def add_show(sub: Commands) -> None:
+    """Register ``cloudctl show``."""
     show = sub.add_parser("show", help="show one job, with its budget")
     show.add_argument("job_id")
     show.set_defaults(func=cmd_show)
 
 
 def add_wait(sub: Commands) -> None:
+    """Register ``cloudctl wait``."""
     wait = sub.add_parser("wait", help="wait for a job to reach a terminal status")
     wait.add_argument("job_id")
     wait.add_argument("--poll", type=float, default=5.0)
@@ -118,12 +124,14 @@ def add_wait(sub: Commands) -> None:
 
 
 def add_resume(sub: Commands) -> None:
+    """Register ``cloudctl resume``."""
     resume = sub.add_parser("resume", help="queue a terminal job again (an agent resumes from its context)")
     resume.add_argument("job_id")
     resume.set_defaults(func=cmd_resume)
 
 
 def add_budget(sub: Commands) -> None:
+    """Register ``cloudctl budget``."""
     budget = sub.add_parser("budget", help="show or set what an agent's CPU pods may cost")
     budget.add_argument("job_id")
     budget.add_argument("dollars", nargs="?", type=float)

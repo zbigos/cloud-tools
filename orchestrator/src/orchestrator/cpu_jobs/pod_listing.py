@@ -15,6 +15,8 @@ from .podctl_client import PodctlClient, PodctlError
 
 
 class PodListing:
+    """The one place that asks for the list of pods, for display as well as for decisions."""
+
     def __init__(self, client: PodctlClient, discover: Callable[[], list[ExternalPod]] | None, ttl: float) -> None:
         self._client = client
         self._discover = discover  # None: the same podctl as everything else
@@ -33,6 +35,7 @@ class PodListing:
             return list(self._pods)
 
     def begin_tick(self) -> None:
+        """Forget the answer of the previous tick, so that :meth:`this_tick` asks again."""
         self._tick = None
 
     def this_tick(self) -> list[ExternalPod]:

@@ -41,6 +41,7 @@ def _select_jobs(store: JobStore, args: argparse.Namespace) -> list[Job]:
 
 
 def cmd_archive(args: argparse.Namespace) -> int:
+    """Hide finished jobs that match. ``--force`` takes unfinished ones too."""
     if not args.name and not args.older_than:
         raise SystemExit("archive needs --name <glob> and/or --older-than <duration>")
     store = open_store(args)
@@ -61,6 +62,7 @@ def cmd_archive(args: argparse.Namespace) -> int:
 
 
 def cmd_unarchive(args: argparse.Namespace) -> int:
+    """Undo ``archive``. Jobs that were archived for their age stay archived."""
     if not args.all and not args.name:
         raise SystemExit("unarchive needs --name <glob> or --all")
     store = open_store(args)
@@ -83,6 +85,7 @@ def cmd_unarchive(args: argparse.Namespace) -> int:
 
 
 def add_archive(sub: Commands) -> None:
+    """Register ``cloudctl archive``."""
     archive = sub.add_parser(
         "archive", help="flag jobs as archived (hidden from dashboard, kept in /archive)")
     archive.add_argument("--name", default=None,
@@ -97,6 +100,7 @@ def add_archive(sub: Commands) -> None:
 
 
 def add_unarchive(sub: Commands) -> None:
+    """Register ``cloudctl unarchive``."""
     unarchive = sub.add_parser("unarchive", help="bring archived jobs back to the dashboard")
     unarchive.add_argument("--name", default=None, help="glob on job name")
     unarchive.add_argument("--all", action="store_true", help="unarchive everything")

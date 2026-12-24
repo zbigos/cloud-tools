@@ -27,6 +27,9 @@ class JobStore(JobChanges, PodTable, ContextTable, ArtifactTable, NotificationTa
     def create_job(self, spec: CPUJobSpec | MLJobSpec, *, owner_id: str,
                    parent_job_id: str | None = None, name: str | None = None,
                    job_id: str | None = None) -> Job:
+        """Queue a job. Raises ``JobNotFoundError`` if ``parent_job_id`` doesn't exist.
+
+        An agent job gets its conversation, version 1, from ``spec.context``."""
         if not owner_id.strip():
             raise ValueError("owner_id must be non-empty")
         kind, now = spec.kind, utc_now()

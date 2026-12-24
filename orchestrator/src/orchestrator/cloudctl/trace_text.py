@@ -68,6 +68,7 @@ def _trace_header(job: Job, ctx: MLContext) -> list[str]:
 
 
 def render_overview(job: Job, ctx: MLContext, trace: list[dict[str, Any]]) -> str:
+    """Totals, and one line per turn. No replies or reasoning."""
     parse_failures = sum(1 for e in trace if e.get("action") is None)
     disallowed = sum(1 for m in ctx.messages
                      if m.role == "tool" and "is not allowed" in m.content)
@@ -102,6 +103,9 @@ def render_overview(job: Job, ctx: MLContext, trace: list[dict[str, Any]]) -> st
 def render_detail(job: Job, ctx: MLContext, trace: list[dict[str, Any]],
                    messages: list[ChatMessage], show_messages: bool,
                    lo: int | None, hi: int | None) -> str:
+    """The given turns with reasoning and reply in full, after the given messages if asked for.
+
+    ``trace`` and ``messages`` are already cut to the span; ``lo`` and ``hi`` only label it."""
     lines = _trace_header(job, ctx)
     if show_messages:
         if lo is None and hi is None:

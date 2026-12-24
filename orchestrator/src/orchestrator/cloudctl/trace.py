@@ -19,6 +19,7 @@ from .trace_text import render_detail, render_overview
 
 
 def cmd_trace(args: argparse.Namespace) -> int:
+    """Print the overview, or the chosen turns in full. Exit code 1: no such trace, 2: bad span."""
     store = open_store(args)
     try:
         job = store.get_job(args.job_id)
@@ -85,6 +86,7 @@ def cmd_trace(args: argparse.Namespace) -> int:
 
 
 def add_trace(sub: Commands) -> None:
+    """Register ``cloudctl trace``."""
     trace = sub.add_parser("trace", help="inspect a job's recorded reasoning trace")
     trace.add_argument("job_id")
     trace.add_argument("--format", choices=["text", "json"], default="text")

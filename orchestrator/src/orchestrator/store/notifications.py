@@ -12,6 +12,8 @@ if TYPE_CHECKING:  # notifications.py imports the store
 
 
 class NotificationTable(Database):
+    """Written by :class:`~orchestrator.notifications.Router`."""
+
     def record_notification(self, notification: Notification) -> None:
         """Persist a notification (see ``orchestrator.notifications``)."""
         from ..notifications import Notification

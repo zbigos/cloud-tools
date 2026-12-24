@@ -33,6 +33,7 @@ class PageRun:
 
     @property
     def stem(self) -> str:
+        """The scan's file name without its suffix. All output files are named after it."""
         return self.scan.stem
 
     @property
@@ -55,6 +56,7 @@ class PageRun:
         return self.cfg.transcripts_dir / f"{self.stem}{suffix}"
 
     def prompt(self, name: str, tools: Iterable[str], **subs: str) -> str:
+        """A stage prompt in this run's variant."""
         return stage_prompt(self.cfg.prompts, name, tools, **subs)
 
 

@@ -13,9 +13,16 @@ from .jobs import JobTable
 
 
 class JobChanges(JobTable):
+    """Each method writes in one transaction. Most return the job as it is afterwards."""
+
     def update_status(self, job_id: str, status: JobStatus, *,
                       progress_pct: float | None = None, error: str | None = None,
                       exit_code: int | None = None) -> Job:
+        """Move a job along ``ALLOWED_TRANSITIONS``; ``None`` leaves a field as it is.
+
+        Raises ``InvalidTransitionError`` if the move isn't allowed, or if the job was moved by someone else
+        between reading and writing it. The daemon calls this only through ``OrchestratorApp._transition``,
+        which also tells subscribers."""
         job = self.get_job(job_id)
         if status is not job.status and status not in ALLOWED_TRANSITIONS[job.status]:
             raise InvalidTransitionError(
@@ -38,6 +45,7 @@ class JobChanges(JobTable):
         return self.get_job(job_id)
 
     def set_progress(self, job_id: str, progress_pct: float) -> Job:
+        """Raises ``InvalidTransitionError`` once the job is over, ``ValueError`` outside 0-100."""
         job = self.get_job(job_id)
         if job.is_terminal:
             raise InvalidTransitionError(f"job {job_id}: {job.status.value} is terminal; progress is locked")
@@ -111,6 +119,7 @@ class JobChanges(JobTable):
 
     def attach_instance(self, job_id: str, instance_id: str, *,
                         provider: str, shape: str | None = None) -> Job:
+        """Record the instance a CPU job runs on. Raises ``ValueError`` for an agent job."""
         job = self.get_job(job_id)
         if job.kind is JobKind.ML:
             raise ValueError(f"ML job {job_id} runs on a Pod; use assign_pod / attach_pod_instance")

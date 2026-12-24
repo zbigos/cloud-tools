@@ -45,6 +45,7 @@ def _scheduler_state(switched_on: bool, heartbeat: HeartbeatState) -> str:
 
 
 def render_dashboard(app: App) -> str:
+    """``/``: pods, jobs, agents and the controls."""
     state = app.state()
     # One table: orchestrator-managed pods first, then external ones
     # (deduped by instance id in state()), marked (unmanaged).
@@ -207,6 +208,7 @@ def _deliveries_summary(deliveries: Sequence[Delivery]) -> str:
 
 
 def render_notifications(app: App) -> str:
+    """``/notifications``: what was sent, what wasn't, and the subscribers."""
     all_notifications = app.store.list_notifications(limit=50)
     pending, sent = [], []
     for n in all_notifications:

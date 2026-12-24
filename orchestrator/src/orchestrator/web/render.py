@@ -2,7 +2,7 @@
 
 Deliberately not Jinja: the orchestrator is stdlib-only, and the UI needs
 nothing more than substitution. Values are escaped by the caller before
-they are passed in (see ``server._esc``); this module does no escaping.
+they are passed in (see ``formatting._esc``); this module does no escaping.
 """
 
 from __future__ import annotations

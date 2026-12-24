@@ -38,6 +38,10 @@ PRICE_RETRY = timedelta(minutes=1)
 
 
 class Dispatcher:
+    """Starts queued CPU jobs, and queues them again when there was no capacity.
+
+    The scheduler calls :meth:`follow` on every tick and :meth:`launch` only while it may start pods."""
+
     def __init__(self, store: JobStore, ledger: Ledger, jobs: CpuJobs, deadlines: Deadlines,
                  executor: PodctlExecutor, *, transition: Transition, clock: Callable[[], datetime],
                  jitter: Callable[[], float] = lambda: random.uniform(0.8, 1.2)) -> None:

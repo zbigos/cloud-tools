@@ -28,6 +28,8 @@ class DiscoveryError(RuntimeError):
 
 @dataclass(frozen=True)
 class ExternalPod:
+    """One pod as ``podctl ls`` lists it, whoever started it."""
+
     instance_id: str
     name: str
     status: str
@@ -39,6 +41,7 @@ class ExternalPod:
     stop_at: datetime | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        """The fields as JSON types."""
         return {
             "instance_id": self.instance_id, "name": self.name, "status": self.status,
             "shape": self.shape, "model": self.model, "cost_per_hr": self.cost_per_hr,

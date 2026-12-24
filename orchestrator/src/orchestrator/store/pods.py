@@ -16,6 +16,8 @@ from .jobs import JobTable
 
 
 class PodTable(JobTable):
+    """Serving pods. An unknown ``pod_key`` raises ``JobError``."""
+
     def create_pod(self, spec: PodSpec, *, owner_id: str) -> Pod:
         """Create a pod, naming it ``"<model>:<n>"`` after how many pods
         for that model already exist. The caller decides the spec (model,
@@ -40,6 +42,7 @@ class PodTable(JobTable):
         return self.get_pod(pod.pod_key)
 
     def get_pod(self, pod_key: str) -> Pod:
+        """Raises ``JobError`` for an unknown key."""
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM pods WHERE pod_key = ?", (pod_key,)).fetchone()
         if row is None:
@@ -47,6 +50,7 @@ class PodTable(JobTable):
         return self._pod_from_row(row)
 
     def list_pods(self, *, model: str | None = None, status: PodStatus | None = None) -> list[Pod]:
+        """Oldest first, terminated ones included."""
         where: list[str] = []
         params: list[str] = []
         if model is not None:
@@ -68,6 +72,9 @@ class PodTable(JobTable):
         return None
 
     def assign_pod(self, job_id: str, pod_key: str) -> Job:
+        """Put an agent job on a pod. Doesn't check for a free slot; :meth:`find_pod_for` does.
+
+        Raises ``ValueError`` if the pod serves another model, or the job is on another live pod."""
         job = self.get_job(job_id)
         pod = self.get_pod(pod_key)
         if not isinstance(job.spec, MLJobSpec):
@@ -86,6 +93,7 @@ class PodTable(JobTable):
         return self.get_job(job_id)
 
     def update_pod_status(self, pod_key: str, status: PodStatus) -> Pod:
+        """Raises ``InvalidTransitionError`` unless ``POD_TRANSITIONS`` allows it."""
         pod = self.get_pod(pod_key)
         if status is not pod.status and status not in POD_TRANSITIONS[pod.status]:
             raise InvalidTransitionError(f"pod {pod_key}: cannot move {pod.status.value} -> {status.value}")
@@ -99,6 +107,7 @@ class PodTable(JobTable):
         return self.get_pod(pod_key)
 
     def attach_pod_instance(self, pod_key: str, instance_id: str, *, provider: str) -> Pod:
+        """Record the instance behind a pod, on the pod and on its jobs."""
         self.get_pod(pod_key)
         if not instance_id.strip() or not provider.strip():
             raise ValueError("instance_id and provider must be non-empty")

@@ -8,12 +8,12 @@ class JobError(Exception):
 
 
 class JobNotFoundError(JobError):
-    pass
+    """There is no job with this id."""
 
 
 class ArtifactNotFoundError(JobError):
-    pass
+    """There is no artifact with this id."""
 
 
 class InvalidTransitionError(JobError, ValueError):
-    pass
+    """A job or pod can't go from its status to the new one, or someone else moved it first."""

@@ -31,6 +31,7 @@ COMMANDS = (jobs.add_jobs, trace.add_trace, daemon.add_state, jobs.add_wait, arc
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """All commands. ``--db`` is accepted before and after the command."""
     parser = argparse.ArgumentParser(prog="cloudctl")
     parser.add_argument("--db", default=None,
                         help="SQLite path (default: $ORCHESTRATOR_DB or the XDG default)")
@@ -46,6 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run one command and return its exit code."""
     args = build_parser().parse_args(argv)
     code: int = args.func(args)
     return code

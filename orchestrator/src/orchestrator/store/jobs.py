@@ -11,6 +11,8 @@ from .errors import JobError, JobNotFoundError
 
 
 class JobTable(Database):
+    """Reads only. Changes are in ``job_changes.py``, creation in ``job_store.py``."""
+
     def _job_from_row(self, row: sqlite3.Row) -> Job:
         kind = JobKind(row["kind"])
         return Job(
@@ -27,6 +29,7 @@ class JobTable(Database):
         )
 
     def get_job(self, job_id: str) -> Job:
+        """Raises ``JobNotFoundError`` for an unknown id."""
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         if row is None:
@@ -37,6 +40,7 @@ class JobTable(Database):
                   kind: JobKind | None = None, status: JobStatus | None = None,
                   instance_id: str | None = None, pod_key: str | None = None,
                   limit: int | None = None) -> list[Job]:
+        """The jobs that match every given filter, oldest first."""
         where: list[str] = []
         params: list[str] = []
         if owner_id is not None:
@@ -57,9 +61,11 @@ class JobTable(Database):
             return [self._job_from_row(r) for r in conn.execute(sql, params)]
 
     def jobs_by_pod(self, pod_key: str) -> list[Job]:
+        """The agent jobs assigned to a serving pod, finished ones included."""
         return self.list_jobs(pod_key=pod_key)
 
     def children(self, parent_job_id: str) -> list[Job]:
+        """Direct children only, oldest first."""
         return self.list_jobs(parent_job_id=parent_job_id)
 
     def lineage(self, job_id: str) -> list[Job]:

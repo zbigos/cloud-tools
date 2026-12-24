@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
+from typing import Any
 
-from ..ml import MLContext
+from ..ml import ChatMessage, MLContext, MLJobSpec
+from ..schema import Job
 
 
 def _format_elapsed(seconds: float | None) -> str:
@@ -32,15 +35,14 @@ def _compact_action(action: object) -> str:
     return "-"
 
 
-def _parse_iso(value: str | None):
-    from datetime import datetime
+def _parse_iso(value: str | None) -> datetime | None:
     try:
         return datetime.fromisoformat(value) if value else None
     except ValueError:
         return None
 
 
-def _turn_elapsed(job, ctx: MLContext, position: int) -> str:
+def _turn_elapsed(job: Job, ctx: MLContext, position: int) -> str:
     """Seconds between job creation and the assistant message for the
     trace entry at 0-based ``position`` (the Nth assistant message
     corresponds to the Nth trace entry, including discarded replies)."""
@@ -53,7 +55,8 @@ def _turn_elapsed(job, ctx: MLContext, position: int) -> str:
     return _format_elapsed((stamp - job.created_at).total_seconds())
 
 
-def _trace_header(job, ctx: MLContext) -> list[str]:
+def _trace_header(job: Job, ctx: MLContext) -> list[str]:
+    assert isinstance(job.spec, MLJobSpec)  # only agents have a trace
     lines = [f"job {job.id} ({job.name}) status={job.status.value} "
              f"model={job.spec.model} version={ctx.version}",
              f"created={job.created_at.isoformat()} updated={job.updated_at.isoformat()}"]
@@ -64,7 +67,7 @@ def _trace_header(job, ctx: MLContext) -> list[str]:
     return lines
 
 
-def render_overview(job, ctx: MLContext, trace: list[dict]) -> str:
+def render_overview(job: Job, ctx: MLContext, trace: list[dict[str, Any]]) -> str:
     parse_failures = sum(1 for e in trace if e.get("action") is None)
     disallowed = sum(1 for m in ctx.messages
                      if m.role == "tool" and "is not allowed" in m.content)
@@ -96,8 +99,8 @@ def render_overview(job, ctx: MLContext, trace: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def render_detail(job, ctx: MLContext, trace: list[dict],
-                   messages: list, show_messages: bool,
+def render_detail(job: Job, ctx: MLContext, trace: list[dict[str, Any]],
+                   messages: list[ChatMessage], show_messages: bool,
                    lo: int | None, hi: int | None) -> str:
     lines = _trace_header(job, ctx)
     if show_messages:

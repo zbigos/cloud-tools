@@ -34,7 +34,7 @@ def port(app: OrchestratorApp) -> Iterator[int]:
     server = make_server(app, port=0)
     threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
     yield server.server_port
-    server._stop.set()  # type: ignore[attr-defined]
+    server.stop_ticking.set()
     server.shutdown()
     server.server_close()
 

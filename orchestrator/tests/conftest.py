@@ -35,7 +35,7 @@ def client(app: OrchestratorApp) -> Iterator[tuple[OrchestratorApp, int]]:
     thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     yield app, server.server_address[1]
-    server._stop.set()  # type: ignore[attr-defined]
+    server.stop_ticking.set()
     server.shutdown()
     server.server_close()
 

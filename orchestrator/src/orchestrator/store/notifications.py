@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING
 
 from .database import Database, iso, parse_time
 
+if TYPE_CHECKING:  # notifications.py imports the store
+    from ..notifications import Event, Notification
+
 
 class NotificationTable(Database):
-    def record_notification(self, notification: Any) -> None:
+    def record_notification(self, notification: Notification) -> None:
         """Persist a notification (see ``orchestrator.notifications``)."""
         from ..notifications import Notification
         if not isinstance(notification, Notification):
@@ -23,7 +26,7 @@ class NotificationTable(Database):
                  json.dumps(list(notification.deliveries)), iso(notification.created_at)))
             conn.commit()
 
-    def update_notification(self, notification: Any) -> None:
+    def update_notification(self, notification: Notification) -> None:
         """Settle a notification's status/deliveries after delivery attempts."""
         with self._connect() as conn:
             conn.execute(
@@ -31,11 +34,12 @@ class NotificationTable(Database):
                 (notification.status, json.dumps(list(notification.deliveries)), notification.id))
             conn.commit()
 
-    def list_notifications(self, *, job_id: str | None = None, event: Any | None = None,
-                           limit: int | None = None) -> list[Any]:
+    def list_notifications(self, *, job_id: str | None = None, event: Event | str | None = None,
+                           limit: int | None = None) -> list[Notification]:
         """Newest first. ``event`` is an ``Event`` member or its value."""
         from ..notifications import Event, Notification
-        where, params = [], []
+        where: list[str] = []
+        params: list[str] = []
         if job_id is not None:
             where.append("job_id = ?"); params.append(job_id)
         if event is not None:

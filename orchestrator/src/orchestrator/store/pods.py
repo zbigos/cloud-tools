@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import sqlite3
 
+from ..ml import MLJobSpec
 from ..pods import POD_TRANSITIONS, Pod, PodSpec, PodStatus
-from ..schema import Job, JobKind, LifetimeMode
-from .database import iso, parse_time, utc_now
+from ..schema import Job, LifetimeMode
+from .database import iso, parse_time, parse_time_or_none, utc_now
 from .errors import InvalidTransitionError, JobError
 from .jobs import JobTable
 
@@ -46,7 +47,8 @@ class PodTable(JobTable):
         return self._pod_from_row(row)
 
     def list_pods(self, *, model: str | None = None, status: PodStatus | None = None) -> list[Pod]:
-        where, params = [], []
+        where: list[str] = []
+        params: list[str] = []
         if model is not None:
             where.append("model = ?"); params.append(model)
         if status is not None:
@@ -68,11 +70,11 @@ class PodTable(JobTable):
     def assign_pod(self, job_id: str, pod_key: str) -> Job:
         job = self.get_job(job_id)
         pod = self.get_pod(pod_key)
-        if job.kind is not JobKind.ML:
+        if not isinstance(job.spec, MLJobSpec):
             raise ValueError(f"job {job_id} is a {job.kind.value} job; pods are for ML jobs")
-        if pod.model != job.spec.model:  # type: ignore[attr-defined]
-            raise ValueError(f"job {job_id} needs model {job.spec.model}, pod {pod_key} serves {pod.model}")  # type: ignore[attr-defined]
-        if job.pod_key not in (None, pod_key) and not self.get_pod(job.pod_key).is_terminal:  # type: ignore[arg-type]
+        if pod.model != job.spec.model:
+            raise ValueError(f"job {job_id} needs model {job.spec.model}, pod {pod_key} serves {pod.model}")
+        if job.pod_key is not None and job.pod_key != pod_key and not self.get_pod(job.pod_key).is_terminal:
             raise ValueError(f"job {job_id} is already on pod {job.pod_key}")
         with self._connect() as conn:
             # Adopted pods already have an instance: the job inherits it,
@@ -118,4 +120,4 @@ class PodTable(JobTable):
             max_jobs=row["max_jobs"], owner_id=row["owner_id"], status=PodStatus(row["status"]),
             created_at=parse_time(row["created_at"]), updated_at=parse_time(row["updated_at"]),
             instance_id=row["instance_id"], provider=row["provider"],
-            terminated_at=parse_time(row["terminated_at"]))
+            terminated_at=parse_time_or_none(row["terminated_at"]))

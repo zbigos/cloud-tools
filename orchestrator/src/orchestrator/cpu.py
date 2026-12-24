@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from typing import Any
 
 from .schema import (
     JobKind,
@@ -28,11 +29,11 @@ class DownloadSpec:
         _require_nonempty(self.remote, "DownloadSpec.remote")
         _require_nonempty(self.local, "DownloadSpec.local")
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return _jsonable(self)
 
     @classmethod
-    def from_dict(cls, data: dict) -> "DownloadSpec":
+    def from_dict(cls, data: dict[str, Any]) -> "DownloadSpec":
         _check_keys(data, {"remote", "local"}, {"remote", "local"}, "DownloadSpec")
         return cls(remote=data["remote"], local=data["local"])
 
@@ -82,14 +83,14 @@ class CPUJobSpec(JobSpec):
         if any(not isinstance(c, str) or not c.strip() for c in self.setup_commands):
             raise ValueError("setup_commands must be non-empty strings")
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return _jsonable(self)
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict())
 
     @classmethod
-    def from_dict(cls, data: dict) -> "CPUJobSpec":
+    def from_dict(cls, data: dict[str, Any]) -> "CPUJobSpec":
         _check_keys(data,
                     {"shape", "image", "command", "setup_commands", "upload", "downloads", "env",
                      "disk_gb", "lifetime", "lifetime_bound_s", "spot", "region", "volumes",

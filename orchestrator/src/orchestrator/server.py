@@ -21,7 +21,6 @@ Control surface, all via forms on ``/``:
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -67,21 +66,15 @@ class OrchestratorApp(Scheduler):
                  agent_runtime: AgentRuntime | None = None,
                  podctl: PodctlClient | None = None,
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
-        self.store = store
-        self.backend: PodBackend = backend if backend is not None else DryRunBackend()
-        self.owner_id = owner_id
-        self.tick_seconds = tick_seconds
-        self._lock = threading.Lock()
-        self.router = Router(store)
-        self.cpu_executor = cpu_executor
-        self.agent_runtime = agent_runtime
-        self._ml_workers = set()
-        self.heartbeat = Heartbeat(store, tick_seconds)
-        self.ledger = Ledger(store)
         self.podctl = podctl or (cpu_executor.client if cpu_executor else PodctlClient())
-        self.listing = PodListing(self.podctl, discover, discovery_ttl)
+        super().__init__(store=store, router=Router(store),
+                         backend=backend if backend is not None else DryRunBackend(), owner_id=owner_id,
+                         listing=PodListing(self.podctl, discover, discovery_ttl),
+                         heartbeat=Heartbeat(store, tick_seconds), agent_runtime=agent_runtime)
+        self.tick_seconds = tick_seconds
+        self.cpu_executor = cpu_executor
+        self.ledger = Ledger(store)
         self.cpu_jobs: CpuJobs | None = None
-        self.dispatcher = None
         if cpu_executor is not None:
             self.cpu_jobs = CpuJobs(store, self.ledger, cpu_executor, transition=self._transition,
                                     notify_progress=self.notify_progress, listing=self.listing.this_tick,
@@ -189,7 +182,7 @@ class OrchestratorApp(Scheduler):
         for job in self.store.list_jobs(kind=JobKind.ML, status=JobStatus.QUEUED):
             if assigned >= max_jobs:
                 break
-            if job.spec.model == model and job.pod_key is None:  # type: ignore[attr-defined]
+            if isinstance(job.spec, MLJobSpec) and job.spec.model == model and job.pod_key is None:
                 self.store.assign_pod(job.id, pod.pod_key)
                 assigned += 1
         self.router.emit(Event.POD_CREATED,

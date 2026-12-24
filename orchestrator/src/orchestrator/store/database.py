@@ -31,14 +31,18 @@ def iso(dt: datetime | None) -> str | None:
     return dt.isoformat() if dt else None
 
 
-def parse_time(ts: str | None) -> datetime | None:
-    return datetime.fromisoformat(ts) if ts else None
+def parse_time(ts: str) -> datetime:
+    return datetime.fromisoformat(ts)
+
+
+def parse_time_or_none(ts: str | None) -> datetime | None:
+    return parse_time(ts) if ts else None
 
 
 class Database:
     """One SQLite file. The table classes build on this and hold no state of their own."""
 
-    def __init__(self, path: str | Path | None = None):
+    def __init__(self, path: str | Path | None = None) -> None:
         self.path = Path(path).expanduser() if path else default_db_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:

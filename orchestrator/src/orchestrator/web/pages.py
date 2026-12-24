@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -11,7 +12,7 @@ from .formatting import (_age, _bar, _elapsed, _empty, _esc, _fmt_context, _fmt_
                          _rate)
 from ..heartbeat import HeartbeatState
 from ..ml import MLJobSpec
-from ..notifications import Event
+from ..notifications import Delivery, Event
 from ..money.pools import cost_info
 from ..schema import JobKind
 from .state_view import _external_cost
@@ -196,7 +197,7 @@ def render_ml_job(app: App, job_id: str) -> str:
     })
 
 
-def _deliveries_summary(deliveries: tuple[dict[str, Any], ...] | list[dict[str, Any]]) -> str:
+def _deliveries_summary(deliveries: Sequence[Delivery]) -> str:
     if not deliveries:
         return "—"
     parts = []

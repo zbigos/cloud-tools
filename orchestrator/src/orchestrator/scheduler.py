@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from abc import ABC, abstractmethod
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Protocol
@@ -46,38 +47,46 @@ class DryRunBackend:
         pass
 
 
-class Scheduler:
-    """The scheduling half of the app. The attributes are set by ``OrchestratorApp``."""
+class Scheduler(ABC):
+    """The scheduling half of the app. What it asks of the other half is abstract here."""
 
-    store: JobStore
-    router: Router
-    backend: PodBackend
-    owner_id: str
-    listing: PodListing
-    dispatcher: Dispatcher | None
-    heartbeat: Heartbeat
-    agent_runtime: AgentRuntime | None
-    _lock: threading.Lock
-    _ml_workers: set[str]  # agent jobs with a live runtime thread
+    def __init__(self, *, store: JobStore, router: Router, backend: PodBackend, owner_id: str,
+                 listing: PodListing, heartbeat: Heartbeat, agent_runtime: AgentRuntime | None) -> None:
+        self.store = store
+        self.router = router
+        self.backend = backend
+        self.owner_id = owner_id
+        self.listing = listing
+        self.heartbeat = heartbeat
+        self.agent_runtime = agent_runtime  # None: agent jobs get a pod, but nothing drives them
+        self.dispatcher: Dispatcher | None = None  # None: CPU jobs stay queued
+        self._lock = threading.Lock()  # one tick at a time
+        self._ml_workers: set[str] = set()  # agent jobs with a live runtime thread
 
+    @abstractmethod
     def scheduler_running(self) -> bool:
-        raise NotImplementedError
+        """Has the operator started the scheduler?"""
 
+    @abstractmethod
     def auto_pod_creation(self) -> bool:
-        raise NotImplementedError
+        """May jobs get pods without the operator's help?"""
 
+    @abstractmethod
     def max_in_flight_ml(self) -> int:
-        raise NotImplementedError
+        """How many agents may use the model at once."""
 
+    @abstractmethod
     def external_pods(self) -> list[ExternalPod]:
-        raise NotImplementedError
+        """The pods ``podctl`` lists, possibly from a cache."""
 
+    @abstractmethod
     def terminate_pod(self, pod_key: str) -> Pod:
-        raise NotImplementedError
+        """Destroy a serving pod and end its jobs. Raises if the provider doesn't confirm."""
 
+    @abstractmethod
     def _transition(self, job_id: str, status: JobStatus, *, error: str | None = None,
                     exit_code: int | None = None) -> Job:
-        raise NotImplementedError
+        """Move a job to another status and tell subscribers."""
 
     def tick(self) -> None:
         """One pass. While the scheduler is stopped nothing new starts, but CPU jobs that

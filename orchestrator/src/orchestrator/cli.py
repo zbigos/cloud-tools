@@ -11,7 +11,6 @@ import argparse
 import logging
 import sys
 from functools import partial
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from .daemon import AlreadyRunning, InstanceLock, serve
@@ -20,6 +19,7 @@ from .agent import BwrapSandbox
 from .agent.sandbox import GIB, SandboxLimits
 from .server import OrchestratorApp, make_server
 from .store import DatabaseTooNewError, JobStore, default_db_path
+from .web.handler import WebServer
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -71,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def build(args: argparse.Namespace) -> tuple[OrchestratorApp, ThreadingHTTPServer]:
+def build(args: argparse.Namespace) -> tuple[OrchestratorApp, WebServer]:
     store = JobStore(args.db) if args.db else JobStore()
     client = PodctlClient(args.podctl)
     executor = None

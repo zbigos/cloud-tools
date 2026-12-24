@@ -42,8 +42,9 @@ class Artifact:
         if self.size_bytes is not None and self.size_bytes < 0:
             raise ValueError(f"size_bytes must be >= 0, got {self.size_bytes!r}")
 
-    def to_dict(self) -> dict:
-        return _jsonable(self)
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = _jsonable(self)
+        return data
 
 
 class ArtifactTable(JobTable):

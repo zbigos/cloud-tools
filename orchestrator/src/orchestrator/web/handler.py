@@ -163,20 +163,27 @@ def make_handler(app: App) -> type[GuardedHandler]:
     return Handler
 
 
-def make_server(app: App, host: str = "127.0.0.1", port: int = 8080) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer((host, port), make_handler(app))
-    server.app, server.bind_host = app, host  # type: ignore[attr-defined]
-    server._stop = threading.Event()  # type: ignore[attr-defined]
+class WebServer(ThreadingHTTPServer):
+    """The web UI, plus the thread that ticks the scheduler next to it."""
 
-    def _scheduler_loop() -> None:
+    def __init__(self, app: App, host: str, port: int) -> None:
+        super().__init__((host, port), make_handler(app))
+        self.bind_host = host  # checked by GuardedHandler
+        self.stop_ticking = threading.Event()
+        self._app = app
+        self.scheduler_thread = threading.Thread(target=self._tick_until_stopped, daemon=True)
+
+    def _tick_until_stopped(self) -> None:
         while True:  # the first tick comes at once: after a restart there may be jobs to pick up
             try:
-                app.tick()
+                self._app.tick()
             except Exception:  # e.g. the database is locked; this thread must never die
                 log.exception("tick failed; trying again")
-            if server._stop.wait(app.tick_seconds):  # type: ignore[attr-defined]
+            if self.stop_ticking.wait(self._app.tick_seconds):
                 return
 
-    server._scheduler_thread = threading.Thread(target=_scheduler_loop, daemon=True)  # type: ignore[attr-defined]
-    server._scheduler_thread.start()  # type: ignore[attr-defined]
+
+def make_server(app: App, host: str = "127.0.0.1", port: int = 8080) -> WebServer:
+    server = WebServer(app, host, port)
+    server.scheduler_thread.start()
     return server

@@ -6,7 +6,7 @@ import json
 import sqlite3
 
 from ..schema import Job, JobKind, JobStatus, spec_from_dict
-from .database import Database, parse_time
+from .database import Database, parse_time, parse_time_or_none
 from .errors import JobError, JobNotFoundError
 
 
@@ -21,8 +21,8 @@ class JobTable(Database):
             name=row["name"], parent_job_id=row["parent_job_id"], pod_key=row["pod_key"],
             progress_pct=row["progress_pct"], instance_id=row["instance_id"],
             provider=row["provider"], shape=row["shape"], error=row["error"],
-            exit_code=row["exit_code"], started_at=parse_time(row["started_at"]),
-            finished_at=parse_time(row["finished_at"]),
+            exit_code=row["exit_code"], started_at=parse_time_or_none(row["started_at"]),
+            finished_at=parse_time_or_none(row["finished_at"]),
             archived=bool(row["archived"]) if "archived" in row.keys() else False,
         )
 
@@ -37,7 +37,8 @@ class JobTable(Database):
                   kind: JobKind | None = None, status: JobStatus | None = None,
                   instance_id: str | None = None, pod_key: str | None = None,
                   limit: int | None = None) -> list[Job]:
-        where, params = [], []
+        where: list[str] = []
+        params: list[str] = []
         if owner_id is not None:
             where.append("owner_id = ?"); params.append(owner_id)
         if parent_job_id is not None:
@@ -63,7 +64,9 @@ class JobTable(Database):
 
     def lineage(self, job_id: str) -> list[Job]:
         """Jobs from the root down to ``job_id`` (inclusive)."""
-        chain, seen, current = [], set(), self.get_job(job_id)
+        chain: list[Job] = []
+        seen: set[str] = set()
+        current = self.get_job(job_id)
         while True:
             if current.id in seen:
                 raise JobError(f"cycle in parent chain at {current.id}")

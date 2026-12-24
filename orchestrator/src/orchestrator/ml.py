@@ -35,7 +35,7 @@ class ChatMessage:
     #           against the job's workspace before sending.
     #   wire:   {"url": "data:image/jpeg;base64,...", "media_type": "image/jpeg"}
     #           -- what HttpChatBackend serializes as an image_url part.
-    images: tuple[dict, ...] = ()
+    images: tuple[dict[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         if self.role not in ("system", "user", "assistant", "tool"):
@@ -49,11 +49,11 @@ class ChatMessage:
                     f"ChatMessage.images entries must be dicts with a 'path' or 'url' "
                     f"and a 'media_type', got {image!r}")
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return _jsonable(self)
 
     @classmethod
-    def from_dict(cls, data: dict) -> "ChatMessage":
+    def from_dict(cls, data: dict[str, Any]) -> "ChatMessage":
         _check_keys(data, {"role", "content", "name", "tool_call_id", "images",
                            "created_at"},
                     {"role", "content"}, "ChatMessage")
@@ -85,14 +85,14 @@ class MLContext:
     def empty(cls, job_id: str | None = None) -> "MLContext":
         return cls(job_id=job_id)
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return _jsonable(self)
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict())
 
     @classmethod
-    def from_dict(cls, data: dict) -> "MLContext":
+    def from_dict(cls, data: dict[str, Any]) -> "MLContext":
         _check_keys(data, {"job_id", "messages", "summary", "state", "version"},
                     set(), "MLContext")
         return cls(job_id=data.get("job_id"),
@@ -158,14 +158,14 @@ class MLJobSpec(JobSpec):
             raise ValueError(f"prompt_variant must be one of {PROMPT_VARIANTS}, "
                              f"got {self.prompt_variant!r}")
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return _jsonable(self)
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict())
 
     @classmethod
-    def from_dict(cls, data: dict) -> "MLJobSpec":
+    def from_dict(cls, data: dict[str, Any]) -> "MLJobSpec":
         _check_keys(data,
                     {"prompt", "model", "system_prompt", "max_turns",
                      "max_trajectory_attachments", "allowed_tools",

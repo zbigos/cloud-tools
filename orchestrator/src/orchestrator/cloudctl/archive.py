@@ -10,6 +10,7 @@ import fnmatch
 import re
 from datetime import datetime, timedelta, timezone
 
+from ..schema import Job
 from ..store import JobStore
 from .common import Commands, open_store
 
@@ -26,7 +27,7 @@ def _parse_duration(text: str) -> float:
     return float(match.group(1)) * _DURATION_MULT[match.group(2) or "s"]
 
 
-def _select_jobs(store: JobStore, args: argparse.Namespace) -> list:
+def _select_jobs(store: JobStore, args: argparse.Namespace) -> list[Job]:
     """Jobs matching --name glob and/or --older-than; terminal only by default."""
     jobs = store.list_jobs()
     if args.name:

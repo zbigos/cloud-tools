@@ -10,8 +10,9 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
-from ..ml import MLContext
+from ..ml import MLContext, MLJobSpec
 from ..store import JobNotFoundError
 from .common import Commands, open_store
 from .trace_text import render_detail, render_overview
@@ -24,12 +25,12 @@ def cmd_trace(args: argparse.Namespace) -> int:
     except JobNotFoundError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    if job.kind.value != "ml":
+    if not isinstance(job.spec, MLJobSpec):
         print(f"error: job {job.id} is a {job.kind.value} job; only ML jobs have traces",
               file=sys.stderr)
         return 1
     ctx: MLContext = store.get_ml_context(job.id)
-    trace: list[dict] = ctx.state.get("trace", [])
+    trace: list[dict[str, Any]] = ctx.state.get("trace", [])
     if not trace:
         print(f"error: job {job.id} has no trace entries yet", file=sys.stderr)
         return 1
@@ -47,7 +48,7 @@ def cmd_trace(args: argparse.Namespace) -> int:
         return 2
     has_span = lo is not None or hi is not None
 
-    def _in_span(number) -> bool:
+    def _in_span(number: int) -> bool:
         return (lo is None or number >= lo) and (hi is None or number <= hi)
 
     selected_trace = [e for e in trace if isinstance(e.get("turn"), int)

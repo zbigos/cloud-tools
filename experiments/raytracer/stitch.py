@@ -12,6 +12,7 @@ import sys
 
 
 def read_ppm(path: str) -> tuple[int, int, int, bytes]:
+    """Width, height, maximum value and pixels of a binary PPM (P6) file."""
     with open(path, "rb") as fh:
         magic = fh.readline().strip()
         if magic != b"P6":
@@ -26,6 +27,7 @@ def read_ppm(path: str) -> tuple[int, int, int, bytes]:
 
 
 def main(argv: list[str]) -> int:
+    """Write the bands below each other into the last file named."""
     if len(argv) < 3:
         print(__doc__, file=sys.stderr)
         return 2

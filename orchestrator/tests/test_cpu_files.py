@@ -1,34 +1,22 @@
 """Files of agent-spawned CPU jobs: staged outside the workspace, copied back."""
 
+import time
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
 from agent_helpers import Agent, call
+from fake_podctl import FakePodctl
 
 from orchestrator import CPUJobSpec, Job, JobStatus
-from orchestrator.executor import PodctlExecutor
+from orchestrator.cpu_jobs.executor import PodctlExecutor
 from orchestrator.server import OrchestratorApp
 
 CPU = {"shape": "cpu3c-2", "image": "i", "command": "c"}
 
 Work = Callable[[CPUJobSpec], None]
-
-
-class FakeExecutor(PodctlExecutor):
-    """Stands in for ``podctl run``: calls ``work(spec)`` where the pod would run."""
-
-    def __init__(self, work: Work, exit_code: int) -> None:
-        super().__init__(podctl_bin="false")
-        self.work, self.exit_code = work, exit_code
-
-    def execute(self, spec: CPUJobSpec, *, on_phase: Callable[[str], None] = lambda phase: None,
-                **_: Any) -> int:
-        for phase in ("allocating", "provisioning", "running"):
-            on_phase(phase)
-        self.work(spec)
-        return self.exit_code
 
 
 @pytest.fixture
@@ -44,9 +32,20 @@ def _spawn(agent: Agent, prepare: str = "true", **spec: Any) -> tuple[Job, dict[
 
 
 def _run(agent: Agent, child: Job, work: Work, exit_code: int = 0) -> Job:
-    app = OrchestratorApp(agent.store, cpu_executor=FakeExecutor(work, exit_code),
-                          discover=lambda: [])
-    app._run_cpu_job(child.id)
+    """Run the job to its end. ``work(spec)`` happens where the pod's command would run."""
+    podctl = FakePodctl(agent.root.parent / "cloud", rc=exit_code)
+    podctl.hold("running")
+    app = OrchestratorApp(agent.store, cpu_executor=PodctlExecutor(podctl_bin=podctl.bin), discover=lambda: [])
+    app.set_scheduler_running(True)
+    app.set_auto_pod_creation(True)
+    app.tick()
+    work(child.spec)  # type: ignore[arg-type]
+    podctl.release("running")
+    deadline = time.monotonic() + 10
+    while app.ledger.open_runs():
+        assert time.monotonic() < deadline
+        app.tick()
+        time.sleep(0.01)
     return agent.store.get_job(child.id)
 
 
@@ -164,3 +163,30 @@ def test_cancelling_a_queued_job_discards_its_files(agent: Agent) -> None:
     assert len(_staged(agent, job)) == 2
     OrchestratorApp(agent.store, discover=lambda: []).cancel_job(child.id)
     assert _staged(agent, job) == []
+
+
+def test_a_retry_after_no_capacity_still_has_its_upload(agent: Agent) -> None:
+    job, _, [child] = _spawn(agent, "echo v1 > a", upload=".")
+    podctl = FakePodctl(agent.root.parent / "cloud", no_capacity=1)
+    now = datetime.now(timezone.utc)
+    app = OrchestratorApp(agent.store, cpu_executor=PodctlExecutor(podctl_bin=podctl.bin), clock=lambda: now)
+    app.set_scheduler_running(True)
+    app.set_auto_pod_creation(True)
+    deadline = time.monotonic() + 10
+    while not agent.store.get_job(child.id).is_terminal or app.ledger.open_runs():
+        assert time.monotonic() < deadline
+        run = app.ledger.get(child.id)
+        if run and run.not_before:
+            assert len(_staged(agent, job)) == 1
+            now = run.not_before
+        app.tick()
+        time.sleep(0.01)
+    assert len(podctl.calls("run")) == 2
+    assert agent.store.get_job(child.id).status is JobStatus.SUCCEEDED and _staged(agent, job) == []
+
+
+def test_an_agents_cpu_job_cannot_be_queued_again(agent: Agent) -> None:
+    _, _, [child] = _spawn(agent, upload=".")
+    _run(agent, child, _nothing, exit_code=1)
+    with pytest.raises(ValueError, match="uploaded files are gone"):
+        agent.store.requeue(child.id)

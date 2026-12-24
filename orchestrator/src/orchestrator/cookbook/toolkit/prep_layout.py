@@ -45,6 +45,8 @@ class PageMeta(TypedDict, total=False):
 
 
 class InkBox(NamedTuple):
+    """Where the ink is. ``bottom`` and ``right`` are exclusive."""
+
     top: int
     left: int
     bottom: int

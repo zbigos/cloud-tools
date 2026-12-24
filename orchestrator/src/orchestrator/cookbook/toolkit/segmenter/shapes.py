@@ -57,6 +57,8 @@ class PageLine(TypedDict):
 
 
 class ColumnRange(TypedDict):
+    """One text column, in deskewed working pixels."""
+
     index: int
     x0_deskewed: int
     x1_deskewed: int

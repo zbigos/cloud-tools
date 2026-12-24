@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare two transcriptions (tools/schema.json format) of the same page.
+"""Compare two transcriptions (toolkit/schema.json format) of the same page.
 
 Usage: python -m orchestrator.cookbook.eval_runs A.json B.json [--show-agree]
 
@@ -22,6 +22,8 @@ Doc = dict[str, Any]
 
 @dataclass(frozen=True)
 class Word:
+    """One transcribed word and its place in the file."""
+
     where: str
     text: str
     status: str
@@ -32,6 +34,7 @@ Pair = tuple[Word | None, Word | None]
 
 
 def words_of(data: Doc) -> list[Word]:
+    """All words of a transcription in reading order."""
     return [Word(f"recipes[{ri}].{s['heading']}[{li}].{wi}", w["text"], w["status"],
                  bool(w.get("underlined")))
             for ri, r in enumerate(data["recipes"])
@@ -64,6 +67,8 @@ def align(a: list[Word], b: list[Word]) -> list[Pair]:
 
 @dataclass
 class Comparison:
+    """Two runs lined up. ``counts_a`` and ``counts_b`` are words by status."""
+
     total: int
     same_text: int
     same_status: int
@@ -74,6 +79,7 @@ class Comparison:
 
 
 def compare(a: Doc, b: Doc) -> Comparison:
+    """Line up two runs of the same page."""
     words_a, words_b = words_of(a), words_of(b)
     pairs = align(words_a, words_b)
     agreed = [(x, y) for x, y in pairs if x and y and x.text == y.text]
@@ -86,6 +92,9 @@ def compare(a: Doc, b: Doc) -> Comparison:
 
 @dataclass
 class Score:
+    """One run measured against the correct text. ``certain_correct`` matters most:
+    words marked certain are hardly checked again."""
+
     truth_words: int
     correct: int
     certain: int
@@ -116,15 +125,18 @@ def score(run: Doc, truth: Doc) -> Score:
 
 
 def show(word: Word | None) -> str:
+    """A word as the reports print it."""
     return f"{word.text!r} ({word.status})" if word else "(nothing)"
 
 
 def place(pair: Pair) -> str:
+    """Where a pair of words is, in run A if it has the word there."""
     word = pair[0] or pair[1]
     return word.where if word else "?"
 
 
 def report(result: Comparison, *, show_agree: bool = False) -> list[str]:
+    """The comparison as lines of text. ``show_agree`` lists the words that agree as well."""
     lines = [f"  agree {place(p)}: {show(p[0])} / {show(p[1])}" for p in result.agreed] \
         if show_agree else []
     percent = 100 * result.same_text / max(result.total, 1)
@@ -137,6 +149,7 @@ def report(result: Comparison, *, show_agree: bool = False) -> list[str]:
 
 
 def main() -> None:
+    """Compare two files from the command line."""
     ap = argparse.ArgumentParser()
     ap.add_argument("a")
     ap.add_argument("b")

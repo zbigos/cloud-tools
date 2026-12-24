@@ -17,8 +17,8 @@ from __future__ import annotations
 import argparse
 import math
 import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Callable
 
 
 # ------------------------------------------------------------------ vectors --
@@ -27,40 +27,55 @@ Vec = tuple[float, float, float]
 
 
 def add(a: Vec, b: Vec) -> Vec:
+    """Sum of two vectors."""
     return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
 
 
 def sub(a: Vec, b: Vec) -> Vec:
+    """``a - b``, which points from ``b`` to ``a``."""
     return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
 
 
 def mul(a: Vec, s: float) -> Vec:
+    """``a`` scaled by ``s``."""
     return (a[0] * s, a[1] * s, a[2] * s)
 
 
 def dot(a: Vec, b: Vec) -> float:
+    """Dot product."""
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
 def cross(a: Vec, b: Vec) -> Vec:
+    """Cross product: a vector at right angles to both."""
     return (a[1] * b[2] - a[2] * b[1],
             a[2] * b[0] - a[0] * b[2],
             a[0] * b[1] - a[1] * b[0])
 
 
 def norm(a: Vec) -> Vec:
+    """``a`` scaled to length 1; the zero vector stays zero."""
     n = math.sqrt(dot(a, a))
     return (a[0] / n, a[1] / n, a[2] / n) if n else (0.0, 0.0, 0.0)
 
 
 def clamp01(x: float) -> float:
+    """``x`` limited to 0..1, the range of a colour channel."""
     return 0.0 if x < 0.0 else 1.0 if x > 1.0 else x
+
+
+def clamped(channels: Iterable[float]) -> Vec:
+    """Three colour channels, each limited to 0..1."""
+    r, g, b = (clamp01(c) for c in channels)
+    return (r, g, b)
 
 
 # ------------------------------------------------------------------ scene --
 
 @dataclass(frozen=True)
 class Hit:
+    """Where a ray first meets an object, ``t`` along the ray."""
+
     t: float
     point: Vec
     normal: Vec
@@ -69,11 +84,14 @@ class Hit:
 
 @dataclass(frozen=True)
 class Sphere:
+    """A ball of one colour."""
+
     center: Vec
     radius: float
     color: Vec
 
     def intersect(self, origin: Vec, direction: Vec) -> Hit | None:
+        """The nearest hit in front of ``origin``, or None."""
         oc = sub(origin, self.center)
         b = dot(oc, direction)
         c = dot(oc, oc) - self.radius * self.radius
@@ -86,7 +104,7 @@ class Sphere:
             if t <= 1e-6:
                 return None
         point = add(origin, mul(direction, t))
-        return Hit(t, point, norm(sub(point, self.center)), lambda p, c=self.color: c)
+        return Hit(t, point, norm(sub(point, self.center)), lambda p: self.color)
 
 
 @dataclass(frozen=True)
@@ -97,6 +115,7 @@ class Box:
     shade: Callable[[Vec], Vec]
 
     def intersect(self, origin: Vec, direction: Vec) -> Hit | None:
+        """The nearest hit in front of ``origin``, or None."""
         tmin, tmax = -math.inf, math.inf
         normal = (0.0, 0.0, 0.0)
         for axis in range(3):
@@ -110,7 +129,7 @@ class Box:
                 t0, t1 = t1, t0
             n = [0.0, 0.0, 0.0]
             n[axis] = -1.0 if direction[axis] > 0 else 1.0
-            normal = tuple(n)
+            normal = (n[0], n[1], n[2])
             if t0 > tmin:
                 tmin = t0
             if t1 < tmax:
@@ -125,10 +144,13 @@ class Box:
 
 @dataclass(frozen=True)
 class Plane:
+    """A horizontal plane at height ``y``, seen from above."""
+
     y: float
     shade: Callable[[Vec], Vec]
 
     def intersect(self, origin: Vec, direction: Vec) -> Hit | None:
+        """The nearest hit in front of ``origin``, or None."""
         if abs(direction[1]) < 1e-12:
             return None
         t = (self.y - origin[1]) / direction[1]
@@ -140,7 +162,9 @@ class Plane:
 
 @dataclass
 class Scene:
-    objects: list = field(default_factory=list)
+    """The objects and the light. Colours are RGB in 0..1."""
+
+    objects: list[Sphere | Box | Plane] = field(default_factory=list)
     sun_dir: Vec = (0.45, 0.75, 0.35)  # direction *toward* the sun
     sky_top: Vec = (0.35, 0.55, 0.85)
     sky_bottom: Vec = (0.85, 0.88, 0.92)
@@ -148,6 +172,7 @@ class Scene:
     specular: float = 0.25
 
     def closest(self, origin: Vec, direction: Vec) -> Hit | None:
+        """The nearest hit along the ray, or None for the sky."""
         best: Hit | None = None
         for obj in self.objects:
             hit = obj.intersect(origin, direction)
@@ -164,6 +189,7 @@ class Scene:
         return False
 
     def shade(self, hit: Hit, view_dir: Vec) -> Vec:
+        """The colour of a hit: ambient light, plus sun and highlight if it isn't in shadow."""
         base = hit.color(hit.point)
         ndl = max(0.0, dot(hit.normal, self.sun_dir))
         diffuse = self.ambient + (1.0 - self.ambient) * ndl
@@ -172,15 +198,16 @@ class Scene:
             # Blinn-Phong highlight.
             halfway = norm(add(self.sun_dir, mul(view_dir, -1.0)))
             spec = self.specular * max(0.0, dot(hit.normal, halfway)) ** 32
-            return tuple(clamp01(c * diffuse + spec) for c in base)
-        return tuple(clamp01(c * self.ambient) for c in base)
+            return clamped(c * diffuse + spec for c in base)
+        return clamped(c * self.ambient for c in base)
 
     def trace(self, origin: Vec, direction: Vec) -> Vec:
+        """The colour seen along one ray."""
         hit = self.closest(origin, direction)
         if hit is None:
             t = 0.5 * (direction[1] + 1.0)
-            return tuple(clamp01(b * (1.0 - t) + top * t)
-                         for b, top in zip(self.sky_bottom, self.sky_top))
+            return clamped(b * (1.0 - t) + top * t
+                           for b, top in zip(self.sky_bottom, self.sky_top))
         return self.shade(hit, direction)
 
 
@@ -202,6 +229,7 @@ def _windows(base: Vec, lit: Vec) -> Callable[[Vec], Vec]:
 
 
 def build_street() -> Scene:
+    """The scene all renders use: ground, ten buildings, trees and a water tower."""
     scene = Scene()
     # Ground: asphalt with a lighter sidewalk stripe along z.
     def ground(p: Vec) -> Vec:
@@ -238,7 +266,7 @@ def build_street() -> Scene:
 # ------------------------------------------------------------------ render --
 
 def render(scene: Scene, width: int, height: int, *, y_offset: int = 0,
-           total_height: int | None = None, on_progress=None) -> bytes:
+           total_height: int | None = None, on_progress: Callable[[int], None] | None = None) -> bytes:
     """Render ``height`` rows starting at global row ``y_offset``.
 
     With ``total_height`` set, the camera frustum is computed for the full
@@ -269,6 +297,7 @@ def render(scene: Scene, width: int, height: int, *, y_offset: int = 0,
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Render to a file, printing ``PROGRESS n`` lines for the orchestrator."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--width", type=int, default=320)
     parser.add_argument("--height", type=int, default=180)

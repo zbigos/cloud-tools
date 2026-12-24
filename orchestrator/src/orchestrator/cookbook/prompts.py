@@ -97,6 +97,11 @@ def render_prompt(name: str, variant: str = "a", **subs: str) -> str:
     return text
 
 
+def stage_prompt(variant: str, name: str, tools: Iterable[str], **subs: str) -> str:
+    """A stage prompt in the run's variant, with its tool list filled in."""
+    return render_prompt(name, variant, tools=render_tool_list(tools, variant), **subs)
+
+
 def placeholders(text: str) -> set[str]:
     """Names of the ``{name}`` placeholders in ``text``, also inside JSON examples."""
     return set(re.findall(r"\{([A-Za-z_]\w*)\}", text))

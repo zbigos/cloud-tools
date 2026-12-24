@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from orchestrator.cli import build_parser, sandbox_limits
-from orchestrator.sandbox import BwrapSandbox, SandboxLimits, sandbox_available
+from orchestrator.agent.sandbox import BwrapSandbox, SandboxLimits, sandbox_available
 
 pytestmark = pytest.mark.skipif(not sandbox_available(), reason="bwrap or prlimit not installed")
 

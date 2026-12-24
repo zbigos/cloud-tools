@@ -10,7 +10,8 @@ Lifecycle (enforced by :data:`ALLOWED_TRANSITIONS`, checked in the store)::
 
     queued -> allocating -> provisioning -> setup -> running -> collecting
                         -> destroying -> succeeded
-    allocating / provisioning / setup / running -> failed | cancelled
+    allocating -> queued            (no capacity: wait and try again)
+    any of these -> failed | cancelled
     running -> succeeded            (ML jobs, no collect step)
 
 ``progress_pct`` is 0-100 throughout; terminal jobs are
@@ -34,11 +35,15 @@ from typing import Any, Protocol, Self, TypeVar
 # ---------------------------------------------------------------- enums ----
 
 class JobKind(str, enum.Enum):
+    """CPU: a command on its own pod. ML: an agent in a local sandbox, talking to a model."""
+
     CPU = "cpu"
     ML = "ml"
 
 
 class JobStatus(str, enum.Enum):
+    """Where a job is. :data:`ALLOWED_TRANSITIONS` says what may follow."""
+
     QUEUED = "queued"
     ALLOCATING = "allocating"  # CPU: no instance yet; requesting capacity (may retry)
     PROVISIONING = "provisioning"  # CPU: instance exists, booting / uploading
@@ -54,14 +59,15 @@ class JobStatus(str, enum.Enum):
 TERMINAL_STATUSES: frozenset[JobStatus] = frozenset({JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED})
 
 ALLOWED_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
-    JobStatus.QUEUED: frozenset({JobStatus.ALLOCATING, JobStatus.PROVISIONING, JobStatus.CANCELLED}),
-    JobStatus.ALLOCATING: frozenset({JobStatus.PROVISIONING, JobStatus.FAILED, JobStatus.CANCELLED}),
-    JobStatus.PROVISIONING: frozenset({JobStatus.SETUP, JobStatus.RUNNING, JobStatus.FAILED, JobStatus.CANCELLED}),
+    JobStatus.QUEUED: frozenset({JobStatus.ALLOCATING, JobStatus.PROVISIONING, JobStatus.FAILED, JobStatus.CANCELLED}),
+    JobStatus.ALLOCATING: frozenset({JobStatus.QUEUED, JobStatus.PROVISIONING, JobStatus.FAILED, JobStatus.CANCELLED}),
+    JobStatus.PROVISIONING: frozenset({JobStatus.SETUP, JobStatus.RUNNING, JobStatus.DESTROYING,
+                                      JobStatus.FAILED, JobStatus.CANCELLED}),
     JobStatus.SETUP: frozenset({JobStatus.RUNNING, JobStatus.FAILED, JobStatus.CANCELLED}),
     JobStatus.RUNNING: frozenset({JobStatus.COLLECTING, JobStatus.DESTROYING, JobStatus.SUCCEEDED,
                                    JobStatus.FAILED, JobStatus.CANCELLED}),
     JobStatus.COLLECTING: frozenset({JobStatus.DESTROYING, JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED}),
-    JobStatus.DESTROYING: frozenset({JobStatus.SUCCEEDED, JobStatus.FAILED}),
+    JobStatus.DESTROYING: frozenset({JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED}),
     JobStatus.SUCCEEDED: frozenset(),
     JobStatus.FAILED: frozenset(),
     JobStatus.CANCELLED: frozenset(),
@@ -69,6 +75,8 @@ ALLOWED_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
 
 
 class ArtifactKind(str, enum.Enum):
+    """What a recorded file is to its job."""
+
     INPUT = "input"
     OUTPUT = "output"
     LOG = "log"
@@ -78,11 +86,12 @@ class LifetimeMode(str, enum.Enum):
     """How the job's single pod is terminated.
 
     TERMINATE_WHEN_DONE: destroy the pod once the job reaches a terminal
-        state (after collecting downloads/logs). No provider deadline.
+        state (after collecting downloads/logs). It still gets a provider deadline
+        as a backstop: its share of the agent's budget, or 30 minutes without one.
     TERMINATE_TIME_BOUND: destroy the pod at ``lifetime_bound_s`` after
         provisioning, whatever the job has done; the bound is required.
     NO_TERMINATE: never auto-destroy; the pod stays until an operator
-        destroys it. No bound is allowed.
+        destroys it. No bound is allowed, and agents can't ask for it.
     """
     TERMINATE_WHEN_DONE = "terminate_when_done"
     TERMINATE_TIME_BOUND = "terminate_time_bound"
@@ -171,24 +180,30 @@ class JobSpec(ABC):
 
     @property
     @abstractmethod
-    def kind(self) -> JobKind: ...
+    def kind(self) -> JobKind:
+        """Which kind of job this defines."""
 
     @abstractmethod
-    def to_dict(self) -> dict[str, Any]: ...
+    def to_dict(self) -> dict[str, Any]:
+        """The fields as JSON types."""
 
     @abstractmethod
-    def to_json(self) -> str: ...
+    def to_json(self) -> str:
+        """What the store keeps."""
 
     @classmethod
     @abstractmethod
-    def from_dict(cls, data: dict[str, Any]) -> Self: ...
+    def from_dict(cls, data: dict[str, Any]) -> Self:
+        """Raises ``ValueError`` for unknown or missing fields and bad values."""
 
     @classmethod
     @abstractmethod
-    def from_json(cls, text: str) -> Self: ...
+    def from_json(cls, text: str) -> Self:
+        """Like :meth:`from_dict`, from text."""
 
 
 def spec_from_dict(kind: JobKind, data: dict[str, Any]) -> JobSpec:
+    """The spec class for ``kind``, filled from ``data``. Raises ``ValueError`` like ``from_dict``."""
     # Local imports: cpu.py / ml.py import helpers from this module.
     if kind is JobKind.CPU:
         from .cpu import CPUJobSpec
@@ -203,6 +218,8 @@ def spec_from_dict(kind: JobKind, data: dict[str, Any]) -> JobSpec:
 
 @dataclass(frozen=True)
 class Job:
+    """One job as stored. A snapshot: ask the store again for changes."""
+
     id: str
     kind: JobKind
     status: JobStatus
@@ -237,10 +254,13 @@ class Job:
 
     @property
     def is_terminal(self) -> bool:
+        """Is it over? Only requeueing or reopening moves it again."""
         return self.status in TERMINAL_STATUSES
 
     def to_dict(self) -> dict[str, Any]:
+        """The fields as JSON types, spec included."""
         return _jsonable(self)
 
     def to_json(self) -> str:
+        """As text."""
         return json.dumps(self.to_dict())

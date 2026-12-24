@@ -34,12 +34,14 @@ KEYRING_SERVICE = "podctl"
 
 
 class Scope(str, enum.Enum):
+    """What a key may do. Every provider call asks for exactly one."""
+
     READ = "read"
     WRITE = "write"
 
 
 class CredentialError(RuntimeError):
-    pass
+    """No usable key, or a source that failed."""
 
 
 class Secret:
@@ -54,6 +56,7 @@ class Secret:
         self.source = source
 
     def reveal(self) -> str:
+        """The actual key. Only for the HTTP layer and for passing a token on to a pod."""
         return self._value
 
     def __repr__(self) -> str:
@@ -66,12 +69,16 @@ class Secret:
 
 
 class CredentialSource(ABC):
+    """One place to look for keys. Subclass it for another one."""
+
     name: str
 
     @abstractmethod
-    def get(self, provider: str, scope: Scope) -> Secret | None: ...
+    def get(self, provider: str, scope: Scope) -> Secret | None:
+        """The key, or None to let the next source try. Raising ends the search."""
 
     def describe(self, provider: str, scope: Scope) -> str:
+        """Where this source would look, for the "no credential" message."""
         return self.name
 
 
@@ -87,6 +94,7 @@ class EnvSource(CredentialSource):
         self._env = os.environ if environ is None else environ
 
     def var_names(self, provider: str, scope: Scope) -> list[str]:
+        """The variables to look at, most specific first."""
         p = provider.upper().replace("-", "_")
         names = [f"{p}_{scope.value.upper()}_KEY"]
         if scope is Scope.WRITE:
@@ -94,6 +102,7 @@ class EnvSource(CredentialSource):
         return names
 
     def get(self, provider: str, scope: Scope) -> Secret | None:
+        """The first variable that is set and not empty."""
         for var in self.var_names(provider, scope):
             val = self._env.get(var)
             if val:
@@ -101,6 +110,7 @@ class EnvSource(CredentialSource):
         return None
 
     def describe(self, provider: str, scope: Scope) -> str:
+        """The variable names, separated by ``|``."""
         return "env:" + "|".join(self.var_names(provider, scope))
 
 
@@ -123,9 +133,11 @@ class KeyringSource(CredentialSource):
 
     @staticmethod
     def username(provider: str, scope: Scope) -> str:
+        """The keyring entry's user name for this key."""
         return f"{provider}:{scope.value}"
 
     def get(self, provider: str, scope: Scope) -> Secret | None:
+        """None if there is no entry, no keyring package, or the keyring cannot be opened."""
         kr = self._kr()
         if kr is None:
             return None
@@ -137,18 +149,22 @@ class KeyringSource(CredentialSource):
         return Secret(val, f"keyring:{self.username(provider, scope)}") if val else None
 
     def set(self, provider: str, scope: Scope, value: str) -> None:
+        """Store or replace a key. Raises CredentialError if the keyring package is missing."""
         kr = self._kr()
         if kr is None:
             raise CredentialError("keyring not installed: pip install 'podctl[keyring]'")
         kr.set_password(KEYRING_SERVICE, self.username(provider, scope), value.strip())
 
     def delete(self, provider: str, scope: Scope) -> None:
+        """Remove a key. Raises CredentialError if the keyring package is missing, and the
+        keyring's own error if there is no such entry."""
         kr = self._kr()
         if kr is None:
             raise CredentialError("keyring not installed: pip install 'podctl[keyring]'")
         kr.delete_password(KEYRING_SERVICE, self.username(provider, scope))
 
     def describe(self, provider: str, scope: Scope) -> str:
+        """The entry it looks for, and whether the keyring package is installed."""
         avail = "" if self._kr() else " (not installed)"
         return f"keyring:{KEYRING_SERVICE}/{self.username(provider, scope)}{avail}"
 
@@ -170,6 +186,8 @@ class CommandSource(CredentialSource):
         self._timeout = timeout
 
     def get(self, provider: str, scope: Scope) -> Secret | None:
+        """Runs the command, which may prompt you. None if none is configured;
+        CredentialError if it is not found, fails or times out."""
         cmd = self._commands.get((provider, scope))
         if not cmd:
             return None
@@ -189,12 +207,15 @@ class CommandSource(CredentialSource):
         return Secret(out.stdout, f"command:{shlex.split(cmd)[0]}")
 
     def describe(self, provider: str, scope: Scope) -> str:
+        """The configured command line."""
         cmd = self._commands.get((provider, scope))
         return f"command:{cmd}" if cmd else "command:(not configured)"
 
 
 @dataclass
 class Resolution:
+    """One line of ``podctl creds status``: the key found for a scope, or why there is none."""
+
     scope: Scope
     secret: Secret | None
     note: str = ""
@@ -219,6 +240,7 @@ class CredentialResolver:
         return self._cache[key]
 
     def get(self, provider: str, scope: Scope) -> Secret:
+        """The key for a call. Raises CredentialError, listing the places tried, if there is none."""
         if scope is Scope.WRITE:
             s = self._lookup(provider, Scope.WRITE)
             if s is None:
@@ -234,6 +256,7 @@ class CredentialResolver:
         raise CredentialError(self._missing_msg(provider, Scope.READ))
 
     def status(self, provider: str) -> list[Resolution]:
+        """Look up both scopes, the write key too, without falling back. Failures end up in ``note``."""
         out = []
         for scope in Scope:
             try:

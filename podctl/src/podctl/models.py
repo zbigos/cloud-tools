@@ -14,11 +14,15 @@ from typing import Any
 
 
 class Kind(str, enum.Enum):
+    """What a shape is rented for. A GPU shape has CPUs too."""
+
     CPU = "cpu"
     GPU = "gpu"
 
 
 class Status(str, enum.Enum):
+    """The provider's states mapped onto five. ``raw_status`` on an instance keeps the original."""
+
     PENDING = "pending"        # requested, not yet running
     RUNNING = "running"
     STOPPED = "stopped"        # exists, not billed for compute (may bill for disk)
@@ -47,6 +51,8 @@ class Shape:
 
 @dataclass(frozen=True)
 class SSHInfo:
+    """Where sshd on an instance can be reached from outside."""
+
     host: str
     port: int
     user: str = "root"
@@ -54,6 +60,8 @@ class SSHInfo:
 
 @dataclass(frozen=True)
 class Instance:
+    """A pod as the provider reported it at one moment; ask again for a newer state."""
+
     provider: str
     id: str
     name: str
@@ -73,6 +81,8 @@ class Instance:
 
 @dataclass(frozen=True)
 class Balance:
+    """Money left on the account, and how fast it is being spent."""
+
     provider: str
     balance: Decimal
     spend_per_hr: Decimal = Decimal(0)
@@ -81,6 +91,7 @@ class Balance:
 
     @property
     def hours_remaining(self) -> float | None:
+        """Hours until the balance is gone at the current rate; None if nothing is being spent."""
         if self.spend_per_hr <= 0:
             return None
         return float(self.balance / self.spend_per_hr)

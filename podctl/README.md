@@ -46,7 +46,7 @@ credential_sources = ["env", "keyring", "command"]
 [providers.runpod]
 default_image   = "python:3.12-slim"
 ssh_private_key = "~/.ssh/id_ed25519"
-max_cost_per_hr = 1.0        # create/run refuse anything pricier
+max_cost_per_hr = 1.0        # refuse anything pricier, or whose price can't be checked
 # cloud = "SECURE"           # or COMMUNITY (GPU)
 
 [providers.runpod.credentials]
@@ -65,6 +65,7 @@ podctl exec <id> -- python3 -c "print(1, 2)"   # several arguments arrive exactl
 podctl exec <id> -- 'nproc && free -g'         # a single argument is a shell line
 podctl destroy <id>                      # asks; -y to skip
 podctl --json ls                         # anything as JSON
+podctl price "gpu:NVIDIA A40:2"          # $/hr of one shape, counting GPUs
 
 # one-shot: create → upload → run → download → destroy (always destroys, even on Ctrl-C)
 podctl run --shape cpu3c-4 --upload ./job --download out ./results -- 'python3 main.py'
@@ -73,9 +74,16 @@ podctl run --shape cpu3c-4 --upload ./job --download out ./results -- 'python3 m
 Shape ids: CPU `<flavor>-<vcpus>` (`cpu3c-2`, `cpu5c-8`; vCPUs are powers of two ≥ 2),
 GPU `gpu:<id>[:count]`.
 
-Safety rails: every create shows the price and asks; `max_cost_per_hr` cap; `run`
-destroys in `finally`, and if that fails it tells you loudly with the exact command to
-clean up.
+Safety rails:
+
+- Every create shows the price and asks. `max_cost_per_hr` in the config is a cap; when
+  the price is unknown podctl refuses unless you add `--allow-unknown-price`.
+  `model up --max-price` works the same way, for pinned and explicit shapes too.
+- `run` destroys its pod whatever happens: errors, Ctrl-C, SIGTERM, a closed terminal, or
+  a create call that timed out but went through (every pod gets a unique name before the
+  call, so it can be looked up). If the destroy itself fails you get the exact command.
+- `create` and `model up` leave the pod running when something fails after the create, and
+  end by telling you its id and how to destroy it.
 
 Auto-stop: `--max-runtime 4h` makes the provider **stop** the pod after 4h. Stopping
 wipes everything outside your volume, so it looks a lot like a destroy. There's no
@@ -87,7 +95,28 @@ is the exception and uses 2h, in case your laptop dies mid-run. `create` and
 podctl extend <id>          # current auto-stop, hours and cost so far
 podctl extend <id> 2h       # push the auto-stop back 2h; prints +cost and total
 podctl extend <id> --never  # remove it
+podctl extend <id> --until 2027-01-31T18:00:00Z -y   # exactly then, earlier or later
 ```
+
+### Driving `podctl run` from a program
+
+`podctl run --events FILE` appends one JSON object per line, flushed as it happens, each
+with `event` and `ts` (UTC). Parse this, never the text output: nothing the remote command
+prints can get into the file.
+
+| event | fields | |
+|---|---|---|
+| `started` | `pid` | podctl is running; nothing has been requested yet |
+| `creating` | `name` | about to call the provider: from here on a pod may exist |
+| `created` | `id`, `name`, `shape`, `cost_per_hr`, `stop_at` | |
+| `uploading`, `running`, `downloading` | | |
+| `exit` | `rc` | of the remote command |
+| `destroying`, `destroyed` | `id` | `destroyed` means the provider confirmed it |
+| `destroy_failed` | `id`, `error` | the pod may still bill; `id` is null if we couldn't even look |
+| `error` | `kind`, `message` | `capacity` and `provider` (429, 5xx, network) are worth retrying, `other` isn't |
+| `finished` | `rc` | always the last line; if it's missing, podctl was killed |
+
+`--download REMOTE LOCAL` can be given several times. A `--name` that is already taken is refused.
 
 SSH: for non-RunPod images, podctl sets the container entrypoint to a small bootstrap
 script that installs/starts `sshd` with your public key (Debian/Ubuntu/Alpine). That
@@ -114,24 +143,22 @@ upstream for a trailing `usage` chunk so the counts exist). `--no-log` silences 
 If ssh dies, the tunnel restarts it on its own; requests made meanwhile wait up to 10 s before
 they get a 502. A request that was already running when ssh died is lost.
 
-Every `model up` starts a fresh pod whose entrypoint (1) starts sshd, (2) downloads
-the model to `/workspace/models/<org>/<repo>` unless a `.podctl-complete` marker says it's
-already there, then (3) serves it on :8000 with the preset's engine: `vllm serve`, or
-`llama-server` for GGUF presets (those download only the files they need, over HTTPS). It runs on the pod, so closing your
-laptop doesn't interrupt it; `podctl model status|logs <id>` shows where it is. On failure
-the pod stays up so you can `podctl ssh` in; destroy it when done.
+Every `model up` starts a fresh pod whose entrypoint (1) starts sshd, (2) downloads the model to
+`/workspace/models/<org>/<repo>` unless a `.podctl-complete` marker says it's already there, then
+(3) serves it on :8000 with the preset's engine: `vllm serve`, or `llama-server` for GGUF presets
+(those download only the files they need). It runs on the pod, so closing your laptop doesn't
+interrupt it; `podctl model status|logs <id>` shows where it is. On failure the pod stays up so
+you can `podctl ssh` in; destroy it when done.
 
 The API is private by default (SSH tunnel only). `--public` also exposes it through
 RunPod's HTTPS proxy with a random API key stored in `~/.cache/podctl/serve.json` (0600).
-`podctl destroy` removes the pod's entry. If that file is ever damaged, podctl keeps it as
-`serve.json.bad-<time>` and starts a new one.
+`podctl destroy` removes the pod's entry. A damaged file is kept as `serve.json.bad-<time>`.
 Gated models: set `HF_TOKEN` or `podctl creds set huggingface --scope read`.
 No auto-stop unless you pass `--max-runtime` (see above).
 
-Presets live in `src/podctl/presets.json` (package data), not in code. A preset may
-`extends` another and override only `vram_gb`, `served_name`, `shape`, `context`,
-`parallel`, etc. `model up` uses a preset's pinned `shape` under `--shape auto`; an
-explicit `--shape` still wins.
+Presets live in [`serving/presets.json`](src/podctl/serving/), not in code. A preset may `extends`
+another and override only `vram_gb`, `served_name`, `shape`, `context`, `parallel`, etc. `model up`
+uses a preset's pinned `shape` under `--shape auto`; an explicit `--shape` still wins.
 
 `glimmer-1.5` (Muse Glimmer 1.5 30B) runs on llama.cpp, since vLLM doesn't support it
 yet. It uses Meta's Q4_K GGUF with the vision projector and the DFlash draft model for
@@ -216,29 +243,7 @@ rp.wait_for(pod.id)
 rp.destroy_instance(pod.id)
 ```
 
-## Adding a provider
+## Working on podctl
 
-Subclass `podctl.providers.base.Provider` and implement `list_shapes`, `list_instances`,
-`get_instance`, `balance`, `create_instance`, `destroy_instance`. Use
-`self.credential(Scope.READ / Scope.WRITE)` for keys. Then register it via an entry point
-in your own package:
-
-```toml
-[project.entry-points."podctl.providers"]
-lambda = "podctl_lambda:LambdaProvider"
-```
-
-`podctl -p lambda shapes` then works, and credentials come from `LAMBDA_READ_KEY` etc.
-`providers/fake.py` is a complete reference implementation (and handy for dry runs:
-`podctl -p fake …`).
-
-## Tests
-
-```bash
-make setup && make test      # from the repo root
-```
-
-The shell that runs on pods lives in `src/podctl/scripts/` (`serve.sh`, `ssh-bootstrap.sh`).
-The tests run it locally against fake `hf`/`vllm`/`llama-server` binaries and also run
-`shellcheck` when it's installed (`pip install shellcheck-py`). The ssh workload tests need
-root and `sshd`, and are skipped otherwise.
+See [`src/podctl/`](src/podctl/) for the layout of the code, [`providers/`](src/podctl/providers/) for
+adding a provider, and [`tests/`](tests/) for running the tests. `podctl -p fake ...` is a dry run.

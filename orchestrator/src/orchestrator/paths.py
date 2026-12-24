@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-# Where the sandbox mounts an agent's workspace (see sandbox.py).
+# Where the sandbox mounts an agent's workspace (see agent/sandbox.py).
 GUEST_ROOT = "/workspace"
 
 # Deeper than any real project, shallow enough for the stack and the fd limit.

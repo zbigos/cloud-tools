@@ -6,7 +6,7 @@ everything a pod prints or returns.
 
 ## What the sandbox protects
 
-An agent's `exec` commands run in a bubblewrap jail (`orchestrator/sandbox.py`):
+An agent's `exec` commands run in a bubblewrap jail (`orchestrator/src/orchestrator/agent/sandbox.py`):
 
 - **No network.** The jail has its own empty network namespace.
 - **No host writes.** Only the agent's own `workspace/` is writable. `/usr` and
@@ -39,7 +39,7 @@ them. The agent keeps running after a spawn, so a path that was checked at spawn
 could be a symlink by the time `podctl` uses it. They are deleted when the job
 ends. If results cannot be copied back, the job fails and says why.
 
-New host-side code that touches a workspace must go through `orchestrator/paths.py`.
+New host-side code that touches a workspace must go through `orchestrator/src/orchestrator/paths.py`.
 
 ## What an agent can still do
 
@@ -60,7 +60,7 @@ New host-side code that touches a workspace must go through `orchestrator/paths.
 The UI has no login. Anyone who can reach it can start pods and read every job,
 so **keep it on localhost** (the default) and use an SSH tunnel for remote access.
 
-To keep web pages in your browser from using it (`orchestrator/web_guard.py`):
+To keep web pages in your browser from using it (`orchestrator/src/orchestrator/web/guard.py`):
 
 - the `Host` header must be `localhost`, `127.0.0.1`, `[::1]` or the `--host`
   value, with any port. This stops DNS rebinding.

@@ -7,6 +7,7 @@ file paths that stay inside the parent's workspace.
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import Iterable
 from dataclasses import replace
@@ -14,11 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from . import cpu_files
+from .agent_protocol import truncate
 from .cpu import CPUJobSpec
 from .ml import MLJobSpec
-from .paths import resolve_inside, safe_copy_tree
-from .schema import Job, JobKind
-from .store import JobStore
+from .paths import resolve_guest, safe_copy_tree
+from .schema import Job, JobKind, JobStatus
+from .store import JobNotFoundError, JobStore
 
 # MLJobSpec.allowed_tools may use the older short name for spawning.
 TOOL_ALIASES = {"cpu_job": "spawn_cpu_job", "ml_job": "spawn_ml_job"}
@@ -26,6 +28,11 @@ TOOL_ALIASES = {"cpu_job": "spawn_cpu_job", "ml_job": "spawn_ml_job"}
 # How many ML generations below a root job may spawn further ML jobs:
 # root -> child -> grandchild is allowed; the grandchild may not spawn.
 MAX_ML_SPAWN_DEPTH = 2
+
+# Longest wait inside one job_status call.
+MAX_WAIT_S = 60.0
+# Leaves room for the other fields within the size limit of a tool result.
+MAX_SUMMARY_CHARS = 5000
 
 # The rest of MLJobSpec is for the host: context.state in particular tells
 # the cookbook staging hook which host files to copy.
@@ -72,7 +79,7 @@ def spawn_ml_job(store: JobStore, workspace: Path, job: Job, args: dict[str, Any
         if "prompt" in spec_dict:
             return {"error": "spawn_ml_job: pass prompt_file or spec.prompt, not both"}
         try:
-            target = resolve_inside(workspace, str(prompt_file))
+            target, _ = resolve_guest(workspace, prompt_file)
             if not target.is_file():
                 raise FileNotFoundError("no such file")
             spec_dict["prompt"] = target.read_text(encoding="utf-8")
@@ -115,6 +122,47 @@ def spawn_cpu_job(store: JobStore, workspace: Path, job: Job, args: dict[str, An
         result["note"] = (f"{len(skipped)} upload entries were left out: only regular files are "
                           "uploaded, not symlinks. Copy the target into place if you need it.")
     return result
+
+
+def job_status(store: JobStore, job: Job, args: dict[str, Any]) -> dict[str, Any]:
+    """Status of a child of ``job``, with its final summary once it succeeded.
+
+    ``wait_s`` blocks inside the tool instead of burning a turn per poll.
+    """
+    child = store.get_job(str(args.get("job_id", "")))  # JobNotFoundError -> tool error
+    if child.parent_job_id != job.id:
+        return {"error": f"job {child.id} is not a child of this agent job"}
+    try:
+        waited = max(0.0, min(MAX_WAIT_S, float(args.get("wait_s", 0) or 0)))
+    except (TypeError, ValueError):
+        return {"error": "wait_s must be a number"}
+    if waited and not child.is_terminal:
+        time.sleep(waited)
+        child = store.get_job(child.id)
+    else:
+        waited = 0.0
+    result = {"job_id": child.id, "name": child.name, "kind": child.kind.value,
+              "status": child.status.value, "progress_pct": child.progress_pct,
+              "instance_id": child.instance_id, "error": child.error,
+              "waited_s": waited}
+    if child.kind is JobKind.ML and child.status is JobStatus.SUCCEEDED:
+        result["summary"] = truncate(store.get_ml_context(child.id).summary or "", MAX_SUMMARY_CHARS)
+    return result
+
+
+def is_open_poll(store: JobStore, job: Job, action: dict[str, Any]) -> bool:
+    """Whether an action asks for the status of a child that is still going.
+
+    The answer can be different next time, so it is no loop to ask again.
+    """
+    args = action.get("args")
+    if action.get("tool") != "job_status" or not isinstance(args, dict):
+        return False
+    try:
+        child = store.get_job(str(args.get("job_id", "")))
+    except JobNotFoundError:
+        return False
+    return child.parent_job_id == job.id and not child.is_terminal
 
 
 def ml_depth(store: JobStore, job: Job) -> int:

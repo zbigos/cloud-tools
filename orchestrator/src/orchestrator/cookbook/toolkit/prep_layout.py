@@ -8,6 +8,8 @@ from typing import NamedTuple, TypedDict
 import numpy as np
 import numpy.typing as npt
 
+from text_lines import INK_BELOW, line_spans
+
 Gray = npt.NDArray[np.uint8]
 
 
@@ -51,7 +53,11 @@ class InkBox(NamedTuple):
 
 def deskew_angle(gray_small: Gray, search: tuple[float, float] = (-3.0, 3.0),
                  step: float = 0.25) -> float:
-    """Angle (degrees, clockwise-positive) maximizing row-projection variance."""
+    """The turn that levels the text: degrees, counter-clockwise as in PIL.
+
+    It maximizes the variance of the ink per row. Text that climbs to the
+    right by 1 degree gives -1.
+    """
     ink = (gray_small < 200).astype(np.float32)
     best, best_score = 0.0, -1.0
     angles = np.arange(search[0], search[1] + 1e-9, step)
@@ -67,13 +73,13 @@ def deskew_angle(gray_small: Gray, search: tuple[float, float] = (-3.0, 3.0),
         yi = np.clip(np.round(yr).astype(int), 0, h - 1)
         score = float(np.var(ink[yi, xi].sum(axis=1)))
         if score > best_score:
-            best, best_score = float(deg), score
-    return best
+            best, best_score = -float(deg), score  # sampling turns the other way
+    return best or 0.0  # never -0.0
 
 
 def ink_bbox(gray_small: Gray, min_density: float = 0.004) -> InkBox:
     """The ink region in the small image's coords."""
-    ink = gray_small < 200
+    ink = gray_small < INK_BELOW
     row_d = ink.mean(axis=1)
     col_d = ink.mean(axis=0)
     rows = np.where(row_d > min_density)[0]
@@ -86,35 +92,18 @@ def ink_bbox(gray_small: Gray, min_density: float = 0.004) -> InkBox:
 def detect_lines(gray_small: Gray, scale: float, bands: list[Band]) -> list[TextLine]:
     """Text-line geometry from a downscaled (1200px) proxy of the deskewed page.
 
-    Groups ink rows into lines by vertical gaps, then maps each group
-    back to full-res coordinates. ``bands`` is the already-computed band
-    list; each line records the band with the greatest overlap so a
-    ``crop {"line": k}`` never needs a guessed y-range. Returns [] when
-    no plausible lines are found (meta.json then simply omits them).
-
-    Cursive lines have ascenders/descenders, so a row counts as ink if
-    any appreciable ink is present; short gaps (within a line's
-    ascender/descender span) are merged, and slivers too short to be a
-    line are dropped.
+    Maps the rows found by ``line_spans`` back to full-res coordinates.
+    ``bands`` is the already-computed band list; each line records the band
+    with the greatest overlap so a ``crop {"line": k}`` never needs a guessed
+    y-range. Returns [] when no plausible lines are found (meta.json then
+    simply omits them).
     """
-    ink = gray_small < 200
-    ink_rows = np.where(ink.mean(axis=1) > 0.0015)[0]
-    if len(ink_rows) == 0:
-        return []
-    groups = [[int(ink_rows[0])]]
-    for r in ink_rows[1:]:
-        r = int(r)
-        if r - groups[-1][-1] <= 6:  # within-line gap (proxy px)
-            groups[-1].append(r)
-        else:
-            groups.append([r])
+    ink = gray_small < INK_BELOW
     lines: list[TextLine] = []
-    for group in groups:
-        if len(group) < 3:
-            continue
-        y0 = int(round(group[0] * scale))
-        y1 = int(round((group[-1] + 1) * scale))
-        cols = np.where(ink[group[0]:group[-1] + 1].any(axis=0))[0]
+    for first, end in line_spans(gray_small):
+        y0 = int(round(first * scale))
+        y1 = int(round(end * scale))
+        cols = np.where(ink[first:end].any(axis=0))[0]
         if len(cols):
             x0 = int(round(int(cols[0]) * scale))
             x1 = int(round((int(cols[-1]) + 1) * scale))

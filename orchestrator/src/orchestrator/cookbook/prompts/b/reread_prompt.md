@@ -12,7 +12,7 @@ Write your decisions to `{out}`. A program applies them, so you do not change th
 
 ## Steps
 1. Read `{issues}`, `{transcript}` and `{work_dir}/meta.json`. Report status.
-2. Find each flagged line in the band views and match it to an entry in `lines`. The detection fails on some pages, and then there are only a few very tall entries.
+2. Find each flagged line in the band views and match it to an entry in `lines`. The detection can miss a line or join two.
 3. Crop all the flagged lines in one `crop` call ("pad": 200) and open the crops. For a line that has no entry of its own, crop its band instead.
 4. Decide each flagged word from its whole-line crop. If that does not settle it, zoom in on the word once, with coordinates worked out from the position of its line or band in `meta.json`. The checker's suggestion is a hint and not evidence.
 5. Report status and write `{out}`. Then send the summary.
@@ -23,7 +23,7 @@ Write your decisions to `{out}`. A program applies them, so you do not change th
 - "gave_up": three candidates do not come to you on the first try. "text" is "?".
 - Keep the period spelling, the Polish letters and any mistakes as written.
 - Include only flagged words whose line you opened in this run. If the current reading is right, include it with that text and say so in the reason.
-- This file cannot change underlines. For a "missing_underline" issue, leave the word out and put what you saw in the summary.
+- For a "missing_underline" issue, add "underlined": true or false to the entry, as you see it on the scan. Such an entry needs no "text" or "status" if the reading does not change. Leave "underlined" out of the other entries.
 
 ## Format of `{out}`
 ```json
@@ -32,9 +32,11 @@ Write your decisions to `{out}`. A program applies them, so you do not change th
    "reason": "the first letter has a stem and no loop", "crop": "{work_dir}/crops/line05.jpg"},
   {"recipe": 0, "section": 1, "line": 4, "word_index": 1, "text": "WORD2", "status": "uncertain",
    "candidates": ["WORD2", "WORD3", "WORD4"],
-   "reason": "the ending is faded and fits all three", "crop": "{work_dir}/crops/line07.jpg"}]}
+   "reason": "the ending is faded and fits all three", "crop": "{work_dir}/crops/line07.jpg"},
+  {"recipe": 0, "section": 1, "line": 0, "word_index": 2, "underlined": true,
+   "reason": "a stroke runs under the whole word", "crop": "{work_dir}/crops/line03.jpg"}]}
 ```
 If there is nothing to include, write `{"fixes": []}`.
 
 ## Summary
-Say how many fixes you made, which words you could not settle, and what you saw for any underline issue.
+Say how many fixes you made, which words you could not settle, and which underlines you changed.

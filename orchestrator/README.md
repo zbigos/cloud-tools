@@ -170,8 +170,19 @@ last persisted message.
 is its workspace (`--agents-dir/<job_id>/workspace`, bind-mounted at
 `/workspace`); the rest of the filesystem is read-only and there is **no
 network** — bubblewrap user/mount/pid/net namespaces. A hypervisor
-backend can implement the same `Sandbox` protocol later. `bwrap` must be
-on PATH.
+backend can implement the same `Sandbox` protocol later. `bwrap` and
+`prlimit` (util-linux) must be on PATH. A command gets 4 GB of memory per
+process, 512 processes and 2 GB per file; change that with
+`--sandbox-memory-gb`, `--sandbox-processes` and `--sandbox-file-gb`. Programs
+that reserve a lot of address space, such as Java or Node, may need more.
+
+`--agents-dir` defaults to `$XDG_DATA_HOME/orchestrator/agents`, else
+`~/.local/share/orchestrator/agents`. If only the second one exists, it stays in
+use. The cookbook driver uses the same rule.
+
+**Replies**: a reply must hold one action. If it holds several different ones,
+nothing is run and the agent is asked for exactly one. In a reply with
+chat-template headers the last action outside the reasoning (`to=self`) counts.
 
 **Tools**: `write_file`, `read_file`, `exec` (in the sandbox, with
 timeout), `report_status` (status reports for the UI + `agent_status`
@@ -184,8 +195,8 @@ tools, or a subset. An agent may set only `prompt`, `model`, `system_prompt`,
 `max_turns`, `max_trajectory_attachments` and `allowed_tools` on a child.
 
 **Files of spawned CPU jobs**: `upload` and `downloads[].local` are relative
-to the agent's workspace; absolute paths, `..` and symlinks are refused or
-left out. The upload is copied at spawn and results are copied into the
+to the agent's workspace (`/workspace/...` works too); other absolute paths,
+`..` and symlinks are refused or left out. The upload is copied at spawn and results are copied into the
 workspace just before the job finishes, through `outgoing/` and `incoming/`
 next to it. A job whose results cannot be placed, or are missing, fails.
 [docs/security.md](../docs/security.md) explains why.
@@ -195,6 +206,8 @@ next to it. A job whose results cannot be placed, or are missing, fails.
 `podctl model tunnel <pod> --local-port 8088`); `ScriptedBackend` replays
 canned replies for tests and the local demo in
 `experiments/raytracer/agent_demo.py` (real bwrap, no pods, no spend).
+No sampling temperature is sent, so the server's preset for the model applies.
+`--agent-temperature 0.2` overrides it for all agents.
 
 The dashboard's **Agents** table shows each ML job's turn count and its
 latest status report. Provisioning is still `DryRunBackend`: the model
@@ -236,9 +249,12 @@ trace-review jobs use it to report where a previous agent got
 confused.
 
 Runtime-enforced guards (not prompt pleas): repeated-phrase loop
-detection discards looping replies before dispatch, identical-call
-streaks are refused, `validate` requires a read-back of the file after
-the last write, and image attachments are capped per request via
+detection discards looping replies before dispatch (it checks the text around
+an action and its `final` summary, not the files an action writes), identical-call
+streaks are refused (except polls of a job that is still going), `validate`
+requires a read-back of the file after the last write and that the agent itself
+opened every crop its promotion log cites (the validator gets the transcriber's
+crops, kept in `<transcripts-dir>/<page>.evidence/`), and image attachments are capped per request via
 `MLJobSpec.max_trajectory_attachments` (the agent-managed image pool,
 default 10) -- the cap that keeps request bodies under the server's
 size limit on long runs.

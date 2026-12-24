@@ -33,7 +33,7 @@ from PIL import Image, ImageOps
 # python -I puts neither this folder nor the CWD on sys.path.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from prep_image import add_position_strip, contrast_stretch, load_gray
+from prep_image import add_position_strip, contrast_stretch, load_gray, straighten
 from prep_layout import Band, PageMeta, deskew_angle, detect_lines, ink_bbox
 
 Image.MAX_IMAGE_PIXELS = None  # scans exceed the decompression-bomb limit
@@ -68,7 +68,7 @@ def main() -> None:
     with Image.open(args.scan) as src:
         im = ImageOps.exif_transpose(src).convert("L")
         if abs(angle) > 0.3:
-            im = im.rotate(angle, resample=Image.Resampling.BICUBIC, expand=False)
+            im = straighten(im, angle)
         # Contrast-stretch the full-res image once: faint diacritic dots
         # (ż, ą, ó) survive better than in a raw grayscale scan.
         im = contrast_stretch(im)

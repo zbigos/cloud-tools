@@ -6,7 +6,7 @@ Folders are created for you. If a long write is cut short, read the file back an
 ## read_file
 read a text file.
 {"tool": "read_file", "args": {"path": "out/list.txt"}}
-A long file comes in pages. If the result has "next_start_line", call again with "start_line" set to that number. If it has no "next_start_line", you have reached the end, even when "truncated" is true. Lines are counted from 0. Paging works by line, so a long file written as one single line can only show its beginning.
+A long file comes in pages. If the result has "next_start_line", call again with "start_line" set to that number. If it has no "next_start_line", you have reached the end. Lines are counted from 0. If a page ends inside a very long line, the result also has "next_start_char": pass it as "start_char". "max_lines" limits how many lines you get.
 
 ## read_image
 look at images (jpg, png, webp). They appear in your next turn.
@@ -22,8 +22,8 @@ Use {"all": true} as the args to clear every slot. Free all the slots you need i
 ## read_trace
 read what another agent job did: its messages, tool results and raw replies.
 {"tool": "read_trace", "args": {"job_id": "JOB_ID", "format": "text", "overview": true}}
-{"tool": "read_trace", "args": {"job_id": "JOB_ID", "format": "text", "start_turn": 1, "end_turn": 4, "start_message": 1, "end_message": 0}}
-The overview gives the job's final summary and one row per turn. The second call shows turns 1 to 4 only: "end_message": 0 leaves out the conversation, which would otherwise fill the result before any turn is shown. To read conversation messages 1 to 6 instead, use "start_message": 1, "end_message": 6, "start_turn": 1, "end_turn": 0. Results are cut at 8000 characters, so ask for a few turns at a time. The same text, uncut, is saved to the file named in "path". Only a job's last 50 turns are kept, and start_turn counts from the oldest one kept.
+{"tool": "read_trace", "args": {"job_id": "JOB_ID", "format": "text", "start_turn": 1, "end_turn": 4}}
+The overview gives the job's final summary and one row per turn. The second call shows turns 1 to 4 only, by the numbers in the overview. To read conversation messages 1 to 6 instead, use "start_message": 1, "end_message": 6. Results are cut at 8000 characters, so ask for a few turns at a time. The same text, uncut, is saved to the file named in "path". Only a job's last 50 turns are kept.
 
 ## crop
 cut a full-resolution piece out of the original scan. Lines and bands are numbered from 0 in the page's meta.json.
@@ -35,7 +35,7 @@ cut a full-resolution piece out of the original scan. Lines and bands are number
 ## validate
 check the structure of a transcription JSON and count its words by status.
 {"tool": "validate", "args": {"path": "out/page.json", "promotions": "out/page.promotions.json"}}
-It is refused until you have opened the file with read_file, using the same path, after your last write to it. With "promotions" it also checks each entry of that log: the indices, the text, and that you made and opened the crop it cites. "ok": false means something has to be fixed. "stdout" and "promotion_problems" say what.
+It is refused until you have opened the file with read_file after your last write to it. With "promotions" it also checks each entry of that log: the indices, the text, and that you made and opened the crop it cites. "ok": false means something has to be fixed. "stdout" and "promotion_problems" say what.
 
 ## find_uncertain
 list the uncertain words of a transcription JSON with their indices and candidates, plus the number of words per status.
@@ -73,4 +73,4 @@ Write its prompt to a file first and pass "prompt_file", so that you don't have 
 ## job_status
 check a job you started, or wait for it.
 {"tool": "job_status", "args": {"job_id": "JOB_ID", "wait_s": 50}}
-"wait_s" (up to 60) waits before answering, which saves turns. For a long wait, alternate between 50 and 60, because the third identical call in a row is refused. "queued" means that the job is waiting for a machine. That can take a while, so keep waiting instead of starting it again.
+"wait_s" (up to 60) waits before answering, which saves turns. For a long wait, repeat the same call as often as needed. When another agent's job has succeeded, "summary" is its final message. "queued" means that the job is waiting for a machine. That can take a while, so keep waiting instead of starting it again.

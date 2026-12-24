@@ -14,13 +14,14 @@ from typing import Any
 
 import click
 
-from . import __version__, cli_tunnel
-from .credentials import CredentialError, KeyringSource, Scope
-from .cli_common import Ctx, _duration, _fmt_money, _fmt_stop, _table
-from .cli_money import _guard_cost, extend, price, still_billing
-from .models import Instance, InstanceSpec, Kind, Status, to_jsonable
-from .providers import available
-from .providers.base import ProviderError
+from .. import __version__
+from ..credentials import CredentialError, KeyringSource, Scope
+from . import model_tunnel
+from .common import Ctx, _duration, _fmt_money, _fmt_stop, _table
+from .money import _guard_cost, extend, price, still_billing
+from ..models import Instance, InstanceSpec, Kind, Status, to_jsonable
+from ..providers import available
+from ..providers.base import ProviderError
 
 
 class PodctlGroup(click.Group):
@@ -221,7 +222,7 @@ def create(o: Ctx, wait: bool, yes: bool, allow_unknown_price: bool, **kw: Any) 
 @click.pass_obj
 def destroy(o: Ctx, instance_ids: tuple[str, ...], yes: bool) -> None:
     """Terminate instances (irreversible; disks are deleted)."""
-    from .state import forget
+    from ..state import forget
     for iid in instance_ids:
         inst = o.provider.get_instance(iid)
         if not yes:
@@ -260,7 +261,7 @@ def start(o: Ctx, instance_id):
 @click.pass_obj
 def ssh_cmd(o: Ctx, instance_id, ssh_key):
     """Interactive shell on an instance."""
-    from .workload import SSHTarget, ssh_interactive
+    from ..workload import SSHTarget, ssh_interactive
     priv, _ = _key_paths(o, ssh_key)
     sys.exit(ssh_interactive(SSHTarget.from_instance(o.provider.get_instance(instance_id), priv)))
 
@@ -278,7 +279,7 @@ def exec_cmd(o: Ctx, instance_id: str, command: tuple[str, ...], ssh_key: Path |
         podctl exec ID -- nproc                      # arguments arrive exactly as given
         podctl exec ID -- 'nproc && free -g | head'  # one argument is a shell line
     """
-    from .workload import SSHTarget, ssh_exec
+    from ..workload import SSHTarget, ssh_exec
     priv, _ = _key_paths(o, ssh_key)
     t = SSHTarget.from_instance(o.provider.get_instance(instance_id), priv)
     line = command[0] if len(command) == 1 else shlex.join(command)
@@ -302,8 +303,8 @@ def run(o: Ctx, command: tuple[str, ...], upload: Path | None, downloads: tuple[
 
         podctl run --shape cpu3c-2-4 -- 'nproc && python3 -c "print(2**100)"'
     """
-    from . import workload
-    from .events import EventLog, record
+    from .. import workload
+    from ..events import EventLog, record
 
     def body(events: EventLog) -> int:
         priv, _ = _key_paths(o, kw.get("ssh_key"))
@@ -327,7 +328,7 @@ def model():
 @click.pass_obj
 def model_list(o: Ctx):
     """Model presets."""
-    from .serve import PRESETS
+    from ..serving.serve import PRESETS
     o.emit(list(PRESETS.values()), lambda: _table(
         [[p.key, p.repo, p.engine, p.shape or "auto", f"{p.vram_gb} GB", f"~{p.disk_gb} GB", p.note] for p in PRESETS.values()],
         ["MODEL", "HF REPO", "ENGINE", "GPU SHAPE", "GPU MEM", "DISK", "NOTES"]))
@@ -373,8 +374,8 @@ def model_up(o: Ctx, name: str, shape: str, vram: int | None, parallel: int | No
         podctl model up glm-5.2-fp8 --shape "gpu:NVIDIA H200:8"
         podctl model up hf:Qwen/Qwen3-8B --vram 24
     """
-    from . import serve, sizing
-    from .workload import SSHTarget, wait_for_ssh
+    from ..serving import serve, sizing
+    from ..workload import SSHTarget, wait_for_ssh
     p = o.provider
     preset = serve.preset_for(name, vram_gb=vram, extra_args=list(engine_args),
                               parallel=parallel, context=context)
@@ -417,7 +418,7 @@ def model_up(o: Ctx, name: str, shape: str, vram: int | None, parallel: int | No
 
 
 def _print_endpoints(o: Ctx, inst):
-    from . import serve
+    from ..serving import serve
     info = serve.recall(inst.id)
     click.echo(f"\n{inst.id} is serving {info.get('served_name', '?')} (OpenAI-compatible)")
     click.echo(f"  quick test:  podctl model ask {inst.id} 'hello'")
@@ -430,7 +431,7 @@ def _print_endpoints(o: Ctx, inst):
 
 
 def _target(o: Ctx, instance_id, ssh_key=None):
-    from .workload import SSHTarget
+    from ..workload import SSHTarget
     priv, _ = _key_paths(o, ssh_key)
     return SSHTarget.from_instance(o.provider.get_instance(instance_id), priv)
 
@@ -440,7 +441,7 @@ def _target(o: Ctx, instance_id, ssh_key=None):
 @click.pass_obj
 def model_status(o: Ctx, instance_id):
     """Boot phase (sshd / downloading / loading / ready / failed)."""
-    from . import serve
+    from ..serving import serve
     t = _target(o, instance_id)
     ph = serve.phase(t)
     click.echo(ph)
@@ -455,7 +456,7 @@ def model_status(o: Ctx, instance_id):
 @click.pass_obj
 def model_logs(o: Ctx, instance_id, follow, lines):
     """Boot + engine log."""
-    from .workload import ssh_exec
+    from ..workload import ssh_exec
     t = _target(o, instance_id)
     sys.exit(ssh_exec(t, f"tail -n {lines} {'-F ' if follow else ''}/var/log/podctl-serve.log"))
 
@@ -468,7 +469,7 @@ def model_logs(o: Ctx, instance_id, follow, lines):
 @click.pass_obj
 def model_ask(o: Ctx, instance_id: str, prompt: str, max_tokens: int) -> None:
     """One chat request (runs curl on the pod over ssh; no tunnel needed)."""
-    from . import serve
+    from ..serving import serve
     t = _target(o, instance_id)
     info = serve.recall(instance_id)
     name = info.get("served_name")
@@ -491,7 +492,7 @@ def model_info(o: Ctx, instance_id):
     _print_endpoints(o, o.provider.get_instance(instance_id))
 
 
-cli_tunnel.register(model, _key_paths)
+model_tunnel.register(model, _key_paths)
 
 
 # ---------------------------------------------------------- credentials ----
@@ -551,7 +552,3 @@ def providers():
     """List installed providers."""
     for name, cls in sorted(available().items()):
         click.echo(f"{name:<10} {cls.__module__}.{cls.__qualname__}")
-
-
-if __name__ == "__main__":
-    main()

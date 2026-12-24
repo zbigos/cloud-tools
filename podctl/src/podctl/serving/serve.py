@@ -27,11 +27,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from .credentials import CredentialError, Scope
-from .models import Instance, InstanceSpec, Kind, Shape
-from .providers.base import Provider, ProviderError
-from .state import STATE_FILE, recall, remember  # noqa: F401 - part of this module's API
-from .workload import SSHTarget, script, ssh_bootstrap
+from ..credentials import CredentialError, Scope
+from ..models import Instance, InstanceSpec, Kind, Shape
+from ..providers.base import Provider, ProviderError
+from ..state import STATE_FILE, recall, remember  # noqa: F401 - part of this module's API
+from ..workload import SSHTarget, script, ssh_bootstrap
 
 VLLM_IMAGE = "vllm/vllm-openai:v0.28.0"
 # Rolling tag: Glimmer 1.5 vision support only landed in llama.cpp master on
@@ -106,7 +106,7 @@ def _apply_context_parallel(args: list[str], engine: str, parallel: int | None, 
 def _load_presets() -> dict[str, ModelPreset]:
     from importlib.resources import files
     try:
-        raw = json.loads(files("podctl").joinpath("presets.json").read_text())
+        raw = json.loads(files("podctl.serving").joinpath("presets.json").read_text())
         entries = raw["presets"]
     except (OSError, ValueError, KeyError) as e:
         raise ProviderError(f"cannot load presets.json: {e}") from e

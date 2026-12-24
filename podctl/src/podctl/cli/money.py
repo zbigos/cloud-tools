@@ -9,8 +9,8 @@ from decimal import Decimal
 
 import click
 
-from .cli_common import Ctx, _duration, _fmt_money, _fmt_stop, _parse_iso
-from .models import Instance, InstanceSpec, Shape
+from .common import Ctx, _duration, _fmt_money, _fmt_stop, _parse_iso
+from ..models import Instance, InstanceSpec, Shape
 
 
 def _guard_cost(o: Ctx, spec: InstanceSpec, yes: bool, what: str, *, allow_unknown: bool = False,

@@ -17,9 +17,9 @@ from itertools import chain, repeat
 from types import FrameType
 from typing import IO
 
-from .providers.base import ProviderError
-from .tunnel import TunnelProxy, free_port, wait_for_port
-from .workload import SSHTarget
+from ..providers.base import ProviderError
+from .proxy import TunnelProxy, free_port, wait_for_port
+from ..workload import SSHTarget
 
 RECONNECT_WAIT = 10.0  # how long a request waits for ssh to come back before it gets a 502
 BACKOFF = (0.5, 1, 2, 5, 10, 30)  # seconds between attempts; the last one repeats

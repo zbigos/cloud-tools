@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from podctl import serve
+from podctl.serving import serve
 from podctl.workload import SSHTarget
 
 

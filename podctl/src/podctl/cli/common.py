@@ -11,10 +11,10 @@ from typing import Any
 
 import click
 
-from .config import Config
-from .models import to_jsonable
-from .providers import get_provider_class
-from .providers.base import Provider
+from ..config import Config
+from ..models import to_jsonable
+from ..providers import get_provider_class
+from ..providers.base import Provider
 
 
 class Ctx:

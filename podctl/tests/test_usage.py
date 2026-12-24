@@ -3,8 +3,8 @@
 import json
 from typing import Any
 
-from podctl import request_log
-from podctl.usage import TokenUsage, merge_usage, usage_from_event, usage_from_payload
+from podctl.tunnel import request_log
+from podctl.tunnel.usage import TokenUsage, merge_usage, usage_from_event, usage_from_payload
 
 
 def merged(*events: dict[str, Any]) -> TokenUsage | None:

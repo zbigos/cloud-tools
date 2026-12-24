@@ -157,7 +157,7 @@ RunPod's HTTPS proxy with a random API key stored in `~/.cache/podctl/serve.json
 Gated models: set `HF_TOKEN` or `podctl creds set huggingface --scope read`.
 No auto-stop unless you pass `--max-runtime` (see above).
 
-Presets live in `src/podctl/presets.json` (package data), not in code. A preset may
+Presets live in `src/podctl/serving/presets.json` (package data), not in code. A preset may
 `extends` another and override only `vram_gb`, `served_name`, `shape`, `context`,
 `parallel`, etc. `model up` uses a preset's pinned `shape` under `--shape auto`; an
 explicit `--shape` still wins.

@@ -14,14 +14,14 @@ from typing import IO, TYPE_CHECKING
 
 import click
 
-from . import claude_code, serve
-from .models import Instance
-from .server_info import ServerFacts, preflight, server_facts
-from .ssh_forward import open_tunnel
-from .workload import SSHTarget
+from ..serving import claude_code, serve
+from ..models import Instance
+from ..serving.server_info import ServerFacts, preflight, server_facts
+from ..tunnel.ssh_forward import open_tunnel
+from ..workload import SSHTarget
 
 if TYPE_CHECKING:
-    from .cli import Ctx
+    from .common import Ctx
 
 LOG_DIR = Path("~/.cache/podctl/logs").expanduser()
 

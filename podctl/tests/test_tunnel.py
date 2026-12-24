@@ -12,7 +12,8 @@ from typing import Any
 
 import pytest
 
-from podctl import request_log, tunnel, usage
+from podctl.tunnel import request_log, usage
+from podctl.tunnel import proxy as tunnel
 
 Proxy = tuple[int, list[str]]  # port, log lines
 

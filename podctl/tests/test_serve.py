@@ -9,7 +9,7 @@ from decimal import Decimal
 import pytest
 import responses
 
-from podctl import serve
+from podctl.serving import serve
 from podctl.credentials import CredentialResolver, EnvSource
 from podctl.models import Kind, Shape
 from podctl.providers.runpod import API_BASE, RunPodProvider

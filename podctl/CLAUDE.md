@@ -14,7 +14,7 @@ Library plus a thin click CLI. Logic goes in the library, and `cli` only parses,
   and the orchestrator depends on it, so treat field names as an API.
 - **Local state** (`serve.json`) goes through `state.py`, which locks and replaces the file. It
   holds pod API keys: pass them in the environment or a 0600 file, never on a command line.
-- **Presets** live in `presets.json`. Mark a context size as estimated unless it was measured.
+- **Presets** live in `serving/presets.json`. Mark a context size as estimated unless it was measured.
 - **Pod scripts** in `scripts/` must pass shellcheck and run in images without Python.
 
 Try things without spending money:

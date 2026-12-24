@@ -18,10 +18,11 @@ from pathlib import Path
 import pytest
 from fake_pod import SSH, Stub, alive, model_server, wait_until, write_command, write_config
 
-from podctl import ssh_forward, workload
+from podctl import workload
 from podctl.providers.base import ProviderError
-from podctl.ssh_forward import SSHForward, open_tunnel
-from podctl.tunnel import TunnelProxy, free_port
+from podctl.tunnel import ssh_forward
+from podctl.tunnel.ssh_forward import SSHForward, open_tunnel
+from podctl.tunnel.proxy import TunnelProxy, free_port
 from podctl.workload import SSHTarget
 
 SSHD = "/usr/sbin/sshd"

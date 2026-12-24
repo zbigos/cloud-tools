@@ -7,7 +7,7 @@ import http.client
 import json
 from dataclasses import dataclass
 
-from .providers.base import ProviderError
+from ..providers.base import ProviderError
 
 PREFLIGHT_TIMEOUT = 180.0  # the first request can wait behind another client's long prompt
 

@@ -6,7 +6,7 @@ fed back as history that the model then imitates. Three in a row fail the job,
 so a false alarm is expensive too: tables, matrices, JSON closers, SVG and CSV
 all repeat themselves and are fine.
 
-:func:`find_loop` in ``agent_protocol.py`` decides which text is checked how.
+:func:`find_loop` in ``protocol.py`` decides which text is checked how.
 """
 
 from __future__ import annotations

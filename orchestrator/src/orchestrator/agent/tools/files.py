@@ -1,26 +1,24 @@
 """The ``write_file`` and ``read_file`` tools.
 
 ``ctx.state["verified_reads"]`` lists the files an agent has read since it last
-wrote them. ``validate`` refuses any other file (see ``agent_review.py``).
+wrote them. ``validate`` refuses any other file (see ``toolkit.py``).
 """
 
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Any
 
-from .protocol import MAX_TOOL_OUTPUT_CHARS
-from ..paths import resolve_guest
-from ..schema import Job
-from ..store import JobStore
+from ...paths import resolve_guest
+from ..protocol import MAX_TOOL_OUTPUT_CHARS
+from .context import ToolContext
 
 # Part of the result that is not content: names, numbers and the note.
 _OVERHEAD_CHARS = 600
 
 
-def write_file(store: JobStore, job: Job, workspace: Path, args: dict[str, Any]) -> dict[str, Any]:
-    target, name = resolve_guest(workspace, args["path"])
+def write_file(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    target, name = resolve_guest(ctx.workspace, args["path"])
     content = str(args["content"])
     if target.exists() and not target.is_file():  # opening a FIFO would hang
         return {"error": f"not a regular file: {name}"}
@@ -28,9 +26,9 @@ def write_file(store: JobStore, job: Job, workspace: Path, args: dict[str, Any])
     with target.open("a" if args.get("append") else "w", encoding="utf-8") as fh:
         fh.write(content)
     # What was read before this write no longer counts as a read-back.
-    ctx = store.get_ml_context(job.id)
-    ctx.state["verified_reads"] = [p for p in ctx.state.get("verified_reads", []) if p != name]
-    store.set_ml_context(job.id, ctx)
+    context = ctx.store.get_ml_context(ctx.job.id)
+    context.state["verified_reads"] = [p for p in context.state.get("verified_reads", []) if p != name]
+    ctx.store.set_ml_context(ctx.job.id, context)
     result: dict[str, Any] = {"ok": True, "path": name, "bytes": len(content.encode()),
                               "append": bool(args.get("append"))}
     if len(content) > 12000:
@@ -42,7 +40,7 @@ def write_file(store: JobStore, job: Job, workspace: Path, args: dict[str, Any])
     return result
 
 
-def read_file(store: JobStore, job: Job, workspace: Path, args: dict[str, Any]) -> dict[str, Any]:
+def read_file(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """One page of a text file, in whole lines.
 
     ``start_line`` counts from 0; ``offset`` is an alias, because models guess
@@ -51,7 +49,7 @@ def read_file(store: JobStore, job: Job, workspace: Path, args: dict[str, Any]) 
     and ``next_start_line``, plus ``next_start_char`` if the page ends inside
     a line that is too long for one result.
     """
-    target, name = resolve_guest(workspace, args["path"])
+    target, name = resolve_guest(ctx.workspace, args["path"])
     if not target.is_file():
         return {"error": f"no such file: {name}"}
     try:
@@ -61,11 +59,11 @@ def read_file(store: JobStore, job: Job, workspace: Path, args: dict[str, Any]) 
         limit = max(1, int(limit)) if limit is not None else None
     except (TypeError, ValueError):
         return {"error": "start_line / offset / start_char / max_lines must be integers"}
-    ctx = store.get_ml_context(job.id)
-    verified = list(ctx.state.get("verified_reads", []))
+    context = ctx.store.get_ml_context(ctx.job.id)
+    verified = list(context.state.get("verified_reads", []))
     if name not in verified:
-        ctx.state["verified_reads"] = [*verified, name]
-        store.set_ml_context(job.id, ctx)
+        context.state["verified_reads"] = [*verified, name]
+        ctx.store.set_ml_context(ctx.job.id, context)
     text = target.read_text(encoding="utf-8", errors="replace")
     lines = text.splitlines(keepends=True)
     budget = MAX_TOOL_OUTPUT_CHARS - _OVERHEAD_CHARS - _json_length(name)

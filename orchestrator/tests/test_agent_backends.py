@@ -67,3 +67,83 @@ def test_temperature_is_only_sent_when_set(monkeypatch: pytest.MonkeyPatch) -> N
 def test_the_daemon_flag_defaults_to_the_servers_setting() -> None:
     assert build_parser().parse_args([]).agent_temperature is None
     assert build_parser().parse_args(["--agent-temperature", "0.2"]).agent_temperature == 0.2
+
+
+def test_http_backend_forwards_tool_message_name(monkeypatch):
+
+    seen = {}
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()
+
+    def fake_urlopen(req, timeout=None):
+        seen["payload"] = json.loads(req.data.decode())
+        return FakeResponse()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    reply = HttpChatBackend("http://127.0.0.1:9").complete(
+        [ChatMessage("tool", '{"ok": true}', name="send_message")], model="m")
+    assert reply.content == "ok" and reply.reasoning is None
+    assert seen["payload"]["messages"] == [
+        {"role": "tool", "content": '{"ok": true}', "name": "send_message"}]
+    # Raw-text mode sidesteps llama-server's peg-native reasoning parser.
+    assert seen["payload"]["reasoning_format"] == "none"
+
+
+def test_http_backend_retries_5xx(monkeypatch):
+
+    attempts = []
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps({"choices": [{"message": {"content": "recovered"}}]}).encode()
+
+    def fake_urlopen(req, timeout=None):
+        attempts.append(1)
+        if len(attempts) < 2:
+            raise urllib.error.HTTPError(req.full_url, 500, "boom", {}, None)
+        return FakeResponse()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr("orchestrator.agent.backends.time.sleep", lambda s: None)
+    assert HttpChatBackend("http://127.0.0.1:9").complete(
+        [ChatMessage("user", "hi")]).content == "recovered"
+    assert len(attempts) == 2
+
+
+def test_http_backend_captures_reasoning_content(monkeypatch):
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps({"choices": [{"message": {
+                "content": '{"final": "done"}',
+                "reasoning_content": "thinking about it"}}],
+                "usage": {"prompt_tokens": 12345, "completion_tokens": 42,
+                          "total_tokens": 12387}}).encode()
+
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        lambda req, timeout=None: FakeResponse())
+    reply = HttpChatBackend("http://127.0.0.1:9").complete(
+        [ChatMessage("user", "hi")])
+    assert reply.content == '{"final": "done"}'
+    assert reply.reasoning == "thinking about it"
+    assert reply.prompt_tokens == 12345 and reply.completion_tokens == 42

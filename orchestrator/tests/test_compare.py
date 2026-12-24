@@ -12,14 +12,15 @@ import pytest
 
 from orchestrator import JobStore
 from orchestrator.agent import run_totals
-from orchestrator.agent.runtime import AgentRuntime, BackendReply
+from orchestrator.agent.backends import BackendReply
+from orchestrator.agent.runtime import AgentRuntime
 from orchestrator.cookbook import synthetic
 from orchestrator.cookbook.cli import main
 from orchestrator.cookbook import eval_runs
 from orchestrator.ml import ChatMessage, MLContext, MLJobSpec
 from orchestrator.notifications import Router
 from prompt_helpers import EXPERIMENTS
-from test_agent import FakeSandbox
+from agent_helpers import FakeSandbox
 
 
 def words(page: dict[str, Any], section: int, line: int) -> list[dict[str, Any]]:

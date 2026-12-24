@@ -14,36 +14,21 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from ..cpu_jobs import files as cpu_files
-from .protocol import truncate
-from ..cpu import CPUJobSpec
-from ..ml import MLJobSpec
-from ..paths import resolve_guest, safe_copy_tree
-from ..money.pools import cost_info
-from ..schema import Job, JobKind, JobStatus, LifetimeMode
-from ..store import JobNotFoundError, JobStore
-
-# MLJobSpec.allowed_tools may use the older short name for spawning.
-TOOL_ALIASES = {"cpu_job": "spawn_cpu_job", "ml_job": "spawn_ml_job"}
-
-# How many ML generations below a root job may spawn further ML jobs:
-# root -> child -> grandchild is allowed; the grandchild may not spawn.
-MAX_ML_SPAWN_DEPTH = 2
-
-# Longest wait inside one job_status call.
-MAX_WAIT_S = 60.0
-# Leaves room for the other fields within the size limit of a tool result.
-MAX_SUMMARY_CHARS = 5000
+from ...cpu import CPUJobSpec
+from ...cpu_jobs import files as cpu_files
+from ...ml import MLJobSpec
+from ...money.pools import cost_info
+from ...paths import resolve_guest, safe_copy_tree
+from ...schema import Job, JobKind, JobStatus, LifetimeMode
+from ...store import JobNotFoundError, JobStore
+from ..protocol import truncate
+from .aliases import canonical_tools
+from .context import ToolContext
 
 # The rest of MLJobSpec is for the host: context.state in particular tells
 # the cookbook staging hook which host files to copy.
 ML_SPEC_KEYS = ("prompt", "model", "system_prompt", "max_turns",
                 "max_trajectory_attachments", "allowed_tools")
-
-
-def canonical_tools(tools: Iterable[str]) -> tuple[str, ...]:
-    """Tool names with aliases resolved, in order, without duplicates."""
-    return tuple(dict.fromkeys(TOOL_ALIASES.get(t, t) for t in tools))
 
 
 def child_tools(job: Job, requested: object, known: Iterable[str]) -> tuple[str, ...]:
@@ -61,8 +46,8 @@ def child_tools(job: Job, requested: object, known: Iterable[str]) -> tuple[str,
     return wanted
 
 
-def spawn_ml_job(store: JobStore, workspace: Path, job: Job, args: dict[str, Any],
-                 known_tools: Iterable[str]) -> dict[str, Any]:
+def spawn_ml_job(ctx: ToolContext, args: dict[str, Any], *, max_depth: int) -> dict[str, Any]:
+    store, job = ctx.store, ctx.job
     assert isinstance(job.spec, MLJobSpec)  # only agents spawn
     spec_dict = args.get("spec")
     if not isinstance(spec_dict, dict):
@@ -80,20 +65,20 @@ def spawn_ml_job(store: JobStore, workspace: Path, job: Job, args: dict[str, Any
         if "prompt" in spec_dict:
             return {"error": "spawn_ml_job: pass prompt_file or spec.prompt, not both"}
         try:
-            target, _ = resolve_guest(workspace, prompt_file)
+            target, _ = resolve_guest(ctx.workspace, prompt_file)
             if not target.is_file():
                 raise FileNotFoundError("no such file")
             spec_dict["prompt"] = target.read_text(encoding="utf-8")
         except (OSError, ValueError) as e:
             return {"error": f"cannot read prompt_file {prompt_file!r}: {e}"}
     try:
-        spec_dict["allowed_tools"] = child_tools(job, spec_dict.get("allowed_tools"), known_tools)
+        spec_dict["allowed_tools"] = child_tools(job, spec_dict.get("allowed_tools"), ctx.known_tools)
         # The variant is the operator's choice, so children always inherit it.
         ml_spec = replace(MLJobSpec.from_dict(spec_dict), prompt_variant=job.spec.prompt_variant)
     except Exception as e:
         return {"error": f"invalid MLJobSpec: {e}"}
-    if ml_depth(store, job) >= MAX_ML_SPAWN_DEPTH:
-        return {"error": f"ML spawn depth cap reached ({MAX_ML_SPAWN_DEPTH}); "
+    if ml_depth(store, job) >= max_depth:
+        return {"error": f"ML spawn depth cap reached ({max_depth}); "
                          "this job may not spawn further ML jobs"}
     # The child has its own isolated workspace, so there is nothing to
     # stage; the parent's prompt is the only channel to it.
@@ -102,7 +87,8 @@ def spawn_ml_job(store: JobStore, workspace: Path, job: Job, args: dict[str, Any
     return {"ok": True, "job_id": child.id, "name": child.name, "status": child.status.value}
 
 
-def spawn_cpu_job(store: JobStore, workspace: Path, job: Job, args: dict[str, Any]) -> dict[str, Any]:
+def spawn_cpu_job(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    store, job = ctx.store, ctx.job
     spec_dict = args.get("spec")
     if not isinstance(spec_dict, dict):
         return {"error": "spawn_cpu_job requires args.spec, a CPUJobSpec JSON object"}
@@ -115,7 +101,7 @@ def spawn_cpu_job(store: JobStore, workspace: Path, job: Job, args: dict[str, An
                          "are paid from a budget and always end. Leave lifetime out"}
     job_id = uuid.uuid4().hex
     try:
-        cpu_spec, skipped = cpu_files.stage_files(cpu_spec, job_id, workspace.parent)
+        cpu_spec, skipped = cpu_files.stage_files(cpu_spec, job_id, ctx.workspace.parent)
     except (OSError, ValueError) as e:
         return {"error": f"spawn_cpu_job: {e}. Paths must be relative to your workspace "
                          "and stay inside it"}
@@ -129,16 +115,20 @@ def spawn_cpu_job(store: JobStore, workspace: Path, job: Job, args: dict[str, An
     return result
 
 
-def job_status(store: JobStore, job: Job, args: dict[str, Any]) -> dict[str, Any]:
+def job_status(ctx: ToolContext, args: dict[str, Any], *, max_wait_s: float,
+               summary_chars: int) -> dict[str, Any]:
     """Status of a child of ``job``, with its final summary once it succeeded.
 
-    ``wait_s`` blocks inside the tool instead of burning a turn per poll.
+    ``wait_s`` blocks inside the tool instead of burning a turn per poll, for up to
+    ``max_wait_s``. ``summary_chars`` leaves room for the other fields within the size limit
+    of a tool result.
     """
+    store, job = ctx.store, ctx.job
     child = store.get_job(str(args.get("job_id", "")))  # JobNotFoundError -> tool error
     if child.parent_job_id != job.id:
         return {"error": f"job {child.id} is not a child of this agent job"}
     try:
-        waited = max(0.0, min(MAX_WAIT_S, float(args.get("wait_s", 0) or 0)))
+        waited = max(0.0, min(max_wait_s, float(args.get("wait_s", 0) or 0)))
     except (TypeError, ValueError):
         return {"error": "wait_s must be a number"}
     if waited and not child.is_terminal:
@@ -151,7 +141,7 @@ def job_status(store: JobStore, job: Job, args: dict[str, Any]) -> dict[str, Any
               "instance_id": child.instance_id, "error": child.error,
               "waited_s": waited, **cost_info(store, child)}
     if child.kind is JobKind.ML and child.status is JobStatus.SUCCEEDED:
-        result["summary"] = truncate(store.get_ml_context(child.id).summary or "", MAX_SUMMARY_CHARS)
+        result["summary"] = truncate(store.get_ml_context(child.id).summary or "", summary_chars)
     return result
 
 

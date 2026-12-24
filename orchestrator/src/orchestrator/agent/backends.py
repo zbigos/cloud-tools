@@ -22,7 +22,7 @@ class BackendReply:
     ``content`` instead, and ``reasoning`` stays ``None``. The server's
     ``usage`` block, when present, gives the *real* prompt/completion
     token counts -- the runtime records all of it in the job's
-    persisted trace (see ``AgentRuntime._record_trace``) so a run can
+    persisted trace (see ``turn_log.py``) so a run can
     be inspected after the fact from the database alone.
     """
 
@@ -110,7 +110,7 @@ class HttpChatBackend:
     # "does not match the expected peg-native format" when a reasoning
     # model's generation doesn't follow its chat-template channel
     # structure -- reliably so on long tasks. Asking for raw text and
-    # extracting the JSON ourselves (see agent_protocol) sidesteps it.
+    # extracting the JSON ourselves (see protocol.py) sidesteps it.
     reasoning_format: str | None = "none"
 
     def complete(self, messages: list[ChatMessage], *, model: str | None = None,

@@ -37,6 +37,8 @@ GIB = 1024 ** 3
 
 @dataclass
 class ExecResult:
+    """How a command ended. ``returncode`` is -1 if it was stopped at its timeout."""
+
     returncode: int
     stdout: str
     stderr: str
@@ -176,6 +178,7 @@ class BwrapSandbox:
         return argv
 
     def exec(self, command: str, *, timeout_s: float = 60.0) -> ExecResult:
+        """See :meth:`Sandbox.exec`. Long output loses its middle, see :class:`SandboxLimits`."""
         proc = subprocess.Popen(
             self._argv(command), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, start_new_session=True)

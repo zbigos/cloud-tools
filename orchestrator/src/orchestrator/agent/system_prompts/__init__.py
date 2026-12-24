@@ -1,6 +1,6 @@
 """System-prompt variants kept beside the original for A/B tests.
 
-Variant "a" lives in ``agent.py``. Any other variant is two files here:
+Variant "a" lives in ``prompt_builder.py``, with its tool docs in ``tools/registry.py``. Any other variant is two files here:
 
 - ``<variant>.md``: the prompt around the tools, with a ``{tools}`` line;
 - ``<variant>_tools.md``: one ``## <tool name>`` section per tool.

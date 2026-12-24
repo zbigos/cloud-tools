@@ -123,9 +123,10 @@ def test_pretty_decodes_json_escapes_and_indents():
 
 def test_job_page_shows_reasoning_trace(client):
     app, port = client
-    from orchestrator.agent.runtime import AgentRuntime, BackendReply
+    from orchestrator.agent.backends import BackendReply
+    from orchestrator.agent.runtime import AgentRuntime
     from orchestrator.notifications import Router
-    from test_agent import FakeSandbox
+    from agent_helpers import FakeSandbox
 
     class _Backend:
         def complete(self, messages, *, model=None, job_id=None):

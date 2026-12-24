@@ -7,7 +7,7 @@ import pytest
 from agent_helpers import Agent, Prepare, call
 
 from orchestrator import Job
-from orchestrator.agent.runtime import StageContext
+from orchestrator.agent import StageContext
 
 
 @pytest.fixture

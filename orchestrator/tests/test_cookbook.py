@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from orchestrator import JobStore
-from orchestrator.agent.runtime import AgentRuntime, ScriptedBackend
+from orchestrator.agent import AgentRuntime, ScriptedBackend
 from orchestrator.cookbook import prompts as prompt_lib
 from orchestrator.cookbook import synthetic
 from orchestrator.cookbook.driver import (
@@ -17,7 +17,7 @@ from orchestrator.cookbook.staging import prepare_hook, stage_state, toolkit_dir
 from orchestrator.ml import ChatMessage, MLContext, MLJobSpec
 from orchestrator.notifications import Router
 from orchestrator.schema import JobStatus
-from test_agent import FakeSandbox
+from agent_helpers import FakeSandbox
 
 
 def _has_pil() -> bool:
@@ -383,7 +383,7 @@ class _StageBackend:
         self._turns: dict[str, int] = {}
 
     def complete(self, messages, *, model=None, job_id=None):
-        from orchestrator.agent.runtime import BackendReply
+        from orchestrator.agent.backends import BackendReply
         self.calls.append(list(messages))
         turn = self._turns.get(job_id or "", 0)
         self._turns[job_id or ""] = turn + 1

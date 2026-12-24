@@ -33,27 +33,9 @@ mypy_path = [
 module = ["cv2.*"]
 follow_imports = "skip"
 
-# Ratchet: modules that do not meet the rules above yet. A module may only leave this
-# list, never join it. New files are typed from the start. Two entries, so that modules
-# that lack only annotations keep every other check:
-# 1. Missing annotations, checked otherwise.
+# Ratchet: modules that do not meet the rules above yet. The list may only shrink.
 [[tool.mypy.overrides]]
 module = [
-    "podctl.cli",
-    "podctl.providers.base",
-    "podctl.providers.fake",
-    "podctl.providers.runpod",
-    "podctl.serve",
-    "podctl.tunnel",
-    "podctl.workload",
-]
-disallow_untyped_defs = false
-disallow_incomplete_defs = false
-
-# 2. Existing type errors, not checked at all.
-[[tool.mypy.overrides]]
-module = [
-    "orchestrator.agent.runtime",
     "orchestrator.cli",
     "orchestrator.cloudctl.main",
     "orchestrator.server",

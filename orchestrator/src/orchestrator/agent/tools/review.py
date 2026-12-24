@@ -22,7 +22,8 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
-from ..paths import resolve_guest
+from ...paths import resolve_guest
+from .context import ToolContext
 
 # validate.py has the same list; it runs on its own and cannot import this one.
 PROMOTION_KEYS = ("recipe", "section", "line", "word_index", "text", "reason", "crop")
@@ -99,12 +100,12 @@ def _entry_problems(entry: object, data: Any, workspace: Path, made: Collection[
     return problems
 
 
-def find_uncertain(workspace: Path, args: dict[str, Any]) -> dict[str, Any]:
+def find_uncertain(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     """The uncertain words of a transcription JSON, and how many have each status.
 
     Text-only stages need them without paging through the whole file.
     """
-    target, name = resolve_guest(workspace, args.get("path"))
+    target, name = resolve_guest(ctx.workspace, args.get("path"))
     if not target.is_file():
         return {"error": f"no such file: {name}"}
     data = json.loads(target.read_text(encoding="utf-8"))

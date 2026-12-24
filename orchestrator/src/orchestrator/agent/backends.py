@@ -22,7 +22,7 @@ class BackendReply:
     ``content`` instead, and ``reasoning`` stays ``None``. The server's
     ``usage`` block, when present, gives the *real* prompt/completion
     token counts -- the runtime records all of it in the job's
-    persisted trace (see ``AgentRuntime._record_trace``) so a run can
+    persisted trace (see ``turn_log.py``) so a run can
     be inspected after the fact from the database alone.
     """
 
@@ -33,6 +33,8 @@ class BackendReply:
 
 
 class ChatBackend(Protocol):
+    """Anything that can answer a conversation. An exception from it fails the job."""
+
     def complete(self, messages: list[ChatMessage], *, model: str | None = None,
                  job_id: str | None = None) -> BackendReply:
         """Return the model's raw reply for the given conversation."""
@@ -110,11 +112,16 @@ class HttpChatBackend:
     # "does not match the expected peg-native format" when a reasoning
     # model's generation doesn't follow its chat-template channel
     # structure -- reliably so on long tasks. Asking for raw text and
-    # extracting the JSON ourselves (see agent_protocol) sidesteps it.
+    # extracting the JSON ourselves (see protocol.py) sidesteps it.
     reasoning_format: str | None = "none"
 
     def complete(self, messages: list[ChatMessage], *, model: str | None = None,
                  job_id: str | None = None) -> BackendReply:
+        """Send the conversation, with images as data URIs. Blocks for as long as the model takes.
+
+        A dropped connection or a 5xx is tried three times, a timeout twice. Then, and on
+        a 4xx or an answer without a message, it raises ``RuntimeError``.
+        """
         payload: dict[str, Any] = {
             "model": model or "glimmer-1.5",
             # Tool results must carry their name: llama.cpp's chat template
@@ -188,6 +195,7 @@ class ScriptedBackend:
 
     def complete(self, messages: list[ChatMessage], *, model: str | None = None,
                  job_id: str | None = None) -> BackendReply:
+        """The next canned reply; ``calls`` keeps what was sent. ``RuntimeError`` when none is left."""
         self.calls.append(list(messages))
         if self._index >= len(self.replies):
             raise RuntimeError("ScriptedBackend: no more canned replies")

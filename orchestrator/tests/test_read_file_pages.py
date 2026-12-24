@@ -1,4 +1,4 @@
-"""Paging through files with read_file."""
+"""write_file, and paging through files with read_file."""
 
 from __future__ import annotations
 
@@ -8,8 +8,9 @@ from typing import Any
 
 import pytest
 
-from agent_helpers import Agent, call
+from agent_helpers import Agent, call, ml_job, scripted_runtime
 from orchestrator.agent.protocol import MAX_TOOL_OUTPUT_CHARS
+from orchestrator.schema import JobStatus
 
 
 def read(tmp_path: Path, text: str, **args: Any) -> dict[str, Any]:
@@ -53,3 +54,40 @@ def test_following_the_hints_reads_everything_once(tmp_path: Path, text: str) ->
             break
         args = {"start_line": result["next_start_line"], "start_char": result.get("next_start_char", 0)}
     assert "".join(pages) == text
+
+
+def test_write_file_append_mode(tmp_path: Path) -> None:
+    replies = [
+        json.dumps({"tool": "write_file",
+                    "args": {"path": "big.py", "content": "line1\n"}}),
+        json.dumps({"tool": "write_file",
+                    "args": {"path": "big.py", "content": "line2\n", "append": True}}),
+        json.dumps({"final": "built"}),
+    ]
+    store, backend, runtime = scripted_runtime(tmp_path, replies)
+    job = ml_job(store)
+    assert runtime.run(job.id).status is JobStatus.SUCCEEDED
+    assert (tmp_path / "agents" / job.id / "workspace" / "big.py").read_text() \
+        == "line1\nline2\n"
+
+
+def test_read_file_offset_alias_and_truncation_hint(tmp_path: Path) -> None:
+    replies = [
+        json.dumps({"tool": "write_file", "args": {
+            "path": "big.txt", "content": "\n".join(f"line {i}" for i in range(2000))}}),
+        json.dumps({"tool": "read_file", "args": {"path": "big.txt"}}),
+        json.dumps({"tool": "read_file",
+                    "args": {"path": "big.txt", "offset": 100}}),
+        json.dumps({"final": "paged through it"}),
+    ]
+    store, backend, runtime = scripted_runtime(tmp_path, replies)
+    job = ml_job(store)
+    assert runtime.run(job.id).status is JobStatus.SUCCEEDED
+    results = [m for m in store.get_ml_context(job.id).messages
+               if m.name == "read_file"]
+    assert len(results) == 2
+    first = json.loads(results[0].content)
+    assert first["truncated"] is True and first["total_chars"] > 8000
+    assert first["next_start_line"] > 0
+    second = json.loads(results[1].content)
+    assert second["start_line"] == 100 and "line 100" in second["content"]

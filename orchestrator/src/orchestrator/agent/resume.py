@@ -29,6 +29,7 @@ def grant_new_turns(store: JobStore, job_id: str) -> None:
 
 
 def turns_used(ctx: MLContext) -> int:
+    """Every model turn of the job so far, over all its runs. Discarded replies count too."""
     if TURNS_USED in ctx.state:
         return int(ctx.state[TURNS_USED])
     trace = ctx.state.get("trace") or [{}]  # contexts from before the count was kept
@@ -58,6 +59,7 @@ class AgentSession:
 
     @property
     def turns_counted(self) -> int:
+        """The turns that count towards ``max_turns``: those since the operator last resumed the job."""
         return self.turn - self._forgiven
 
     def is_over(self, job: Job) -> bool:

@@ -3,14 +3,14 @@ import json
 import pytest
 
 from orchestrator import JobStore
-from orchestrator.agent.runtime import BackendReply
+from orchestrator.agent.backends import BackendReply
 from orchestrator.cloudctl.main import main
 from orchestrator.ml import MLJobSpec
 from orchestrator.schema import JobStatus
 from orchestrator.server import OrchestratorApp
 from orchestrator.agent.runtime import AgentRuntime
 from orchestrator.notifications import Router
-from test_agent import FakeSandbox
+from agent_helpers import FakeSandbox
 
 
 @pytest.fixture

@@ -22,7 +22,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "orchestrator" / "src"))
 
 from orchestrator import JobStore
-from orchestrator.agent import AgentRuntime, BwrapSandbox, ScriptedBackend, sandbox_available
+from orchestrator.agent import AgentRuntime, ScriptedBackend
+from orchestrator.agent.sandbox import BwrapSandbox, sandbox_available
 from orchestrator.cpu import CPUJobSpec
 from orchestrator.ml import MLJobSpec
 from orchestrator.notifications import Router

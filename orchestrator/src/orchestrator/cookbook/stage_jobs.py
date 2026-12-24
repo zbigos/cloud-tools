@@ -8,7 +8,7 @@ import shutil
 import time
 from pathlib import Path
 
-from ..agent.prompt_builder import build_system_prompt
+from ..agent import build_system_prompt
 from ..ml import MLContext, MLJobSpec
 from ..paths import resolve_inside
 from ..schema import Job, JobStatus, TERMINAL_STATUSES
@@ -91,6 +91,7 @@ def stage_job(cfg: DriverConfig, *, stage: str, stem: str, scan: Path,
 
 
 def wait(cfg: DriverConfig, job_id: str) -> Job:
+    """Poll until the daemon has finished the job, however it ended."""
     if cfg.waiter is not None:
         return cfg.waiter(cfg.store, job_id)
     while True:
@@ -101,10 +102,12 @@ def wait(cfg: DriverConfig, job_id: str) -> Job:
 
 
 def workspace(cfg: DriverConfig, job_id: str) -> Path:
+    """Where the job's agent works, on the host."""
     return cfg.agents_root / job_id / "workspace"
 
 
 def collect(cfg: DriverConfig, job_id: str, rel: str, dest: Path) -> Path:
+    """Copy one file out of a job's workspace. Raises ``StageFailed`` if the agent didn't write it."""
     src = resolve_inside(workspace(cfg, job_id), rel)  # never a symlink out of it
     if not src.is_file():
         raise StageFailed(
@@ -115,6 +118,7 @@ def collect(cfg: DriverConfig, job_id: str, rel: str, dest: Path) -> Path:
 
 
 def collect_any(cfg: DriverConfig, job_id: str, rels: list[str], dest: Path) -> Path:
+    """Like :func:`collect`, for the first of several names that exists."""
     for rel in rels:
         if (workspace(cfg, job_id) / rel).is_file():
             return collect(cfg, job_id, rel, dest)
@@ -124,6 +128,7 @@ def collect_any(cfg: DriverConfig, job_id: str, rels: list[str], dest: Path) -> 
 
 
 def run_stage(cfg: DriverConfig, job: Job) -> Job:
+    """Wait for a stage's job. Raises ``StageFailed`` unless it succeeded."""
     done = wait(cfg, job.id)
     if done.status is not JobStatus.SUCCEEDED:
         raise StageFailed(

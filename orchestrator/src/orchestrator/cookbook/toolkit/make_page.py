@@ -43,6 +43,7 @@ if TYPE_CHECKING:
 
 
 def build(data: Transcription) -> str:
+    """The whole page as HTML."""
     title = derive_title(data)
     page_label = data.get("page_label", "strona 1")
     page_id = data.get("page_id") or slugify(page_label)
@@ -116,6 +117,7 @@ def build(data: Transcription) -> str:
 
 
 def main(argv: list[str]) -> int:
+    """Returns 2 if the arguments are wrong."""
     if len(argv) != 3:
         print(f"usage: {argv[0]} INPUT.json OUTPUT.html", file=sys.stderr)
         return 2

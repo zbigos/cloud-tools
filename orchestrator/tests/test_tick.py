@@ -14,8 +14,8 @@ import pytest
 from agent_helpers import FakeSandbox
 
 from orchestrator import ChatMessage, Job, JobStatus, JobStore, MLJobSpec, Pod, PodSpec
+from orchestrator.agent import AgentRuntime
 from orchestrator.agent.backends import BackendReply
-from orchestrator.agent.runtime import AgentRuntime
 from orchestrator.heartbeat import TICK_KEY
 from orchestrator.web.pages import render_dashboard
 from orchestrator.server import OrchestratorApp, make_server
@@ -34,7 +34,7 @@ def port(app: OrchestratorApp) -> Iterator[int]:
     server = make_server(app, port=0)
     threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
     yield server.server_port
-    server._stop.set()  # type: ignore[attr-defined]
+    server.stop_ticking.set()
     server.shutdown()
     server.server_close()
 

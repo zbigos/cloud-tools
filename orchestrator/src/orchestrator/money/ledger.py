@@ -23,6 +23,8 @@ STOP_GRACE = timedelta(minutes=5)
 
 
 class RunState(str, enum.Enum):
+    """Where a CPU job's pod is. Only LIVE and CLOSING can cost money."""
+
     WAITING = "waiting"  # queued: nothing started, or an attempt failed before there was a pod
     LIVE = "live"        # started: a pod exists or may exist, and podctl is (or was) driving it
     CLOSING = "closing"  # the job is settled but its pod isn't confirmed gone, so it still counts
@@ -31,6 +33,8 @@ class RunState(str, enum.Enum):
 
 @dataclass(frozen=True)
 class CpuRun:
+    """One row of the ledger. A second attempt at the job reuses the row and adds to ``prior_usd``."""
+
     job_id: str
     budget_job_id: str | None = None      # the topmost agent, which holds the budget; None: no budget
     state: RunState = RunState.WAITING
@@ -49,13 +53,16 @@ class CpuRun:
 
     @property
     def is_open(self) -> bool:
+        """May its pod be billing right now?"""
         return self.state in (RunState.LIVE, RunState.CLOSING)
 
     @property
     def pod_name(self) -> str:
+        """Unique per attempt, so that a pod can be found in ``podctl ls`` without knowing its id."""
         return f"orch-{self.job_id[:12]}-{self.attempts}"
 
     def spent(self, now: datetime) -> float:
+        """Dollars up to ``now``, earlier attempts included. Storage isn't counted."""
         if self.started_at is None or self.rate_per_hr is None:
             return self.prior_usd
         end = self.ended_at or now
@@ -90,6 +97,8 @@ def _from_row(row: sqlite3.Row) -> CpuRun:
 
 
 class Ledger:
+    """Reads and writes the ``cpu_runs`` table. Each change is one transaction."""
+
     def __init__(self, store: _Database) -> None:
         self._store = store
 
@@ -98,9 +107,11 @@ class Ledger:
             return [_from_row(r) for r in conn.execute(f"SELECT * FROM cpu_runs WHERE {where}", tuple(params))]
 
     def get(self, job_id: str) -> CpuRun | None:
+        """The job's row. None if nobody ever tried to start the job."""
         return next(iter(self._query("job_id = ?", (job_id,))), None)
 
     def ensure(self, job_id: str, budget_job_id: str | None) -> CpuRun:
+        """The job's row, created if there is none. An existing row keeps its budget."""
         with self._store._connect() as conn:
             conn.execute("INSERT OR IGNORE INTO cpu_runs(job_id, budget_job_id) VALUES(?, ?)", (job_id, budget_job_id))
             conn.commit()
@@ -119,6 +130,7 @@ class Ledger:
         return self._query("budget_job_id = ? ORDER BY started_at, job_id", (budget_job_id,))
 
     def update(self, job_id: str, **changes: object) -> CpuRun:
+        """Change some columns and return the new row. Raises ``ValueError`` for an unknown column."""
         if unknown := set(changes) - set(_COLUMNS):
             raise ValueError(f"no such ledger column: {sorted(unknown)}")
         assignments = ", ".join(f"{c} = ?" for c in changes)

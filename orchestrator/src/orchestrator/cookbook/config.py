@@ -34,6 +34,8 @@ class StageFailed(RuntimeError):
 
 @dataclass
 class DriverConfig:
+    """Where a run reads and writes, which model and prompts it uses, and what it skips."""
+
     store: JobStore
     owner_id: str = "operator"
     model: str = "glimmer-1.5-720kctx"
@@ -59,6 +61,8 @@ class DriverConfig:
 
 @dataclass
 class PageResult:
+    """How one page went. ``ok`` is False if a stage failed, and ``error`` then says why."""
+
     stem: str
     ok: bool
     error: str | None = None

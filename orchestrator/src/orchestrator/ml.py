@@ -1,4 +1,4 @@
-"""ML-agent job definitions."""
+"""Agent jobs: the definition, and the conversation (context) that a run resumes from."""
 
 from __future__ import annotations
 
@@ -17,13 +17,14 @@ from .schema import (
 )
 
 
-# "a" is the original wording and the default; the texts live in ``agent.py``
-# ("a") and ``system_prompts/`` (the others).
+# "a" is the original wording and the default. The texts are in ``agent/``.
 PROMPT_VARIANTS = ("a", "b")
 
 
 @dataclass(frozen=True)
 class ChatMessage:
+    """One message of an agent's conversation."""
+
     role: str  # system | user | assistant | tool
     content: str
     name: str | None = None
@@ -35,7 +36,7 @@ class ChatMessage:
     #           against the job's workspace before sending.
     #   wire:   {"url": "data:image/jpeg;base64,...", "media_type": "image/jpeg"}
     #           -- what HttpChatBackend serializes as an image_url part.
-    images: tuple[dict, ...] = ()
+    images: tuple[dict[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         if self.role not in ("system", "user", "assistant", "tool"):
@@ -49,11 +50,13 @@ class ChatMessage:
                     f"ChatMessage.images entries must be dicts with a 'path' or 'url' "
                     f"and a 'media_type', got {image!r}")
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
+        """The fields as JSON types."""
         return _jsonable(self)
 
     @classmethod
-    def from_dict(cls, data: dict) -> "ChatMessage":
+    def from_dict(cls, data: dict[str, Any]) -> "ChatMessage":
+        """Raises ``ValueError`` for unknown or missing fields."""
         _check_keys(data, {"role", "content", "name", "tool_call_id", "images",
                            "created_at"},
                     {"role", "content"}, "ChatMessage")
@@ -83,16 +86,20 @@ class MLContext:
 
     @classmethod
     def empty(cls, job_id: str | None = None) -> "MLContext":
+        """A context without messages."""
         return cls(job_id=job_id)
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
+        """The fields as JSON types."""
         return _jsonable(self)
 
     def to_json(self) -> str:
+        """What the store keeps. :meth:`from_json` reads it back."""
         return json.dumps(self.to_dict())
 
     @classmethod
-    def from_dict(cls, data: dict) -> "MLContext":
+    def from_dict(cls, data: dict[str, Any]) -> "MLContext":
+        """Raises ``ValueError`` for unknown fields. All fields are optional."""
         _check_keys(data, {"job_id", "messages", "summary", "state", "version"},
                     set(), "MLContext")
         return cls(job_id=data.get("job_id"),
@@ -103,6 +110,7 @@ class MLContext:
 
     @classmethod
     def from_json(cls, text: str) -> "MLContext":
+        """Like :meth:`from_dict`, from text."""
         return cls.from_dict(json.loads(text))
 
 
@@ -110,9 +118,9 @@ class MLContext:
 class MLJobSpec(JobSpec):
     """An agent job: a prompt for an ML model, plus how it may work.
 
-    The runner (later) serves ``model`` and drives an agent with
-    ``prompt`` / ``system_prompt``; ``allowed_tools`` declares what it may
-    use, e.g. ``("cpu_job",)`` to spawn CPU jobs as child jobs.
+    The agent runtime drives the agent with ``prompt`` / ``system_prompt``;
+    ``allowed_tools`` declares what it may use, e.g. ``("cpu_job",)`` to
+    spawn CPU jobs as child jobs. Empty means all tools.
     ``inputs`` are artifact ids (see the store) the job should receive.
 
     This is just the agent spec. Several ML jobs may share one serving pod,
@@ -141,6 +149,7 @@ class MLJobSpec(JobSpec):
 
     @property
     def kind(self) -> JobKind:
+        """Always ``JobKind.ML``."""
         return JobKind.ML
 
     def __post_init__(self) -> None:
@@ -158,14 +167,17 @@ class MLJobSpec(JobSpec):
             raise ValueError(f"prompt_variant must be one of {PROMPT_VARIANTS}, "
                              f"got {self.prompt_variant!r}")
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
+        """All fields as JSON types, defaults included."""
         return _jsonable(self)
 
     def to_json(self) -> str:
+        """What the store keeps. :meth:`from_json` reads it back."""
         return json.dumps(self.to_dict())
 
     @classmethod
-    def from_dict(cls, data: dict) -> "MLJobSpec":
+    def from_dict(cls, data: dict[str, Any]) -> "MLJobSpec":
+        """Raises ``ValueError`` for unknown or missing fields and bad values."""
         _check_keys(data,
                     {"prompt", "model", "system_prompt", "max_turns",
                      "max_trajectory_attachments", "allowed_tools",
@@ -186,4 +198,5 @@ class MLJobSpec(JobSpec):
 
     @classmethod
     def from_json(cls, text: str) -> "MLJobSpec":
+        """Like :meth:`from_dict`, from text."""
         return cls.from_dict(json.loads(text))

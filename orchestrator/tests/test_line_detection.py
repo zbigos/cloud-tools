@@ -16,7 +16,7 @@ from PIL import Image, ImageDraw, ImageStat
 from orchestrator import JobStore
 from orchestrator.cookbook import synthetic
 from orchestrator.cookbook.config import DriverConfig
-from orchestrator.cookbook.driver import run_prep
+from orchestrator.cookbook.host_steps import run_prep
 
 
 def prep(tmp_path: Path, scan: Path) -> dict[str, Any]:

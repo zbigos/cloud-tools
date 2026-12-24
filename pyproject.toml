@@ -32,13 +32,3 @@ mypy_path = [
 [[tool.mypy.overrides]]
 module = ["cv2.*"]
 follow_imports = "skip"
-
-# Ratchet: modules that do not meet the rules above yet. The list may only shrink.
-[[tool.mypy.overrides]]
-module = [
-    "orchestrator.cli",
-    "orchestrator.cloudctl.main",
-    "orchestrator.server",
-    "orchestrator.store.jobs",
-]
-ignore_errors = true

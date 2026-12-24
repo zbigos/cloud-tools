@@ -55,6 +55,7 @@ class GuardedHandler(BaseHTTPRequestHandler):
     """Checks every request, whatever its method, before a handler sees it."""
 
     def parse_request(self) -> bool:
+        """Called by the standard library for every request. False means it was answered here."""
         if not super().parse_request():
             return False
         reason = refusal(self.command, self.headers, getattr(self.server, "bind_host", ""))

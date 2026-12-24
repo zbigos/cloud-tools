@@ -123,7 +123,7 @@ def _v4_archived(conn: sqlite3.Connection) -> None:
 
 
 def _v5_cpu_runs(conn: sqlite3.Connection) -> None:
-    """The ledger of what CPU jobs cost; see ``ledger.py`` for what the columns mean."""
+    """The ledger of what CPU jobs cost; see ``money/ledger.py`` for what the columns mean."""
     _run(conn, """
 CREATE TABLE cpu_runs (
     job_id        TEXT PRIMARY KEY REFERENCES jobs(id),

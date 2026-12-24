@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from typing import Any
 
 from ..providers.base import ProviderError
 
@@ -82,7 +83,7 @@ def _load_presets() -> dict[str, ModelPreset]:
         entries = raw["presets"]
     except (OSError, ValueError, KeyError) as e:
         raise ProviderError(f"cannot load presets.json: {e}") from e
-    by_key: dict[str, dict] = {}
+    by_key: dict[str, dict[str, Any]] = {}
     for entry in entries:
         if not isinstance(entry, dict) or not entry.get("key"):
             raise ProviderError(f"bad preset entry in presets.json: {entry!r}")
@@ -107,7 +108,7 @@ def _load_presets() -> dict[str, ModelPreset]:
             base = resolve(entry["extends"], (*chain, key))
             # context/parallel/cache_ram are inherited too: a child that omits
             # one keeps the parent's instead of silently dropping it.
-            merged: dict = {f: getattr(base, f) for f in
+            merged: dict[str, Any] = {f: getattr(base, f) for f in
                             ("repo", "vram_gb", "disk_gb", "served_name", "args", "image",
                              "note", "engine", "files", "shape",
                              "context", "parallel", "cache_ram")}

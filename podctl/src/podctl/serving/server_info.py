@@ -6,6 +6,7 @@ from __future__ import annotations
 import http.client
 import json
 from dataclasses import dataclass
+from typing import Any
 
 from ..providers.base import ProviderError
 
@@ -18,7 +19,7 @@ class ServerFacts:
     context: int | None = None  # tokens one request may use
 
 
-def _request(port: int, method: str, path: str, *, api_key: str | None, body: dict | None = None,
+def _request(port: int, method: str, path: str, *, api_key: str | None, body: dict[str, Any] | None = None,
              timeout: float = 30) -> tuple[int, str]:
     # http.client ignores HTTP_PROXY, which must not see traffic to localhost
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
@@ -37,7 +38,7 @@ def _request(port: int, method: str, path: str, *, api_key: str | None, body: di
         conn.close()
 
 
-def _get_json(port: int, path: str, api_key: str | None) -> dict:
+def _get_json(port: int, path: str, api_key: str | None) -> dict[str, Any]:
     status, text = _request(port, "GET", path, api_key=api_key)
     if status == 401:
         raise ProviderError(_key_problem(api_key))

@@ -11,13 +11,13 @@ from .common import Ctx
 
 
 @click.group()
-def creds():
+def creds() -> None:
     """Inspect and store API keys (values are never printed)."""
 
 
 @creds.command("status")
 @click.pass_obj
-def creds_status(o: Ctx):
+def creds_status(o: Ctx) -> None:
     """Where each scope's key would come from."""
     res = o.cfg.resolver()
     click.echo(f"provider: {o.provider_name}   sources (in order): {', '.join(o.cfg.credential_sources)}")
@@ -31,7 +31,7 @@ def creds_status(o: Ctx):
 @creds.command("set")
 @click.argument("provider")
 @click.option("--scope", type=click.Choice([s.value for s in Scope]), required=True)
-def creds_set(provider, scope):
+def creds_set(provider: str, scope: str) -> None:
     """Store a key in the OS keyring (prompted, not echoed, not in shell history)."""
     value = getpass.getpass(f"{provider} {scope} key: ")
     if not value.strip():
@@ -43,6 +43,6 @@ def creds_set(provider, scope):
 @creds.command("delete")
 @click.argument("provider")
 @click.option("--scope", type=click.Choice([s.value for s in Scope]), required=True)
-def creds_delete(provider, scope):
+def creds_delete(provider: str, scope: str) -> None:
     KeyringSource().delete(provider, Scope(scope))
     click.echo("deleted")

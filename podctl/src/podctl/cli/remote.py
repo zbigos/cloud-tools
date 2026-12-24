@@ -20,7 +20,7 @@ from .pod_options import _build_spec, _spec_options
 @click.argument("instance_id")
 @click.option("--ssh-key", type=click.Path(path_type=Path))
 @click.pass_obj
-def ssh_cmd(o: Ctx, instance_id, ssh_key):
+def ssh_cmd(o: Ctx, instance_id: str, ssh_key: Path | None) -> None:
     """Interactive shell on an instance."""
     sys.exit(ssh.ssh_interactive(_target(o, instance_id, ssh_key)))
 

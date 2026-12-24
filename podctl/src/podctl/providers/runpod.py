@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
-from ..credentials import Scope
+from ..credentials import CredentialResolver, Scope
 from ..http import HTTPClient
 from ..models import Balance, Instance, InstanceSpec, Kind, Shape, Status
 from . import register
@@ -36,7 +36,8 @@ class RunPodProvider(Provider):
     name = "runpod"
     default_image = "python:3.12-slim"
 
-    def __init__(self, resolver, settings=None, http: HTTPClient | None = None):
+    def __init__(self, resolver: CredentialResolver, settings: dict[str, Any] | None = None,
+                 http: HTTPClient | None = None) -> None:
         super().__init__(resolver, settings)
         self.http = http or HTTPClient(self.settings.get("api_base", API_BASE))
         self.cloud = self.settings.get("cloud", "SECURE")
@@ -44,7 +45,7 @@ class RunPodProvider(Provider):
         self._shape_cache: list[Shape] | None = None
 
     # -- plumbing -----------------------------------------------------------
-    def _get(self, path: str, **params) -> Any:
+    def _get(self, path: str, **params: str | None) -> Any:
         return self.http.request("GET", path, secret=self.credential(Scope.READ),
                                  params={k: v for k, v in params.items() if v is not None} or None)
 
@@ -100,7 +101,7 @@ class RunPodProvider(Provider):
         return create_body(spec, cloud=self.cloud, shapes=self._shape_cache or [])
 
     # -- volumes (network = per data center, global = usage-billed, any DC) ---
-    def _paged(self, path: str, key: str) -> list[dict]:
+    def _paged(self, path: str, key: str) -> list[dict[str, Any]]:
         out, cursor = [], None
         while True:
             data = self._get(path, cursor=cursor)
@@ -110,7 +111,7 @@ class RunPodProvider(Provider):
                 return out
             cursor = pg["nextCursor"]
 
-    def list_volumes(self) -> list[dict]:
+    def list_volumes(self) -> list[dict[str, Any]]:
         """All network + global volumes, each tagged with ``kind``."""
         out = [{**v, "kind": "network"} for v in self._paged("/network-volumes", "networkVolumes")]
         try:
@@ -119,7 +120,7 @@ class RunPodProvider(Provider):
             log.info("couldn't list global volumes: %s", e)
         return out
 
-    def resolve_volume(self, ref: str) -> dict:
+    def resolve_volume(self, ref: str) -> dict[str, Any]:
         """Accept a volume id or name (network or global)."""
         vols = self.list_volumes()
         hits = [v for v in vols if v.get("id") == ref] or [v for v in vols if v.get("name") == ref]

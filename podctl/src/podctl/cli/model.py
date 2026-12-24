@@ -25,13 +25,13 @@ from .pod_options import _runtime
 
 
 @click.group()
-def model():
+def model() -> None:
     """Serve LLMs with vLLM or llama.cpp on GPU pods (weights cached on your volume)."""
 
 
 @model.command("list")
 @click.pass_obj
-def model_list(o: Ctx):
+def model_list(o: Ctx) -> None:
     """Model presets."""
     o.emit(list(PRESETS.values()), lambda: _table(
         [[p.key, p.repo, p.engine, p.shape or "auto", f"{p.vram_gb} GB", f"~{p.disk_gb} GB", p.note] for p in PRESETS.values()],
@@ -103,7 +103,7 @@ def model_up(o: Ctx, name: str, shape: str, vram: int | None, parallel: int | No
         if no_follow:
             click.echo(f"follow with: podctl model status {inst.id}", err=True)
             return
-        seen: list = [None]
+        seen: list[str | None] = [None]
 
         def poll(i: Instance) -> None:
             if i.raw_status != seen[0]:
@@ -119,7 +119,7 @@ def model_up(o: Ctx, name: str, shape: str, vram: int | None, parallel: int | No
         _print_endpoints(o, inst)
 
 
-def _print_endpoints(o: Ctx, inst):
+def _print_endpoints(o: Ctx, inst: Instance) -> None:
     info = state.recall(inst.id)
     click.echo(f"\n{inst.id} is serving {info.get('served_name', '?')} (OpenAI-compatible)")
     click.echo(f"  quick test:  podctl model ask {inst.id} 'hello'")
@@ -134,7 +134,7 @@ def _print_endpoints(o: Ctx, inst):
 @model.command("status")
 @click.argument("instance_id")
 @click.pass_obj
-def model_status(o: Ctx, instance_id):
+def model_status(o: Ctx, instance_id: str) -> None:
     """Boot phase (sshd / downloading / loading / ready / failed)."""
     t = _target(o, instance_id)
     ph = boot.phase(t)
@@ -148,7 +148,7 @@ def model_status(o: Ctx, instance_id):
 @click.option("-f", "--follow", is_flag=True)
 @click.option("-n", "lines", default=50, show_default=True)
 @click.pass_obj
-def model_logs(o: Ctx, instance_id, follow, lines):
+def model_logs(o: Ctx, instance_id: str, follow: bool, lines: int) -> None:
     """Boot + engine log."""
     t = _target(o, instance_id)
     sys.exit(ssh_exec(t, f"tail -n {lines} {'-F ' if follow else ''}/var/log/podctl-serve.log"))
@@ -178,7 +178,7 @@ def model_ask(o: Ctx, instance_id: str, prompt: str, max_tokens: int) -> None:
 @model.command("info")
 @click.argument("instance_id")
 @click.pass_obj
-def model_info(o: Ctx, instance_id):
+def model_info(o: Ctx, instance_id: str) -> None:
     """Endpoints (and API key, if public)."""
     _print_endpoints(o, o.provider.get_instance(instance_id))
 

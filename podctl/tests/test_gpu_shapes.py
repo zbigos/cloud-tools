@@ -7,25 +7,29 @@ import responses
 
 from podctl.credentials import CredentialResolver, EnvSource
 from podctl.models import Kind, Shape
+from podctl.providers.fake import FakeProvider
 from podctl.providers.runpod import API_BASE, RunPodProvider
 from podctl.serving.gpu_shapes import gpu_shape_id, pick_gpu_shape, resolve_shape
 from podctl.serving.presets import PRESETS
 
 
-class StubProvider:
-    def __init__(self, shapes):
+class StubProvider(FakeProvider):
+    """Offers exactly the given shapes."""
+
+    def __init__(self, shapes: list[Shape]) -> None:
+        super().__init__(CredentialResolver([]))
         self._s = shapes
 
-    def list_shapes(self, kind=None):
+    def list_shapes(self, kind: Kind | None = None) -> list[Shape]:
         return [s for s in self._s if kind is None or s.kind is kind]
 
 
-def gpu(id, mem, price, avail=True, max_count=8):
+def gpu(id: str, mem: int, price: str, avail: bool = True, max_count: int = 8) -> Shape:
     return Shape("x", f"gpu:{id}", Kind.GPU, id, gpu_type=id, gpu_count=1, gpu_memory_gb=mem,
                  price_per_hr=Decimal(price), available=avail, extra={"max_count": max_count})
 
 
-def test_pick_gpu_shape():
+def test_pick_gpu_shape() -> None:
     p = StubProvider([gpu("A40", 48, "0.40"), gpu("H100", 80, "2.69"), gpu("A100", 80, "1.64"),
                       gpu("H200", 141, "3.99"), gpu("B200", 180, "5.99", avail=False)])
     s, n = pick_gpu_shape(p, 80)
@@ -41,7 +45,7 @@ def test_pick_gpu_shape():
         pick_gpu_shape(p, 80, max_price=Decimal("0.50"))
 
 
-def test_resolve_shape_prefers_pinned_shape_under_auto():
+def test_resolve_shape_prefers_pinned_shape_under_auto() -> None:
     p = StubProvider([gpu("A40", 48, "0.40"), gpu("H100", 80, "2.69")])
     preset = PRESETS["glimmer-1.5-720kctx"]
     assert resolve_shape(p, preset, "auto") == ("gpu:NVIDIA L40S", 1)  # pinned, not cheapest fit
@@ -52,7 +56,7 @@ def test_resolve_shape_prefers_pinned_shape_under_auto():
 
 
 @responses.activate
-def test_runpod_gpu_catalog_feeds_picker():
+def test_runpod_gpu_catalog_feeds_picker() -> None:
     responses.get(f"{API_BASE}/catalog/cpus", json={"cpus": []})
     responses.get(f"{API_BASE}/catalog/gpus", json={"gpus": [
         {"id": "NVIDIA A100 80GB PCIe", "name": "A100 80GB", "memory": 80, "price": {"secure": 1.64},

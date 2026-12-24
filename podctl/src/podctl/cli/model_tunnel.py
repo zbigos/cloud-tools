@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
 
 import click
 
@@ -47,7 +47,8 @@ def _require_ready(target: SSHTarget) -> None:
                                    f"See: podctl model status {target.instance_id}")
 
 
-def _settings(port: int, info: dict, facts: ServerFacts, context: int | None, max_output: int | None) -> dict[str, str]:
+def _settings(port: int, info: dict[str, Any], facts: ServerFacts, context: int | None,
+              max_output: int | None) -> dict[str, str]:
     """Flags first, then what the server says, then what `model up` recorded. The
     server knows better: llama.cpp caps a slot to the model's trained context."""
     model = info.get("served_name") or facts.served_name
@@ -79,7 +80,8 @@ def _request_log(instance_id: str) -> Iterator[tuple[IO[str], Callable[[str], No
         yield f, log
 
 
-def _print_env(target: SSHTarget, info: dict, *, port: int, context: int | None, max_output: int | None) -> None:
+def _print_env(target: SSHTarget, info: dict[str, Any], *, port: int, context: int | None,
+               max_output: int | None) -> None:
     facts = ServerFacts()
     if not (context and info.get("served_name")):  # otherwise there is nothing to ask the pod
         _require_ready(target)
@@ -89,8 +91,8 @@ def _print_env(target: SSHTarget, info: dict, *, port: int, context: int | None,
     _say(f"# in another terminal: podctl model tunnel {target.instance_id} --local-port {port}")
 
 
-def _run(claude: str, args: tuple[str, ...], target: SSHTarget, info: dict, *, local_port: int, context: int | None,
-         max_output: int | None) -> int:
+def _run(claude: str, args: tuple[str, ...], target: SSHTarget, info: dict[str, Any], *, local_port: int,
+         context: int | None, max_output: int | None) -> int:
     api_key = info.get("api_key")
     with _request_log(target.instance_id) as (log_file, log), \
             open_tunnel(target, PORT, local_port=local_port, say=log, ssh_stderr=log_file) as port:

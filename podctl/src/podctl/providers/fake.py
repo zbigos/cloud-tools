@@ -70,7 +70,7 @@ class FakeProvider(Provider):
             new.write_text(json.dumps([to_jsonable(i) for i in self._instances.values()]))
             new.replace(self._state_file)
 
-    def list_shapes(self, kind=None):
+    def list_shapes(self, kind: Kind | None = None) -> list[Shape]:
         self.credential(Scope.READ)
         return [s for s in SHAPES if kind is None or s.kind is kind]
 
@@ -87,9 +87,10 @@ class FakeProvider(Provider):
         except KeyError:
             raise NotFound(f"no instance {instance_id}") from None
 
-    def balance(self):
+    def balance(self) -> Balance:
         self.credential(Scope.READ)
-        spend = sum((i.cost_per_hr or 0 for i in self._instances.values() if i.status is Status.RUNNING), Decimal(0))
+        spend = sum((i.cost_per_hr or Decimal(0) for i in self._instances.values()
+                     if i.status is Status.RUNNING), Decimal(0))
         return Balance("fake", self._balance, spend_per_hr=spend)
 
     def create_instance(self, spec: InstanceSpec) -> Instance:

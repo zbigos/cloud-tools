@@ -22,7 +22,7 @@ class _InterruptOnce:
     """The first SIGINT, SIGTERM or SIGHUP becomes a KeyboardInterrupt. Later ones, and
     any that arrive once cleanup began, are ignored: they must not abort the destroy."""
 
-    def __init__(self, say: Callable[[str], None]):
+    def __init__(self, say: Callable[[str], None]) -> None:
         self._say = say
         self._armed = True
         self._old: dict[signal.Signals, Any] = {}

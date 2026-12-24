@@ -7,6 +7,8 @@ import shutil
 import socket
 import subprocess
 import time
+from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -18,7 +20,7 @@ pytestmark = pytest.mark.skipif(not (shutil.which("sshd") or os.path.exists("/us
                                 reason="needs sshd and root")
 
 
-def free_port():
+def free_port() -> int:
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
     p = s.getsockname()[1]
@@ -27,7 +29,7 @@ def free_port():
 
 
 @pytest.fixture
-def sshd(tmp_path):
+def sshd(tmp_path: Path) -> Iterator[int]:
     port = free_port()
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", tmp_path / "hostkey"], check=True)
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", tmp_path / "id"], check=True)
@@ -50,7 +52,7 @@ def sshd(tmp_path):
     proc.wait()
 
 
-def test_run_end_to_end(sshd, tmp_path, monkeypatch):
+def test_run_end_to_end(sshd: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     remote = tmp_path / "remote_workspace"
     for module in (ssh, workload):
         monkeypatch.setattr(module, "REMOTE_WORKDIR", str(remote))
@@ -79,7 +81,7 @@ def test_run_end_to_end(sshd, tmp_path, monkeypatch):
     assert state.read_text() == "[]"  # instance gone
 
 
-def test_run_destroys_on_failure(sshd, tmp_path, monkeypatch):
+def test_run_destroys_on_failure(sshd: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for module in (ssh, workload):
         monkeypatch.setattr(module, "REMOTE_WORKDIR", str(tmp_path / "rw"))
     monkeypatch.setattr(ssh, "STATE_DIR", tmp_path / "state")

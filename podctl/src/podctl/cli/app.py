@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sys
 from pathlib import Path
+from typing import Any
 
 import click
 
@@ -20,7 +21,7 @@ from .model import model
 class PodctlGroup(click.Group):
     """Turns library errors into clean one-line messages instead of tracebacks."""
 
-    def invoke(self, ctx):
+    def invoke(self, ctx: click.Context) -> Any:
         try:
             return super().invoke(ctx)
         except (CredentialError, ProviderError, KeyError, TimeoutError, NotImplementedError) as e:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from typing import Any
 
 
 def _as_int(value: object) -> int | None:
@@ -33,14 +34,14 @@ class TokenUsage:
         return max(0, self.completion_tokens - self.reasoning_tokens)
 
 
-def _first_int(mapping: dict, keys: tuple[str, ...]) -> int | None:
+def _first_int(mapping: dict[str, Any], keys: tuple[str, ...]) -> int | None:
     for key in keys:
         if (value := _as_int(mapping.get(key))) is not None:
             return value
     return None
 
 
-def _prompt_tokens(u: dict) -> int | None:
+def _prompt_tokens(u: dict[str, Any]) -> int | None:
     """All prompt tokens, cached ones included. OpenAI's counts already include
     them; Anthropic reports them next to ``input_tokens``."""
     if (prompt := _as_int(u.get("prompt_tokens"))) is not None:

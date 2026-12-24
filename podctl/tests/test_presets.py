@@ -6,14 +6,14 @@ from podctl.providers.base import ProviderError
 from podctl.serving.presets import PRESETS, preset_for
 
 
-def test_custom_model_needs_vram():
+def test_custom_model_needs_vram() -> None:
     with pytest.raises(Exception, match="--vram"):
         preset_for("hf:org/model")
     p = preset_for("hf:Qwen/Qwen3-8B", vram_gb=24, extra_args=["--max-model-len", "8192"])
     assert p.repo == "Qwen/Qwen3-8B" and p.args == ["--max-model-len", "8192"]
 
 
-def test_parallel_maps_per_engine():
+def test_parallel_maps_per_engine() -> None:
     llama = preset_for("glimmer-1.5", parallel=2)
     assert "--parallel" in llama.args and llama.args[llama.args.index("--parallel") + 1] == "2"
     vllm = preset_for("glimmer", parallel=8)
@@ -29,7 +29,7 @@ def test_parallel_maps_per_engine():
         preset_for("glimmer-1.5", parallel=0)
 
 
-def test_context_maps_per_engine():
+def test_context_maps_per_engine() -> None:
     # an override replaces the baked-in -c, so each flag appears exactly once
     llama = preset_for("glimmer-1.5", context=262144)
     assert llama.args[-2:] == ["-c", "262144"] and llama.args.count("-c") == 1
@@ -46,7 +46,7 @@ def test_context_maps_per_engine():
         preset_for("glimmer-1.5", context=0)
 
 
-def test_long_context_profiles_inherit_glimmer_15():
+def test_long_context_profiles_inherit_glimmer_15() -> None:
     # key: (pinned shape, vram_gb, context, parallel, cache_ram MiB) -- max with
     # 4 GiB headroom: context = floor((vram - 22 GiB fixed - 4 GiB) / 31.7 KiB/token, to 8192).
     # B200 dropped; multi-GPU tiers are single pods with gpu:<id>:N, not separate nodes.

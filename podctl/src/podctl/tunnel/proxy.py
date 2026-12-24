@@ -231,7 +231,7 @@ class TunnelProxy(http.server.ThreadingHTTPServer):
 
     def __init__(self, listen_port: int, backend_port: int, *, host: str = "127.0.0.1",
                  say: Callable[[str], None] | None = None, log_requests: bool = True,
-                 backend_wait: float = 0):
+                 backend_wait: float = 0) -> None:
         self.backend_port = backend_port
         self.say = say or (lambda m: print(m, file=sys.stderr))
         self.log_requests = log_requests

@@ -18,14 +18,14 @@ from .pod_options import _build_spec, _spec_options
 @click.command("ls")
 @click.option("-a", "--all", "show_all", is_flag=True, help="Include stopped/terminated.")
 @click.pass_obj
-def ls(o: Ctx, show_all):
+def ls(o: Ctx, show_all: bool) -> None:
     """List your instances and what they cost."""
     res = o.provider.list_instances()
     if not show_all:
         res = [i for i in res if i.status not in (Status.TERMINATED,)]
-    total = sum((i.cost_per_hr or 0 for i in res if i.status in (Status.RUNNING, Status.PENDING)), Decimal(0))
+    total = sum((i.cost_per_hr or Decimal(0) for i in res if i.status in (Status.RUNNING, Status.PENDING)), Decimal(0))
 
-    def table():
+    def table() -> None:
         _table(
             [[i.id, i.name, i.status.value, i.shape, i.vcpus, i.memory_gb, i.gpu_count or "",
               _fmt_money(i.cost_per_hr), _fmt_stop(i.stop_at, short=True),
@@ -40,7 +40,7 @@ def ls(o: Ctx, show_all):
 @click.command()
 @click.argument("instance_id")
 @click.pass_obj
-def show(o: Ctx, instance_id):
+def show(o: Ctx, instance_id: str) -> None:
     """Show one instance (full detail)."""
     i = o.provider.get_instance(instance_id)
     click.echo(json.dumps(to_jsonable(i), indent=2))
@@ -57,7 +57,7 @@ def create(o: Ctx, wait: bool, yes: bool, allow_unknown_price: bool, **kw: Any) 
     inst = o.provider.create_instance(spec)
     click.echo(f"created {inst.id}", err=True)
     if wait:
-        last: list = [None]
+        last: list[str | None] = [None]
 
         def poll(i: Instance) -> None:
             if i.raw_status != last[0]:
@@ -92,7 +92,7 @@ def destroy(o: Ctx, instance_ids: tuple[str, ...], yes: bool) -> None:
 @click.command()
 @click.argument("instance_id")
 @click.pass_obj
-def stop(o: Ctx, instance_id):
+def stop(o: Ctx, instance_id: str) -> None:
     """Stop an instance (keeps disk, may still bill for storage)."""
     o.provider.stop_instance(instance_id)
     click.echo(f"stopped {instance_id}")
@@ -101,7 +101,7 @@ def stop(o: Ctx, instance_id):
 @click.command()
 @click.argument("instance_id")
 @click.pass_obj
-def start(o: Ctx, instance_id):
+def start(o: Ctx, instance_id: str) -> None:
     """Start a stopped instance."""
     o.provider.start_instance(instance_id)
     click.echo(f"started {instance_id}")

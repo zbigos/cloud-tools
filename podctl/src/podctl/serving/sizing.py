@@ -24,6 +24,6 @@ def _last_value(args: list[str], flags: tuple[str, ...]) -> int | None:
         return None
 
 
-def configured(engine: str, args: list[str]) -> dict:
+def configured(engine: str, args: list[str]) -> dict[str, str | int | None]:
     """``{"engine", "context", "parallel"}``; None for what the engine decides itself."""
     return {"engine": engine, **{key: _last_value(args, flags) for key, flags in _FLAGS[engine].items()}}

@@ -85,7 +85,7 @@ def create_body(spec: InstanceSpec, *, cloud: str, shapes: list[Shape]) -> dict[
         body["cpu"] = {"id": flavor, "vcpuCount": n}
     if spec.volumes:
         kinds = spec.provider_options.get("volume_kinds", {})
-        mounts: dict[str, list] = {}
+        mounts: dict[str, list[dict[str, str]]] = {}
         for vid, path in spec.volumes:
             k = kinds.get(vid, "network")  # network: pod must be in the volume's DC; global: any DC
             mounts.setdefault(k, []).append({"volumeId": vid, "path": path})

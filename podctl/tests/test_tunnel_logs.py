@@ -32,7 +32,8 @@ def test_usage_from_payload() -> None:
     assert u == TokenUsage(128, 1154, 1282, 842)
     assert u.output_tokens == 312
     # no reasoning detail: output is the whole completion
-    assert usage_from_payload({"usage": {"prompt_tokens": 1, "completion_tokens": 5}}).output_tokens == 5
+    plain = usage_from_payload({"usage": {"prompt_tokens": 1, "completion_tokens": 5}})
+    assert plain and plain.output_tokens == 5
     assert usage_from_payload({"choices": []}) is None
     # Anthropic: input/output, total computed, no separate reasoning count
     anthropic = usage_from_payload({"usage": {"input_tokens": 20, "output_tokens": 13}})

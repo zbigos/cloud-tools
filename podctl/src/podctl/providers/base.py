@@ -19,7 +19,7 @@ from ..models import Balance, Instance, InstanceSpec, Kind, Shape, Status
 
 
 class ProviderError(RuntimeError):
-    def __init__(self, msg: str, *, status: int | None = None, body: str | None = None):
+    def __init__(self, msg: str, *, status: int | None = None, body: str | None = None) -> None:
         super().__init__(msg)
         self.status = status
         self.body = body
@@ -41,7 +41,7 @@ def unique_name() -> str:
 class Provider(ABC):
     name: ClassVar[str]
 
-    def __init__(self, resolver: CredentialResolver, settings: dict[str, Any] | None = None):
+    def __init__(self, resolver: CredentialResolver, settings: dict[str, Any] | None = None) -> None:
         self._resolver = resolver
         self.settings = settings or {}
 
@@ -75,7 +75,7 @@ class Provider(ABC):
     def start_instance(self, instance_id: str) -> None:
         raise NotImplementedError(f"{self.name} does not support start")
 
-    def set_auto_stop(self, instance_id: str, at) -> Instance:
+    def set_auto_stop(self, instance_id: str, at: datetime | None) -> Instance:
         """Set (datetime) or clear (None) the provider-side auto-stop time."""
         raise NotImplementedError(f"{self.name} does not support auto-stop")
 

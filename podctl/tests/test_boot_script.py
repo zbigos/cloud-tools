@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 from importlib import resources
+from pathlib import Path
 
 import pytest
 
@@ -17,7 +18,7 @@ from podctl.pod_scripts import ssh_bootstrap_cmd
 from podctl.serving.pod_spec import serve_script
 
 
-def test_script_syntax():
+def test_script_syntax() -> None:
     subprocess.run(["bash", "-n", "-c", serve_script()], check=True)
     cmd = ssh_bootstrap_cmd()
     subprocess.run(["bash", "-n", "-c", cmd[2]], check=True)
@@ -26,7 +27,7 @@ def test_script_syntax():
 
 
 @pytest.mark.skipif(not shutil.which("shellcheck"), reason="shellcheck not installed")
-def test_scripts_shellcheck():
+def test_scripts_shellcheck() -> None:
     d = resources.files("podctl").joinpath("scripts")
     subprocess.run(["shellcheck", "-s", "bash", *(str(f) for f in d.iterdir() if f.name.endswith(".sh"))],
                    check=True)
@@ -51,7 +52,7 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
 """
 
 
-def run_boot(tmp_path, port, **extra_env):
+def run_boot(tmp_path: Path, port: int, **extra_env: str) -> str:
     bin_ = tmp_path / "bin"
     bin_.mkdir(exist_ok=True)
     (bin_ / "hf").write_text(FAKE_HF)
@@ -78,7 +79,7 @@ def run_boot(tmp_path, port, **extra_env):
     return ph
 
 
-def free_port():
+def free_port() -> int:
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
     p = s.getsockname()[1]
@@ -86,7 +87,7 @@ def free_port():
     return p
 
 
-def test_boot_script_downloads_once_then_serves(tmp_path):
+def test_boot_script_downloads_once_then_serves(tmp_path: Path) -> None:
     assert run_boot(tmp_path, free_port()) == "ready"
     calls = (tmp_path / "calls").read_text().splitlines()
     assert calls[0] == "hf" and calls[1].startswith("vllm serve ") and "--served-model-name muse-glimmer" in calls[1]
@@ -99,7 +100,7 @@ def test_boot_script_downloads_once_then_serves(tmp_path):
     assert "model already on volume" in (tmp_path / "log").read_text()
 
 
-def test_boot_script_llamacpp_fetches_files_over_https(tmp_path):
+def test_boot_script_llamacpp_fetches_files_over_https(tmp_path: Path) -> None:
     repo, files = "meta-models/Muse-Glimmer-1.5-30B-GGUF", ["a.gguf", "mmproj-a.gguf"]
     hub = tmp_path / "hub" / repo / "resolve" / "main"
     hub.mkdir(parents=True)
@@ -107,7 +108,7 @@ def test_boot_script_llamacpp_fetches_files_over_https(tmp_path):
         (hub / f).write_text("gguf " + f)
     (hub / "unwanted.gguf").write_text("x")
     class Quiet(http.server.SimpleHTTPRequestHandler):
-        def log_message(self, *a):
+        def log_message(self, *a: object) -> None:
             pass
 
     handler = functools.partial(Quiet, directory=str(tmp_path / "hub"))

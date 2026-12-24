@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from urllib.parse import urlsplit
 
 from .usage import TokenUsage
@@ -10,7 +11,7 @@ MAX_MESSAGE_LOG = 200
 MAX_TOOL_RESULT = 100  # short, so a prompt sent along with tool results still shows in the log line
 
 
-def _tool_result_text(part: dict) -> str:
+def _tool_result_text(part: dict[str, Any]) -> str:
     """One-line summary of an Anthropic ``tool_result`` part. Most turns of a
     coding agent consist of nothing else."""
     text = " ".join((_content_text(part.get("content")) or "(no text)").split())

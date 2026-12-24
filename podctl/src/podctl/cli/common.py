@@ -91,6 +91,6 @@ def _key_paths(o: Ctx, ssh_key: Path | None) -> tuple[Path, Path]:
     return priv, pub
 
 
-def _target(o: Ctx, instance_id, ssh_key=None):
+def _target(o: Ctx, instance_id: str, ssh_key: Path | None = None) -> SSHTarget:
     priv, _ = _key_paths(o, ssh_key)
     return SSHTarget.from_instance(o.provider.get_instance(instance_id), priv)

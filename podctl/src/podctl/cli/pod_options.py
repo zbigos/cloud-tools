@@ -46,8 +46,10 @@ def _runtime(o: Ctx, flag: str | None) -> int | None:
     return _duration(flag if flag is not None else str(o.setting("default_max_runtime", "0")))
 
 
-def _build_spec(o: Ctx, *, shape, image, name, disk_gb, env, spot, region, ssh_key, bootstrap_ssh,
-                max_runtime=None, volume=(), start_cmd=None):
+def _build_spec(o: Ctx, *, shape: str, image: str | None, name: str | None, disk_gb: int, env: tuple[str, ...],
+                spot: bool, region: str | None, ssh_key: Path | None, bootstrap_ssh: bool | None,
+                max_runtime: str | None = None, volume: tuple[str, ...] = (),
+                start_cmd: list[str] | None = None) -> InstanceSpec:
     _, pub = _key_paths(o, ssh_key)
     if volume == ("none",):
         volume = ()

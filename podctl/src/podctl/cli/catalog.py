@@ -16,7 +16,7 @@ from .common import Ctx, _fmt_money, _table
 @click.option("--available/--all", "only_available", default=True, show_default=True)
 @click.option("--max-price", type=float, help="Max on-demand $/hr.")
 @click.pass_obj
-def shapes(o: Ctx, kind, only_available, max_price):
+def shapes(o: Ctx, kind: str | None, only_available: bool, max_price: float | None) -> None:
     """List capacity shapes and prices."""
     res = o.provider.list_shapes(Kind(kind) if kind else None)
     if only_available:
@@ -35,7 +35,7 @@ def shapes(o: Ctx, kind, only_available, max_price):
 
 @click.command()
 @click.pass_obj
-def volumes(o: Ctx):
+def volumes(o: Ctx) -> None:
     """List network volumes."""
     lv = getattr(o.provider, "list_volumes", None)
     if lv is None:
@@ -47,7 +47,7 @@ def volumes(o: Ctx):
 
 
 @click.command()
-def providers():
+def providers() -> None:
     """List installed providers."""
     for name, cls in sorted(available().items()):
         click.echo(f"{name:<10} {cls.__module__}.{cls.__qualname__}")

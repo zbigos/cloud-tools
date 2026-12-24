@@ -162,11 +162,11 @@ def _report(o: Ctx, inst: Instance, label: str) -> None:
 
 @click.command()
 @click.pass_obj
-def balance(o: Ctx):
+def balance(o: Ctx) -> None:
     """Account balance and burn rate."""
     b = o.provider.balance()
 
-    def table():
+    def table() -> None:
         click.echo(f"balance:     {_fmt_money(b.balance, 2)} {b.currency}")
         click.echo(f"spend/hr:    {_fmt_money(b.spend_per_hr)}")
         if b.spend_limit is not None:

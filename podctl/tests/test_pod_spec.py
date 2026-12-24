@@ -6,7 +6,7 @@ from podctl.serving.pod_spec import build_serve_spec
 from podctl.serving.presets import LLAMACPP_IMAGE, VLLM_IMAGE, preset_for
 
 
-def test_serve_spec_and_runpod_body():
+def test_serve_spec_and_runpod_body() -> None:
     preset = preset_for("glm-5.2-fp8")
     spec = build_serve_spec(preset, "gpu:NVIDIA H200:8", 8, ssh_public_key="ssh-ed25519 K",
                                   volumes=[("vol", "/workspace")], public=True, api_key="pk-x",
@@ -26,7 +26,7 @@ def test_serve_spec_and_runpod_body():
     assert "--tensor-parallel-size" not in private.env["PODCTL_ENGINE_ARGS"]
 
 
-def test_glimmer_15_preset_is_llamacpp():
+def test_glimmer_15_preset_is_llamacpp() -> None:
     p = preset_for("glimmer-1.5")
     assert p.engine == "llama" and p.image == LLAMACPP_IMAGE
     spec = build_serve_spec(p, "gpu:NVIDIA L40S:2", 2, ssh_public_key="k", volumes=[("vol", "/workspace")],

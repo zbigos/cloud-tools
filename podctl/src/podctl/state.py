@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 log = logging.getLogger(__name__)
 
@@ -35,7 +36,7 @@ def _locked() -> Iterator[None]:
         os.close(fd)  # releases the lock
 
 
-def _read() -> dict[str, dict]:
+def _read() -> dict[str, dict[str, Any]]:
     """The saved entries. Raises ValueError if the file is damaged."""
     try:
         state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
@@ -46,7 +47,7 @@ def _read() -> dict[str, dict]:
     return state
 
 
-def _write(state: dict[str, dict]) -> None:
+def _write(state: dict[str, dict[str, Any]]) -> None:
     fd, tmp = tempfile.mkstemp(dir=STATE_FILE.parent, prefix=STATE_FILE.name + ".")  # mkstemp makes it 0600
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -79,7 +80,7 @@ def remember(instance_id: str, **info: object) -> None:
         _write(state)
 
 
-def recall(instance_id: str) -> dict:
+def recall(instance_id: str) -> dict[str, Any]:
     """What we know about a pod; empty if it was started elsewhere."""
     try:
         return _read().get(instance_id) or {}

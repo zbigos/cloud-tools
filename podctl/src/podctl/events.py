@@ -37,7 +37,7 @@ def error_kind(exc: BaseException) -> str:
 class EventLog:
     """Appends events to ``path``; does nothing without one."""
 
-    def __init__(self, path: Path | None = None):
+    def __init__(self, path: Path | None = None) -> None:
         self._fd: int | None = None
         if path is not None:
             # os.open'd descriptors are close-on-exec: ssh and tar never see this one.

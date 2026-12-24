@@ -13,7 +13,8 @@ def free_port(host: str = "127.0.0.1") -> int:
         return s.getsockname()[1]
 
 
-def wait_for_port(port: int, *, timeout: float = 30, proc: subprocess.Popen | None = None, host: str = "127.0.0.1") -> None:
+def wait_for_port(port: int, *, timeout: float = 30, proc: subprocess.Popen[bytes] | None = None,
+                  host: str = "127.0.0.1") -> None:
     """Wait until something accepts connections on ``port`` (the ssh -L)."""
     deadline = time.monotonic() + timeout
     while True:

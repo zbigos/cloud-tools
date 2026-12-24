@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +55,7 @@ def child_tools(job: Job, requested: object, known: Iterable[str]) -> tuple[str,
 
 def spawn_ml_job(store: JobStore, workspace: Path, job: Job, args: dict[str, Any],
                  known_tools: Iterable[str]) -> dict[str, Any]:
+    assert isinstance(job.spec, MLJobSpec)  # only agents spawn
     spec_dict = args.get("spec")
     if not isinstance(spec_dict, dict):
         return {"error": "spawn_ml_job requires args.spec, an MLJobSpec JSON object"}
@@ -78,7 +80,8 @@ def spawn_ml_job(store: JobStore, workspace: Path, job: Job, args: dict[str, Any
             return {"error": f"cannot read prompt_file {prompt_file!r}: {e}"}
     try:
         spec_dict["allowed_tools"] = child_tools(job, spec_dict.get("allowed_tools"), known_tools)
-        ml_spec = MLJobSpec.from_dict(spec_dict)
+        # The variant is the operator's choice, so children always inherit it.
+        ml_spec = replace(MLJobSpec.from_dict(spec_dict), prompt_variant=job.spec.prompt_variant)
     except Exception as e:
         return {"error": f"invalid MLJobSpec: {e}"}
     if ml_depth(store, job) >= MAX_ML_SPAWN_DEPTH:

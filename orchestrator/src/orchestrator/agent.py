@@ -41,14 +41,14 @@ import subprocess
 import sys
 import time
 import urllib.error
-from dataclasses import replace
 import urllib.request
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
+from . import run_totals, system_prompts
 from .agent_spawn import (TOOL_ALIASES, canonical_tools, collect_child_outputs,
                           spawn_cpu_job, spawn_ml_job)
 from .ml import ChatMessage
@@ -211,16 +211,16 @@ TOOL_NAMES = tuple(_TOOL_DOCS)
 
 
 def build_system_prompt(allowed_tools: Iterable[str] | None = None,
-                        max_trajectory_attachments: int | None = None) -> str:
-    """System prompt listing only ``allowed_tools`` (all of them when
-    ``allowed_tools`` is empty/None). Aliases resolve to canonical names.
-    The read_image doc's slot numbers follow ``max_trajectory_attachments``
-    (the pool size) when it differs from the default."""
-    if allowed_tools:
-        wanted = canonical_tools(allowed_tools)
-        docs = [f"- {_TOOL_DOCS[name]}" for name in TOOL_NAMES if name in wanted]
-    else:
-        docs = [f"- {_TOOL_DOCS[name]}" for name in TOOL_NAMES]
+                        max_trajectory_attachments: int | None = None,
+                        variant: str = "a") -> str:
+    """System prompt listing only ``allowed_tools`` (all when empty/None; aliases
+    resolve). Slot numbers follow ``max_trajectory_attachments`` (the pool size).
+    Variant "a" is the text above; others live in ``system_prompts/``."""
+    wanted = canonical_tools(allowed_tools or TOOL_NAMES)
+    names = [name for name in TOOL_NAMES if name in wanted]
+    if variant != "a":
+        return system_prompts.render(variant, names, max_trajectory_attachments or IMAGE_POOL_SIZE)
+    docs = [f"- {_TOOL_DOCS[name]}" for name in names]
     if max_trajectory_attachments and max_trajectory_attachments != IMAGE_POOL_SIZE:
         docs = [doc.replace("10-slot", f"{max_trajectory_attachments}-slot")
                     .replace("(1-10)", f"(1-{max_trajectory_attachments})")
@@ -619,13 +619,12 @@ class AgentRuntime:
         if not ctx.messages:
             if spec.system_prompt:
                 self.store.append_message(job_id, ChatMessage("system", spec.system_prompt))
-            else:
-                # Only the tools this job may actually use -- listing
-                # forbidden ones teaches the model to waste turns on them.
+            else:  # list only the tools this job may use: others waste turns
                 self.store.append_message(job_id, ChatMessage(
                     "system", build_system_prompt(
                         spec.allowed_tools or None,
-                        max_trajectory_attachments=spec.max_trajectory_attachments)))
+                        max_trajectory_attachments=spec.max_trajectory_attachments,
+                        variant=spec.prompt_variant)))
             self.store.append_message(job_id, ChatMessage("user", spec.prompt))
             ctx = self.store.get_ml_context(job_id)
 
@@ -787,6 +786,7 @@ class AgentRuntime:
         trace = list(ctx.state.get("trace", []))
         trace.append(entry)
         ctx.state["trace"] = trace[-50:]
+        run_totals.add(ctx.state, reply_obj.prompt_tokens, reply_obj.completion_tokens)
         if reply_obj.prompt_tokens is not None:
             # Latest real context size, for the dashboard's Agents table.
             ctx.state["context_tokens"] = reply_obj.prompt_tokens

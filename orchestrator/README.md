@@ -19,7 +19,8 @@ Stdlib only (Python ≥ 3.11). It never imports `podctl`, only runs it.
 - **`MLJobSpec`** (`ml.py`) — just the agent spec: a prompt for an ML
   model: `prompt`, `system_prompt`, `model` (e.g. `glimmer-1.5-1.8Mctx`),
   `allowed_tools` (e.g. `("cpu_job",)`) to spawn CPU jobs, `inputs`
-  (artifact ids), turn budgets, and an initial `context`. No cost cap, no
+  (artifact ids), turn budgets, `prompt_variant` (which built-in system
+  prompt, default `"a"`), and an initial `context`. No cost cap, no
   lifetime, no pod key — several jobs may share one serving pod, and pod
   assignment and termination are properties of the `Pod`, not the job.
 - **`Job`** — the stored record: `id`, `kind`, `status`, `owner_id`,
@@ -220,6 +221,12 @@ python -m orchestrator.cookbook run /tmp/synth.png --parallel 2 \
     --venv-python <python with cv2/scipy>
 ```
 
+`run` picks up where it left off: a stage job that is running or finished is
+reused if the scan's content, prompt, model, variant and inputs are all the same.
+`--fresh` starts over. Outputs are named after the scan's file name, so give
+books that share page names their own `--transcripts-dir`, `--work-root`,
+`--pages-dir` and `--reviews-dir`.
+
 `run_pages` caps concurrency at 3 ML jobs (the serving pod's slots
 usually bind first), and the scheduler enforces a global in-flight cap
 of 1 ML agent job by default (`cloudctl settings max_in_flight_ml N`)
@@ -235,6 +242,49 @@ the last write, and image attachments are capped per request via
 `MLJobSpec.max_trajectory_attachments` (the agent-managed image pool,
 default 10) -- the cap that keeps request bodies under the server's
 size limit on long runs.
+
+### Comparing prompts (A/B)
+
+Prompt set `a` is the original and the default. Set `b` is a tighter rewrite:
+stage prompts in `cookbook/prompts/b/`, system prompt in `system_prompts/`.
+`--prompts` switches both. Everything `b` writes goes to a `b/` subfolder.
+Restart the daemon after updating, since it is what renders the system prompt.
+
+```bash
+# A page with known text. This also writes /tmp/synth.truth.json.
+python -m orchestrator.cookbook synth /tmp/synth.png --variant 1
+python -m orchestrator.cookbook run /tmp/synth.png --prompts a --skip-build
+python -m orchestrator.cookbook run /tmp/synth.png --prompts b --skip-build
+
+# JOB_A and JOB_B: the synth-transcribe ids that `run` printed.
+python -m orchestrator.cookbook compare \
+    transcripts/synth.json transcripts/b/synth.json \
+    --truth /tmp/synth.truth.json --jobs JOB_A JOB_B
+```
+
+`synth.json` is the transcription stage alone and `synth-final.json` the whole
+pipeline. For a real page, leave out `--truth`, or write the correct text
+yourself in the same JSON format and pass that.
+
+How to read the result:
+
+- **Look at "certain and correct" first.** Most certain words are never checked
+  again, so a wrong one stays in the book.
+- **Agreement is not accuracy.** Without `--truth` the report only shows where the
+  runs differ. You have to look at the scan to see which one is right, and words
+  that both misread do not show up at all.
+- **One page does not pick a winner.** The same prompt gives different results from
+  run to run. Use several real pages, and repeat a run with `--fresh` and another
+  `--transcripts-dir` to see how much it varies by itself. The synthetic page is
+  printed text, so it tests the pipeline more than the reading.
+
+The experiments take the same switch, and `compare` works on jobs alone:
+
+```bash
+python experiments/comic/submit_agent.py --prompts b
+python experiments/raytracer/submit_agent.py --prompts b    # rents 16 machines
+python -m orchestrator.cookbook compare --jobs JOB_A JOB_B
+```
 
 ## Tests
 

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Validate a transcription JSON against the project acceptance bar.
 
-Input is the tools/schema.json format consumed by tools/make_page.py:
+Input is the schema.json format consumed by make_page.py:
 recipes[] -> sections[] -> lines[] -> words[{text, status, candidates,
 underlined}]. Statuses: certain / uncertain / gave_up.
 
-Usage: python3 -I tools/validate.py <transcription.json> [--strict]
-                                       [--promotions <promotions.json>]
+Usage: python3 -I validate.py <transcription.json> [--strict]
+                                 [--promotions <promotions.json>]
 
 Project bar (stricter than schema.json where noted):
   uncertain words must have exactly 3 candidates (schema allows 1-3).
@@ -21,15 +21,24 @@ must match that word, and it must cite a crop file plus a reason. The
 runtime's validate tool goes further and checks the cited crop is in a
 crop manifest and was actually read.
 """
-import argparse, json, sys
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from transcription import Transcription
 
 VALID = {"certain", "uncertain", "gave_up"}
+PROMOTION_KEYS = ("recipe", "section", "line", "word_index", "text", "reason", "crop")
 DIACRITICS = set("ąćęłńóśźżĄĆĘŁŃÓŚŹŻ")
 
 
-def check_promotions(data, prom_path):
+def check_promotions(data: Transcription, prom_path: str) -> list[str]:
     """Promotion-log errors: indices, text, crop citation, reason."""
-    errors = []
+    errors: list[str] = []
     try:
         with open(prom_path, encoding="utf-8") as f:
             prom_data = json.load(f)
@@ -42,6 +51,10 @@ def check_promotions(data, prom_path):
     for i, entry in enumerate(entries):
         if not isinstance(entry, dict):
             errors.append(f"promotion {i}: not an object: {entry!r}")
+            continue
+        missing = [key for key in PROMOTION_KEYS[:4] if key not in entry]
+        if missing:
+            errors.append(f"promotion {i}: missing {', '.join(missing)}")
             continue
         try:
             word = (data["recipes"][entry["recipe"]]
@@ -63,7 +76,8 @@ def check_promotions(data, prom_path):
     return errors
 
 
-def main():
+def main() -> None:
+    """Print the report. Exits 1 on errors, and with ``--strict`` also below the hard bar."""
     ap = argparse.ArgumentParser()
     ap.add_argument("path")
     ap.add_argument("--strict", action="store_true")
@@ -73,7 +87,7 @@ def main():
 
     with open(args.path, encoding="utf-8") as f:
         data = json.load(f)
-    errors = []
+    errors: list[str] = []
     if not isinstance(data.get("recipes"), list) or not data["recipes"]:
         errors.append("missing/empty 'recipes'")
 
@@ -161,6 +175,8 @@ def main():
             print(f"  PROMOTION LOG ERRORS ({len(prom_errors)}):")
             for e in prom_errors[:40]:
                 print(f"    - {e}")
+            print(f"    every entry needs these keys: {', '.join(PROMOTION_KEYS)}. The first "
+                  "four are positions in the transcription, counted from 0")
             errors.extend(prom_errors)
         else:
             print("  promotion log: PASS")

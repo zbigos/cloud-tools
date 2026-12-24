@@ -7,8 +7,9 @@ import re
 
 import pytest
 
-from orchestrator import agent, system_prompts
-from orchestrator.agent import TOOL_NAMES, build_system_prompt
+from orchestrator.agent import build_system_prompt, system_prompts
+from orchestrator.agent.loops import detect_fuzzy_loop, detect_loop
+from orchestrator.agent.tools.registry import TOOL_NAMES
 from orchestrator.cookbook import prompts as prompt_lib
 from orchestrator.ml import MLJobSpec
 from prompt_helpers import EXPERIMENTS, STAGE_TOOLS, actions, json_blocks, render_stage
@@ -86,14 +87,14 @@ def test_b_system_prompt_documents_exactly_the_allowed_tools() -> None:
 def test_b_examples_are_valid_json_and_relative() -> None:
     for name, text in b_texts().items():
         assert json_blocks(text) or actions(text), name
-        assert "/workspace" not in text, name  # the tools refuse absolute paths
+        assert "/workspace" not in text, name  # relative paths are shorter and always work
 
 
 def test_b_texts_do_not_trip_the_loop_detector() -> None:
     # A model that quotes its instructions must not have the reply discarded.
     for name, text in b_texts().items():
-        assert agent._detect_loop(text) is None, name
-        assert agent._detect_fuzzy_loop(text) is None, name
+        assert detect_loop(text) is None, name
+        assert detect_fuzzy_loop(text) is None, name
 
 
 def test_prompt_variant_round_trips_and_defaults_to_a() -> None:

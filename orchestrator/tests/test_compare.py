@@ -9,16 +9,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from agent_helpers import FakeSandbox
+from prompt_helpers import EXPERIMENTS
 
-from orchestrator import JobStore, run_totals
-from orchestrator.agent import AgentRuntime, BackendReply
+from orchestrator import JobStore
+from orchestrator.agent import AgentRuntime, run_totals
+from orchestrator.agent.backends import BackendReply
 from orchestrator.cookbook import synthetic
 from orchestrator.cookbook.cli import main
-from orchestrator.cookbook.toolkit import eval_runs
+from orchestrator.cookbook import eval_runs
 from orchestrator.ml import ChatMessage, MLContext, MLJobSpec
 from orchestrator.notifications import Router
-from prompt_helpers import EXPERIMENTS
-from test_agent import FakeSandbox
 
 
 def words(page: dict[str, Any], section: int, line: int) -> list[dict[str, Any]]:

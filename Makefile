@@ -4,7 +4,7 @@ PY ?= python3
 # Several agents sharing one machine? Lower it: make test WORKERS=2
 WORKERS ?= $(shell $(PY) -c "import os; print(min(16, 2 * (os.cpu_count() or 1)))")
 
-.PHONY: setup test test-serial lint size types check
+.PHONY: setup test test-serial lint size readmes types check
 
 setup:
 	$(PY) -m pip install -e './podctl[dev,keyring]' -e './orchestrator[tools]' -r requirements-dev.txt
@@ -21,7 +21,10 @@ lint:
 size:
 	$(PY) scripts/check_file_size.py
 
-types:
-	$(PY) -m mypy podctl/src/podctl
+readmes:
+	$(PY) scripts/check_readmes.py
 
-check: lint size types test
+types:
+	$(PY) -m mypy podctl/src/podctl orchestrator/src/orchestrator scripts experiments
+
+check: lint size readmes types test

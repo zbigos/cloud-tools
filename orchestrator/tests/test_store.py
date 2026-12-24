@@ -1,31 +1,36 @@
+"""The store: jobs, their tree, artifacts, conversations and serving pods."""
+
 import json
 import sqlite3
+from pathlib import Path
+from typing import Any
 
 import pytest
 
 from orchestrator import (
-    ArtifactKind, ChatMessage, CPUJobSpec, InvalidTransitionError, JobKind,
+    SCHEMA_VERSION,
+    ArtifactKind, ChatMessage, CPUJobSpec, InvalidTransitionError, Job, JobKind,
     JobNotFoundError, JobStatus, LifetimeMode, MLContext, MLJobSpec, JobStore,
     PodSpec, PodStatus, default_db_path,
 )
 
 
 @pytest.fixture
-def store(tmp_path):
+def store(tmp_path: Path) -> JobStore:
     return JobStore(tmp_path / "jobs.db")
 
 
-def cpu_spec(**kw):
+def cpu_spec(**kw: Any) -> CPUJobSpec:
     return CPUJobSpec(shape="cpu3c-8", image="python:3.12-slim", command="python job.py", **kw)
 
 
-def ml_spec(**kw):
+def ml_spec(**kw: Any) -> MLJobSpec:
     return MLJobSpec(prompt=kw.pop("prompt", "Do the thing."),
                      model=kw.pop("model", "glimmer-1.5-1.8Mctx"),
                      allowed_tools=("cpu_job",), **kw)
 
 
-def test_create_and_get_cpu_job(store):
+def test_create_and_get_cpu_job(store: JobStore) -> None:
     job = store.create_job(cpu_spec(), owner_id="user:zbign", name="train")
     assert job.kind is JobKind.CPU and job.status is JobStatus.QUEUED and job.progress_pct == 0.0
     assert store.get_job(job.id) == job
@@ -35,7 +40,7 @@ def test_create_and_get_cpu_job(store):
         store.create_job(cpu_spec(), owner_id="user:zbign", parent_job_id="ghost")
 
 
-def test_status_transitions_and_timestamps(store):
+def test_status_transitions_and_timestamps(store: JobStore) -> None:
     job = store.create_job(cpu_spec(), owner_id="user:zbign")
     with pytest.raises(InvalidTransitionError):
         store.update_status(job.id, JobStatus.RUNNING)  # queued -> running skips provisioning
@@ -56,14 +61,14 @@ def test_status_transitions_and_timestamps(store):
         store.set_progress(store.create_job(cpu_spec(), owner_id="u").id, 101.0)
 
 
-def test_ml_job_can_skip_setup_and_succeed_from_running(store):
+def test_ml_job_can_skip_setup_and_succeed_from_running(store: JobStore) -> None:
     job = store.create_job(ml_spec(), owner_id="user:zbign")
     store.update_status(job.id, JobStatus.PROVISIONING)
     store.update_status(job.id, JobStatus.RUNNING)
     assert store.update_status(job.id, JobStatus.SUCCEEDED).status is JobStatus.SUCCEEDED
 
 
-def test_reopen_terminal_ml_job(store):
+def test_reopen_terminal_ml_job(store: JobStore) -> None:
     job = store.create_job(ml_spec(), owner_id="user:zbign")
     with pytest.raises(ValueError, match="not terminal"):
         store.reopen(job.id)
@@ -80,17 +85,22 @@ def test_reopen_terminal_ml_job(store):
         store.reopen(cpu.id)
 
 
-def test_set_max_turns_on_ml_job(store):
+def max_turns(job: Job) -> int | None:
+    assert isinstance(job.spec, MLJobSpec)
+    return job.spec.max_turns
+
+
+def test_set_max_turns_on_ml_job(store: JobStore) -> None:
     job = store.create_job(ml_spec(max_turns=80), owner_id="user:zbign")
-    assert store.set_max_turns(job.id, 200).spec.max_turns == 200
-    assert store.get_job(job.id).spec.max_turns == 200
-    assert store.set_max_turns(job.id, None).spec.max_turns is None
+    assert max_turns(store.set_max_turns(job.id, 200)) == 200
+    assert max_turns(store.get_job(job.id)) == 200
+    assert max_turns(store.set_max_turns(job.id, None)) is None
     cpu = store.create_job(cpu_spec(), owner_id="user:zbign")
-    with pytest.raises(ValueError, match="ML-only"):
+    with pytest.raises(ValueError, match="only ML jobs"):
         store.set_max_turns(cpu.id, 10)
 
 
-def test_ownership_children_and_lineage(store):
+def test_ownership_children_and_lineage(store: JobStore) -> None:
     ml = store.create_job(ml_spec(), owner_id="user:zbign", name="agent")
     cpu = store.create_job(cpu_spec(), owner_id="user:zbign", parent_job_id=ml.id, name="worker")
     assert store.children(ml.id) == [cpu]
@@ -99,7 +109,7 @@ def test_ownership_children_and_lineage(store):
     assert store.list_jobs(kind=JobKind.ML) == [ml]
 
 
-def test_artifacts(store):
+def test_artifacts(store: JobStore) -> None:
     job = store.create_job(cpu_spec(), owner_id="user:zbign")
     art = store.record_artifact(job.id, kind=ArtifactKind.LOG, name="setup.log",
                                 remote_path="/workspace/job/setup.log", size_bytes=42)
@@ -110,7 +120,7 @@ def test_artifacts(store):
         store.record_artifact(job.id, kind=ArtifactKind.OUTPUT, name="x")  # no path at all
 
 
-def test_ml_context_seeded_updated_and_appended(store):
+def test_ml_context_seeded_updated_and_appended(store: JobStore) -> None:
     job = store.create_job(ml_spec(context=MLContext(
         messages=[ChatMessage(role="user", content="Do the thing.")])), owner_id="user:zbign")
     ctx = store.get_ml_context(job.id)
@@ -128,7 +138,7 @@ def test_ml_context_seeded_updated_and_appended(store):
         store.get_ml_context(cpu.id)
 
 
-def test_pods_are_named_by_load_and_jobs_attach_via_pod(store):
+def test_pods_are_named_by_load_and_jobs_attach_via_pod(store: JobStore) -> None:
     assert store.find_pod_for("glimmer-1.5-1.8Mctx") is None
     pod = store.create_pod(PodSpec(model="glimmer-1.5-1.8Mctx", shape="gpu:NVIDIA A100 80GB PCIe",
                                    max_jobs=2), owner_id="user:zbign")
@@ -151,7 +161,7 @@ def test_pods_are_named_by_load_and_jobs_attach_via_pod(store):
         store.update_pod_status(pod.pod_key, PodStatus.PROVISIONING)
 
 
-def test_pod_assignment_guards(store):
+def test_pod_assignment_guards(store: JobStore) -> None:
     pod = store.create_pod(PodSpec(model="glimmer-1.5-1.8Mctx", shape="gpu:X"), owner_id="u")
     wrong_model = store.create_job(ml_spec(prompt="p", model="other-model"), owner_id="u")
     with pytest.raises(ValueError):
@@ -163,27 +173,28 @@ def test_pod_assignment_guards(store):
         store.attach_instance(store.create_job(ml_spec(), owner_id="u").id, "i", provider="p")
 
 
-def test_cpu_lifetime_persists(store):
+def test_cpu_lifetime_persists(store: JobStore) -> None:
     job = store.create_job(
         cpu_spec(lifetime=LifetimeMode.TERMINATE_TIME_BOUND, lifetime_bound_s=1800),
         owner_id="user:zbign")
-    assert store.get_job(job.id).spec.lifetime is LifetimeMode.TERMINATE_TIME_BOUND  # type: ignore[attr-defined]
+    spec = store.get_job(job.id).spec
+    assert isinstance(spec, CPUJobSpec) and spec.lifetime is LifetimeMode.TERMINATE_TIME_BOUND
 
 
-def test_persistence_and_schema_version(tmp_path):
+def test_persistence_and_schema_version(tmp_path: Path) -> None:
     path = tmp_path / "jobs.db"
     JobStore(path).create_job(cpu_spec(), owner_id="user:zbign")
     reopened = JobStore(path)
-    assert reopened.schema_version() == "4"
+    assert reopened.schema_version() == SCHEMA_VERSION
     assert len(reopened.list_jobs()) == 1
     assert json.loads(reopened.get_job(reopened.list_jobs()[0].id).spec.to_json())["shape"] == "cpu3c-8"
     with sqlite3.connect(path) as conn:  # the file really is sqlite, and WAL left sidecars only
         assert conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall() \
-            == [("artifacts",), ("jobs",), ("meta",), ("ml_contexts",),
+            == [("artifacts",), ("cpu_runs",), ("jobs",), ("meta",), ("ml_contexts",),
                 ("notifications",), ("pods",)]
 
 
-def test_default_db_path_honours_env(monkeypatch, tmp_path):
+def test_default_db_path_honours_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("ORCHESTRATOR_DB", str(tmp_path / "custom.db"))
     assert default_db_path() == tmp_path / "custom.db"
     monkeypatch.delenv("ORCHESTRATOR_DB")

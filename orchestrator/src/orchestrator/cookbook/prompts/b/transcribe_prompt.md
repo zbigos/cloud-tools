@@ -21,7 +21,7 @@ The page and band images have a narrow grey strip on the left edge, black at the
 1. Read `vocabulary.md` and `{work_dir}/meta.json`. Report status.
 2. Look at `page.jpg` for the layout: recipes, titles, sections, margin notes.
 3. Look at the bands in order, as many per call as fit, and draft the text line by line. Bands overlap, so use both views of a line that is cut at an edge, and count that line once.
-4. Compare `lines` with the lines you drafted. The detection fails on some pages, and then there are only a few very tall entries. If there is about one entry per written line, crop them all with one `crop` call ("pad": 200). For lines that have no entry of their own, crop their bands instead.
+4. Compare `lines` with the lines you drafted. There should be one entry per written line, but the detection can miss a line or join two. Crop all entries with one `crop` call ("pad": 200). For lines that have no entry of their own, crop their bands instead.
    Open the crops in reading order and decide every word again from its crop, because the band view hides small marks. Read each line in a band crop separately.
 5. For a word that is still unclear, zoom in with x0, y0, x1, y1 worked out from the position of its line or band in `meta.json` and "pad": 200. Positions guessed from `page.jpg` land too far left. You can also open a `make_view` copy of the crop as a second opinion. The decision still rests on the grey whole-line crop, because binarizing can erase the faint dots of ż, ź and ć.
 6. Write `{out}`.
@@ -48,7 +48,7 @@ Aim for about 95% certain, with at most 5% uncertain and 5% gave_up. This is a g
 - Put margin notes, crossed-out text, arrows, asterisks, circled words and insertions above a line in "annotations". The kinds are marginalia, glyph, crossed_out and other.
 
 ## Format of `{out}`
-Put each written line on a line of its own in the file, as below, so that you can read a long file back in pages.
+Put each written line on a line of its own in the file, as below, so that a long file is easy to read back in pages.
 
 ```json
 {"title": "TITLE", "page_id": "{stem}", "scan": {"src": "{stem}.jpg"},

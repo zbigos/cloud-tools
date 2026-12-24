@@ -14,6 +14,7 @@ import enum
 import json
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from .schema import (
     LifetimeMode,
@@ -27,6 +28,8 @@ from .schema import (
 
 
 class PodStatus(str, enum.Enum):
+    """Where a serving pod is in its life. :data:`POD_TRANSITIONS` says what may follow."""
+
     PROVISIONING = "provisioning"
     RUNNING = "running"
     TERMINATING = "terminating"
@@ -58,14 +61,17 @@ class PodSpec:
         _require_positive(self.max_jobs, "max_jobs")
         _validate_lifetime(self.lifetime, self.lifetime_bound_s)
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
+        """All fields as JSON types, defaults included."""
         return _jsonable(self)
 
     def to_json(self) -> str:
+        """As text. :meth:`from_json` reads it back."""
         return json.dumps(self.to_dict())
 
     @classmethod
-    def from_dict(cls, data: dict) -> "PodSpec":
+    def from_dict(cls, data: dict[str, Any]) -> "PodSpec":
+        """Raises ``ValueError`` for unknown or missing fields and bad values."""
         _check_keys(data, {"model", "shape", "lifetime", "lifetime_bound_s", "max_jobs"},
                     {"model", "shape"}, "PodSpec")
         return cls(
@@ -78,6 +84,7 @@ class PodSpec:
 
     @classmethod
     def from_json(cls, text: str) -> "PodSpec":
+        """Like :meth:`from_dict`, from text."""
         return cls.from_dict(json.loads(text))
 
 
@@ -105,10 +112,13 @@ class Pod:
 
     @property
     def is_terminal(self) -> bool:
+        """Is the pod gone for good?"""
         return self.status is PodStatus.TERMINATED
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
+        """The fields as JSON types."""
         return _jsonable(self)
 
     def to_json(self) -> str:
+        """As text."""
         return json.dumps(self.to_dict())

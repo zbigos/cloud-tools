@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from ..data_dir import default_agents_root
 from ..schema import Job
 from ..store import JobStore
 from .staging import toolkit_dir
@@ -33,10 +34,12 @@ class StageFailed(RuntimeError):
 
 @dataclass
 class DriverConfig:
+    """Where a run reads and writes, which model and prompts it uses, and what it skips."""
+
     store: JobStore
     owner_id: str = "operator"
     model: str = "glimmer-1.5-720kctx"
-    agents_root: Path = Path.home() / ".local" / "share" / "orchestrator" / "agents"
+    agents_root: Path = field(default_factory=default_agents_root)
     work_root: Path = Path("work")
     transcripts_dir: Path = Path("transcripts")
     pages_dir: Path = Path("pages")
@@ -58,6 +61,8 @@ class DriverConfig:
 
 @dataclass
 class PageResult:
+    """How one page went. ``ok`` is False if a stage failed, and ``error`` then says why."""
+
     stem: str
     ok: bool
     error: str | None = None

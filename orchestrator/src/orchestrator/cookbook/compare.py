@@ -7,12 +7,13 @@ from pathlib import Path
 from typing import Any
 
 from ..ml import MLJobSpec
-from ..run_totals import summarize
+from ..agent.run_totals import summarize
 from ..store import JobStore
-from .toolkit import eval_runs
+from . import eval_runs
 
 
 def load(path: Path) -> eval_runs.Doc:
+    """Read a transcription file."""
     data: eval_runs.Doc = json.loads(path.read_text(encoding="utf-8"))
     return data
 
@@ -28,6 +29,7 @@ def _share(part: int, whole: int) -> str:
 
 
 def compare_texts(a: eval_runs.Doc, b: eval_runs.Doc) -> list[str]:
+    """Where two runs of a page agree and differ. Says nothing about which one is right."""
     result = eval_runs.compare(a, b)
     rows = [(status, result.counts_a[status], result.counts_b[status])
             for status in ("certain", "uncertain", "gave_up")]
@@ -37,6 +39,7 @@ def compare_texts(a: eval_runs.Doc, b: eval_runs.Doc) -> list[str]:
 
 
 def compare_with_truth(a: eval_runs.Doc, b: eval_runs.Doc, truth: eval_runs.Doc) -> list[str]:
+    """How much of each run is correct, and every word it was wrongly certain about."""
     x, y = eval_runs.score(a, truth), eval_runs.score(b, truth)
     lines = ["Accuracy against the correct text", *_table([
         ("certain and correct", _share(x.certain_correct, x.certain),

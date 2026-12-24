@@ -9,14 +9,21 @@ fallback if the blue mask looks implausible (e.g. a pencil page).
 All functions work on BGR uint8 arrays (as returned by cv2.imread).
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import cv2
 import numpy as np
 
+if TYPE_CHECKING:
+    from shapes import Image, Mask
 
-def blue_ink_mask(bgr: np.ndarray,
+
+def blue_ink_mask(bgr: Image,
                   br_min: int = 20,
                   bg_min: int = 25,
-                  b_max: int = 230) -> np.ndarray:
+                  b_max: int = 230) -> Mask:
     """Boolean mask of blue ink pixels.
 
     Defaults were calibrated on book1/page1 by sampling ink vs paper
@@ -29,7 +36,7 @@ def blue_ink_mask(bgr: np.ndarray,
     return (b - r > br_min) & (b - g > bg_min) & (b < b_max)
 
 
-def grayscale_ink_mask(bgr: np.ndarray, max_density: float = 0.15) -> np.ndarray:
+def grayscale_ink_mask(bgr: Image, max_density: float = 0.15) -> Mask:
     """Fallback: Otsu threshold on luminance. Ink = dark side."""
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     _, thr = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
@@ -40,13 +47,13 @@ def grayscale_ink_mask(bgr: np.ndarray, max_density: float = 0.15) -> np.ndarray
     return mask
 
 
-def plausible(mask: np.ndarray, lo: float = 0.0005, hi: float = 0.12) -> bool:
+def plausible(mask: Mask, lo: float = 0.0005, hi: float = 0.12) -> bool:
     """Sanity check: a page of handwriting is ~0.5%-12% ink by area."""
     d = mask.mean()
-    return lo <= d <= hi
+    return bool(lo <= d <= hi)
 
 
-def remove_specks(mask: np.ndarray, min_area: int = 4) -> np.ndarray:
+def remove_specks(mask: Mask, min_area: int = 4) -> Mask:
     """Drop connected components smaller than min_area pixels.
 
     Kills dust/scan specks without touching real strokes (a real letter
@@ -62,7 +69,7 @@ def remove_specks(mask: np.ndarray, min_area: int = 4) -> np.ndarray:
 
 
 def load_ink_mask(path: str, width: int = 2000, min_area: int = 4,
-                  **mask_kwargs) -> tuple[np.ndarray, float, str]:
+                  **mask_kwargs: int) -> tuple[Mask, float, str]:
     """Load an image, downscale to `width`, and return (mask, scale, method).
 
     scale = working_width / original_width, for mapping coordinates back.

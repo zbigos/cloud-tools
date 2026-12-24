@@ -13,6 +13,7 @@ Two rules, used by everything that touches a workspace from the host side:
 from __future__ import annotations
 
 import os
+import posixpath
 import shutil
 import stat
 import uuid
@@ -20,6 +21,9 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from fnmatch import fnmatchcase
 from pathlib import Path
+
+# Where the sandbox mounts an agent's workspace (see agent/sandbox.py).
+GUEST_ROOT = "/workspace"
 
 # Deeper than any real project, shallow enough for the stack and the fd limit.
 MAX_DEPTH = 64
@@ -44,6 +48,35 @@ def resolve_inside(root: Path | str, rel: object) -> Path:
     if not target.is_relative_to(real_root):
         raise ValueError(f"path escapes its directory: {rel!r}")
     return target
+
+
+def guest_relative(path: object) -> str:
+    """A path as an agent writes it, relative to its workspace and tidied up.
+
+    The sandbox mounts the workspace at ``/workspace``, so an agent may use
+    that prefix: ``/workspace/out/a.json``, ``./out/a.json`` and ``out/a.json``
+    are the same file. Other absolute paths are a ``ValueError``. The result
+    can still lead outside with ``..``; :func:`resolve_guest` checks that.
+    """
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("path must be a non-empty string")
+    tidy = posixpath.normpath(path)
+    if tidy == GUEST_ROOT or tidy.startswith(GUEST_ROOT + "/"):
+        return tidy[len(GUEST_ROOT) + 1:] or "."
+    if tidy.startswith("/"):
+        raise ValueError(f"path must be relative to {GUEST_ROOT}, got {path!r}")
+    return tidy
+
+
+def resolve_guest(workspace: Path | str, path: object) -> tuple[Path, str]:
+    """The real path of a file an agent names, and its one true name.
+
+    The name is relative to the workspace with symlinks resolved, so two names
+    are equal exactly when they mean the same file. ``ValueError`` as in
+    :func:`resolve_inside`.
+    """
+    target = resolve_inside(workspace, guest_relative(path))
+    return target, str(target.relative_to(Path(workspace).resolve()))
 
 
 def is_plain_name(name: str) -> bool:

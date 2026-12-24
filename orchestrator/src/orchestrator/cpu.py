@@ -1,9 +1,10 @@
-"""CPU job definitions."""
+"""CPU jobs: the definition of one command on one fresh pod."""
 
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from typing import Any
 
 from .schema import (
     JobKind,
@@ -28,11 +29,13 @@ class DownloadSpec:
         _require_nonempty(self.remote, "DownloadSpec.remote")
         _require_nonempty(self.local, "DownloadSpec.local")
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
+        """The fields as JSON types."""
         return _jsonable(self)
 
     @classmethod
-    def from_dict(cls, data: dict) -> "DownloadSpec":
+    def from_dict(cls, data: dict[str, Any]) -> "DownloadSpec":
+        """Raises ``ValueError`` for unknown or missing fields."""
         _check_keys(data, {"remote", "local"}, {"remote", "local"}, "DownloadSpec")
         return cls(remote=data["remote"], local=data["local"])
 
@@ -68,6 +71,7 @@ class CPUJobSpec(JobSpec):
 
     @property
     def kind(self) -> JobKind:
+        """Always ``JobKind.CPU``."""
         return JobKind.CPU
 
     def __post_init__(self) -> None:
@@ -82,14 +86,17 @@ class CPUJobSpec(JobSpec):
         if any(not isinstance(c, str) or not c.strip() for c in self.setup_commands):
             raise ValueError("setup_commands must be non-empty strings")
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
+        """All fields as JSON types, defaults included."""
         return _jsonable(self)
 
     def to_json(self) -> str:
+        """What the store keeps. :meth:`from_json` reads it back."""
         return json.dumps(self.to_dict())
 
     @classmethod
-    def from_dict(cls, data: dict) -> "CPUJobSpec":
+    def from_dict(cls, data: dict[str, Any]) -> "CPUJobSpec":
+        """Raises ``ValueError`` for unknown or missing fields and bad values. Agents write these too."""
         _check_keys(data,
                     {"shape", "image", "command", "setup_commands", "upload", "downloads", "env",
                      "disk_gb", "lifetime", "lifetime_bound_s", "spot", "region", "volumes",
@@ -114,4 +121,5 @@ class CPUJobSpec(JobSpec):
 
     @classmethod
     def from_json(cls, text: str) -> "CPUJobSpec":
+        """Like :meth:`from_dict`, from text."""
         return cls.from_dict(json.loads(text))

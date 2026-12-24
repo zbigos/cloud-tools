@@ -9,32 +9,45 @@ bridge or an inter-line gap lives. Splitting aggressively is safe:
 pieces of one letter still cluster into the same line later.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import cv2
 import numpy as np
+import numpy.typing as npt
+
+if TYPE_CHECKING:
+    from shapes import Mask
 
 
 class Component:
+    """One connected blob of ink: its box (``x1`` and ``y1`` exclusive), pixel count and centre."""
+
     __slots__ = ("x0", "y0", "x1", "y1", "area", "cx", "cy")
 
-    def __init__(self, x0, y0, x1, y1, area, cx, cy):
+    def __init__(self, x0: int, y0: int, x1: int, y1: int, area: int,
+                 cx: float, cy: float) -> None:
         self.x0, self.y0, self.x1, self.y1 = int(x0), int(y0), int(x1), int(y1)
         self.area = int(area)
         self.cx, self.cy = float(cx), float(cy)
 
     @property
-    def width(self):
+    def width(self) -> int:
+        """Of the box, in pixels."""
         return self.x1 - self.x0
 
     @property
-    def height(self):
+    def height(self) -> int:
+        """Of the box, in pixels."""
         return self.y1 - self.y0
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return (f"Comp(x0={self.x0} y0={self.y0} x1={self.x1} y1={self.y1} "
                 f"area={self.area})")
 
 
-def label_components(mask: np.ndarray, min_area: int = 4) -> list[Component]:
+def label_components(mask: Mask, min_area: int = 4) -> list[Component]:
     """8-connected components of a boolean mask, dropping specks."""
     n, lab, stats, cen = cv2.connectedComponentsWithStats(
         mask.astype(np.uint8), connectivity=8)
@@ -67,7 +80,7 @@ def estimate_line_height(comps: list[Component],
     return float(np.percentile(heights, pct))
 
 
-def _split_at_valley(sub: np.ndarray, height_threshold: float,
+def _split_at_valley(sub: Mask, height_threshold: float,
                      valley_frac: float = 0.15) -> list[tuple[int, int]]:
     """Split a component's pixel mask (local coords) at a row-profile valley.
 
@@ -91,7 +104,7 @@ def _split_at_valley(sub: np.ndarray, height_threshold: float,
     return [(0, cut), (cut, h)]
 
 
-def _component_label(region: np.ndarray) -> int:
+def _component_label(region: npt.NDArray[np.int32]) -> int:
     """Label id of the component owning the bbox's first ink pixel.
 
     The bbox is tight, so the topmost ink pixel (row-major scan) always
@@ -105,7 +118,8 @@ def _component_label(region: np.ndarray) -> int:
     return 0
 
 
-def _split_mask(sub: np.ndarray, threshold: float, min_piece: int):
+def _split_mask(sub: Mask, threshold: float,
+                min_piece: int) -> list[tuple[int, Mask]]:
     """Recursively split a component pixel mask at valleys.
 
     Returns a list of (row_offset, piece_mask) in sub's coordinates.
@@ -120,7 +134,7 @@ def _split_mask(sub: np.ndarray, threshold: float, min_piece: int):
     return out
 
 
-def split_tall(mask: np.ndarray, comps: list[Component],
+def split_tall(mask: Mask, comps: list[Component],
                line_height: float, factor: float = 1.15,
                min_piece: int = 5) -> list[Component]:
     """Split components taller than factor * line_height at valleys."""

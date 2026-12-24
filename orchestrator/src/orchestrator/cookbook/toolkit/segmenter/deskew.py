@@ -16,24 +16,32 @@ original working-resolution coordinates -> deskewed coordinates, so
 results can be mapped back exactly with cv2.invertAffineTransform.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import cv2
 import numpy as np
 
+if TYPE_CHECKING:
+    from shapes import Floats, Mask
 
-def _profile_sharpness(mask: np.ndarray, axis: int) -> float:
+
+def _profile_sharpness(mask: Mask, axis: int) -> float:
     """Sum of squared first differences of the projection along `axis`."""
     prof = mask.sum(axis=axis).astype(np.float64)
     d = np.diff(prof)
     return float(np.sum(d * d))
 
 
-def needs_rotation_90(mask: np.ndarray) -> bool:
+def needs_rotation_90(mask: Mask) -> bool:
     """True if the page looks sideways: column profile much peakier than
     row profile. (For normal text pages the row profile is peakier.)"""
     return _profile_sharpness(mask, axis=1) > 1.3 * _profile_sharpness(mask, axis=0)
 
 
-def _rotate_mask(mask: np.ndarray, angle_deg: float, expand: bool):
+def _rotate_mask(mask: Mask, angle_deg: float,
+                 expand: bool) -> tuple[Mask, Floats]:
     """Rotate boolean mask; returns (rotated_mask, affine working->rotated)."""
     h, w = mask.shape
     center = (w / 2.0, h / 2.0)
@@ -53,7 +61,7 @@ def _rotate_mask(mask: np.ndarray, angle_deg: float, expand: bool):
     return rotated.astype(bool), m
 
 
-def estimate_skew(mask: np.ndarray, search_width: int = 1000,
+def estimate_skew(mask: Mask, search_width: int = 1000,
                   angle_range: float = 8.0, coarse_step: float = 0.5,
                   fine_step: float = 0.1) -> float:
     """Estimate the skew angle (degrees) that straightens the text.
@@ -95,7 +103,7 @@ def estimate_skew(mask: np.ndarray, search_width: int = 1000,
     return best
 
 
-def deskew(mask: np.ndarray, angle_deg: float):
+def deskew(mask: Mask, angle_deg: float) -> tuple[Mask, Floats]:
     """Rotate mask by angle_deg with canvas expansion.
 
     Returns (deskewed_mask, affine_matrix) where the matrix maps
@@ -104,12 +112,12 @@ def deskew(mask: np.ndarray, angle_deg: float):
     return _rotate_mask(mask, angle_deg, expand=True)
 
 
-def compose(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+def compose(a: Floats, b: Floats) -> Floats:
     """Affine that applies a first, then b:  p' = b(a(p))."""
     return (np.vstack([b, [0, 0, 1]]) @ np.vstack([a, [0, 0, 1]]))[:2]
 
 
-def rotate_90(mask: np.ndarray, clockwise: bool = True):
+def rotate_90(mask: Mask, clockwise: bool = True) -> tuple[Mask, Floats]:
     """Rotate by exactly 90 degrees; returns (mask, affine)."""
     code = cv2.ROTATE_90_CLOCKWISE if clockwise else cv2.ROTATE_90_COUNTERCLOCKWISE
     h, w = mask.shape
@@ -121,7 +129,7 @@ def rotate_90(mask: np.ndarray, clockwise: bool = True):
     return rotated, m
 
 
-def map_points(points: np.ndarray, affine: np.ndarray) -> np.ndarray:
+def map_points(points: Floats, affine: Floats) -> Floats:
     """Apply an affine matrix to Nx2 points."""
     ones = np.ones((len(points), 1))
     return np.hstack([points, ones]) @ affine.T

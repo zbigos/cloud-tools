@@ -1,3 +1,5 @@
+"""Paths and copies stay inside their root, whatever symlinks are planted there."""
+
 import os
 from pathlib import Path
 

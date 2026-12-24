@@ -1,14 +1,13 @@
 """Line-segmentation pipeline for handwritten recipe scans.
 
 Usage:
-    python3 -I segment.py INPUT.png --out-dir OUT_DIR [--width 2000]
-        [--method components|projection] [--json lines.json]
+    python3 -I segmenter/segment.py INPUT.png --out-dir OUT_DIR [--width 2000]
+        [--method bands|projection] [--json lines.json]
         [--overlay overlay.jpg] [--save-mask]
 
-Default method `components`: label ink components, split the few that
-bridge lines, cluster by baseline, split clusters at large horizontal
-gaps (columns, margin notes), drop underlines. No global pitch is
-assumed, so variable line spacing and slanted lines are handled.
+Default method `bands`: deskew, label ink components, split the few that
+bridge lines, find columns, then cut each column into line bands at the
+row-profile valleys (see bands.py).
 
 Fallback method `projection`: deskew, vertical-projection columns,
 horizontal-projection peak/valley lines. Kept for comparison.
@@ -19,10 +18,13 @@ original full-resolution coordinates, slope-sheared) and
 debug overlay with numbered boxes on a downscaled copy.
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import os
 import sys
+from typing import TYPE_CHECKING, NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -35,19 +37,31 @@ import deskew as deskew_mod
 import ink as ink_mod
 import lines as lines_mod
 
+if TYPE_CHECKING:
+    from shapes import Floats, Image, LineBox, Mask, PageLine, PageSegmentation
+
 PALETTE = [(230, 25, 25), (25, 120, 220), (40, 170, 40), (200, 130, 0),
            (170, 40, 200), (0, 180, 190), (220, 60, 160), (120, 120, 20)]
 
 
-def _deskew_mask(path, width, skew_range):
-    """Load ink mask, fix orientation and skew.
+class DeskewedPage(NamedTuple):
+    """An upright, straightened ink mask and how it was made from the scan."""
+    mask: Mask
+    scale: float                # working width / original width
+    method: str                 # which ink mask was used
+    orientation_90: bool
+    angle: float                # skew, degrees
+    total_affine: Floats        # original working-resolution -> deskewed coords
+    orig_size: tuple[int, int]  # (width, height)
 
-    Returns (mask, scale, method, orientation_90, angle, total_affine,
-    orig_size) where total_affine maps original working-resolution
-    coordinates -> deskewed coordinates.
-    """
+
+def _deskew_mask(path: str, width: int, skew_range: float) -> DeskewedPage:
+    """Load ink mask, fix orientation and skew."""
     mask, scale, method = ink_mod.load_ink_mask(path, width=width)
-    orig_h, orig_w = cv2.imread(path, cv2.IMREAD_GRAYSCALE).shape
+    gray = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+    if gray is None:
+        raise FileNotFoundError(f"cannot read {path}")
+    orig_h, orig_w = gray.shape
     orientation_90 = False
     total = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
     if deskew_mod.needs_rotation_90(mask):
@@ -57,15 +71,16 @@ def _deskew_mask(path, width, skew_range):
     angle = deskew_mod.estimate_skew(mask, angle_range=skew_range)
     mask, m_skew = deskew_mod.deskew(mask, angle)
     total = deskew_mod.compose(total, m_skew)
-    return mask, scale, method, orientation_90, angle, total, (int(orig_w), int(orig_h))
+    return DeskewedPage(mask, scale, method, orientation_90, angle, total,
+                        (int(orig_w), int(orig_h)))
 
 
-def _to_original(corners_deskewed, inv_total, scale):
+def _to_original(corners_deskewed: Floats, inv_total: Floats, scale: float) -> Floats:
     return deskew_mod.map_points(np.asarray(corners_deskewed, dtype=float),
                                  inv_total) / scale
 
 
-def _sheared_quad(x0, y0, x1, y1, slope):
+def _sheared_quad(x0: int, y0: int, x1: int, y1: int, slope: float) -> Floats:
     cx = (x0 + x1) / 2.0
     return np.array([[x0, y0 + slope * (x0 - cx)],
                      [x1, y0 + slope * (x1 - cx)],
@@ -73,14 +88,14 @@ def _sheared_quad(x0, y0, x1, y1, slope):
                      [x0, y1 + slope * (x0 - cx)]], dtype=float)
 
 
-def _finish(path, width, mask, scale, method, orientation_90, angle,
-            total, orig_size, deskewed_lines):
+def _finish(path: str, width: int, page: DeskewedPage,
+            deskewed_lines: list[LineBox]) -> PageSegmentation:
     """Map deskewed line dicts (x0,y0,x1,y1,slope) to original coords."""
-    inv_total = cv2.invertAffineTransform(total)
-    out = []
+    inv_total = cv2.invertAffineTransform(page.total_affine)
+    out: list[PageLine] = []
     for d in deskewed_lines:
         quad = _sheared_quad(d["x0"], d["y0"], d["x1"], d["y1"], d.get("slope", 0.0))
-        orig = _to_original(quad, inv_total, scale)
+        orig = _to_original(quad, inv_total, page.scale)
         out.append({
             "line": len(out) + 1,
             "column": d.get("column", 0),
@@ -96,25 +111,27 @@ def _finish(path, width, mask, scale, method, orientation_90, angle,
     return {
         "page": os.path.splitext(os.path.basename(path))[0],
         "source": path,
-        "source_size": list(orig_size),
+        "source_size": list(page.orig_size),
         "working_width": width,
-        "scale": scale,
-        "ink_method": method,
-        "orientation_90": orientation_90,
-        "skew_degrees": round(angle, 3),
+        "scale": page.scale,
+        "ink_method": page.method,
+        "orientation_90": page.orientation_90,
+        "skew_degrees": round(page.angle, 3),
         "lines": out,
     }
 
 
-def run_bands(path, width=2000, skew_range=8.0, pad=3, **kwargs):
+def run_bands(path: str, width: int = 2000, skew_range: float = 8.0,
+              pad: int = 3) -> tuple[PageSegmentation, Mask]:
+    """The default method. Returns the lines, and the straightened ink mask they were found in."""
     import bands as bands_mod
-    mask, scale, method, rot90, angle, total, orig_size = _deskew_mask(
-        path, width, skew_range)
+    page = _deskew_mask(path, width, skew_range)
+    mask = page.mask
     comps = components_mod.label_components(mask)
     line_height = components_mod.estimate_line_height(comps)
     comps = components_mod.split_tall(mask, comps, line_height)
     col_ranges = columns_mod.find_columns(mask)
-    deskewed = []
+    deskewed: list[LineBox] = []
     for ci, (cx0, cx1) in enumerate(col_ranges):
         region_comps = [c for c in comps if cx0 <= c.cx < cx1]
         for line in bands_mod.segment_column(mask[:, cx0:cx1], region_comps,
@@ -122,8 +139,7 @@ def run_bands(path, width=2000, skew_range=8.0, pad=3, **kwargs):
             line["x0"] += cx0
             line["column"] = ci
             deskewed.append(line)
-    result = _finish(path, width, mask, scale, method, rot90, angle, total,
-                     orig_size, deskewed)
+    result = _finish(path, width, page, deskewed)
     result["method"] = "bands"
     result["line_height_deskewed"] = round(line_height, 1)
     result["columns"] = [{"index": i, "x0_deskewed": int(a), "x1_deskewed": int(b)}
@@ -131,11 +147,13 @@ def run_bands(path, width=2000, skew_range=8.0, pad=3, **kwargs):
     return result, mask
 
 
-def run_projection(path, width=2000, skew_range=8.0, pad=3, **kwargs):
-    mask, scale, method, rot90, angle, total, orig_size = _deskew_mask(
-        path, width, skew_range)
+def run_projection(path: str, width: int = 2000, skew_range: float = 8.0,
+                   pad: int = 3) -> tuple[PageSegmentation, Mask]:
+    """The older method, for comparison. Returns the same as :func:`run_bands`."""
+    page = _deskew_mask(path, width, skew_range)
+    mask = page.mask
     col_ranges = columns_mod.find_columns(mask)
-    deskewed = []
+    deskewed: list[LineBox] = []
     for ci, (cx0, cx1) in enumerate(col_ranges):
         for seg in lines_mod.segment_region(mask[:, cx0:cx1], pad=pad):
             deskewed.append({"x0": cx0 + seg["x0"], "y0": seg["y0"],
@@ -143,17 +161,18 @@ def run_projection(path, width=2000, skew_range=8.0, pad=3, **kwargs):
                              "slope": 0.0, "column": ci,
                              "ink_px": seg["ink_px"],
                              "n_components": None})
-    result = _finish(path, width, mask, scale, method, rot90, angle, total,
-                     orig_size, deskewed)
+    result = _finish(path, width, page, deskewed)
     result["method"] = "projection"
     result["columns"] = [{"index": i, "x0_deskewed": int(a), "x1_deskewed": int(b)}
                          for i, (a, b) in enumerate(col_ranges)]
     return result, mask
 
 
-def make_overlay(input_path, result, width=2000):
+def make_overlay(input_path: str, result: PageSegmentation, width: int = 2000) -> Image:
     """Downscaled original with numbered line quads drawn on it."""
     img = cv2.imread(input_path, cv2.IMREAD_COLOR)
+    if img is None:
+        raise FileNotFoundError(f"cannot read {input_path}")
     if img.shape[1] != width:
         scale = width / img.shape[1]
         img = cv2.resize(img, (width, int(round(img.shape[0] * scale))),
@@ -168,7 +187,8 @@ def make_overlay(input_path, result, width=2000):
     return img
 
 
-def main():
+def main() -> None:
+    """Segment one scan; write the JSON and the overlay."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("input", help="scan image (png/jpg)")
     ap.add_argument("--out-dir", required=True)

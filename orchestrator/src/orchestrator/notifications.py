@@ -9,7 +9,7 @@ matching subscribers. Delivery is best-effort: a dead webhook never
 breaks the scheduler.
 
 Subscribers are settings, persisted as JSON in the store's ``meta``
-table (see ``JobStore.get_subscribers`` / ``set_subscribers``). Progress
+table (see :meth:`Router.subscribers`). Progress
 events are throttled per subscriber by ``min_progress_pct``: only
 crossings of a multiple of that step are delivered (10% by default).
 """
@@ -23,14 +23,19 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 from .schema import JobKind, _check_keys, _require_nonempty
+
+if TYPE_CHECKING:
+    from .store import JobStore
 
 SUBSCRIBERS_KEY = "notification_subscribers"
 
 
 class Event(str, enum.Enum):
+    """What can happen. Subscribers filter by these values."""
+
     JOB_QUEUED = "job_queued"
     JOB_STATUS = "job_status"
     JOB_PROGRESS = "job_progress"
@@ -42,6 +47,8 @@ class Event(str, enum.Enum):
 
 
 class Channel(str, enum.Enum):
+    """How a subscriber is reached."""
+
     WEBHOOK = "webhook"  # HTTP POST JSON to target (a URL)
     CHAT = "chat"        # append one JSON line to target (a file a chat polls)
     LOG = "log"          # print to stdout; target ignored
@@ -77,16 +84,19 @@ class Subscriber:
 
     @property
     def wants_all_events(self) -> bool:
+        """No filter means every event."""
         return not self.events
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
+        """What is kept in the settings."""
         return {"id": self.id, "name": self.name, "channel": self.channel.value,
                 "target": self.target, "enabled": self.enabled,
                 "events": list(self.events), "kinds": list(self.kinds),
                 "min_progress_pct": self.min_progress_pct}
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Subscriber":
+    def from_dict(cls, data: dict[str, Any]) -> "Subscriber":
+        """Raises ``ValueError`` for unknown fields, channels, events and kinds."""
         _check_keys(data, {"id", "name", "channel", "target", "enabled", "events",
                            "kinds", "min_progress_pct"}, {"id", "name", "channel"},
                        "Subscriber")
@@ -99,6 +109,13 @@ class Subscriber:
                    target=data.get("target"), enabled=bool(data.get("enabled", True)),
                    events=tuple(data.get("events", [])), kinds=tuple(data.get("kinds", [])),
                    min_progress_pct=data.get("min_progress_pct", 10))
+
+
+class Delivery(TypedDict):
+    """Outcome of one delivery attempt."""
+    subscriber: str
+    ok: bool
+    error: NotRequired[str]
 
 
 @dataclass(frozen=True)
@@ -116,9 +133,10 @@ class Notification:
     job_id: str | None = None
     payload: dict[str, Any] = field(default_factory=dict)
     status: str = "pending"
-    deliveries: tuple[dict[str, Any], ...] = ()
+    deliveries: tuple[Delivery, ...] = ()
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
+        """What a webhook or chat file receives. The payload's keys are on the top level."""
         return {"id": self.id, "event": self.event.value, "message": self.message,
                 "created_at": self.created_at.isoformat(), "job_id": self.job_id,
                 "status": self.status, "deliveries": list(self.deliveries),
@@ -128,12 +146,13 @@ class Notification:
 class Router:
     """Records events in the store and delivers them to matching subscribers."""
 
-    def __init__(self, store: Any) -> None:
+    def __init__(self, store: JobStore) -> None:
         self.store = store
         self._last_progress: dict[tuple[str, str], int] = {}  # (subscriber, job) -> last pct sent
 
     # -- settings ------------------------------------------------------------
     def subscribers(self) -> list[Subscriber]:
+        """Everyone who is set up, also those switched off. Empty if the stored list can't be read."""
         raw = self.store.get_setting(SUBSCRIBERS_KEY)
         if not raw:
             return []
@@ -143,22 +162,26 @@ class Router:
             return []
 
     def save_subscribers(self, subs: list[Subscriber]) -> None:
+        """Replace the whole list."""
         self.store.set_setting(SUBSCRIBERS_KEY, json.dumps([s.to_dict() for s in subs]))
 
     def add_subscriber(self, *, name: str, channel: Channel, target: str | None = None,
                        events: tuple[str, ...] = (), kinds: tuple[str, ...] = (),
                        min_progress_pct: int = 10) -> Subscriber:
+        """Raises ``ValueError`` if the settings make no sense, such as a webhook without a URL."""
         sub = Subscriber(id=uuid.uuid4().hex[:12], name=name, channel=channel, target=target,
                          events=events, kinds=kinds, min_progress_pct=min_progress_pct)
         self.save_subscribers([*self.subscribers(), sub])
         return sub
 
     def set_enabled(self, sub_id: str, enabled: bool) -> None:
+        """Switch a subscriber on or off. An unknown id changes nothing."""
         self.save_subscribers([
             Subscriber.from_dict({**s.to_dict(), "enabled": enabled}) if s.id == sub_id else s
             for s in self.subscribers()])
 
     def remove(self, sub_id: str) -> None:
+        """Forget a subscriber. An unknown id changes nothing."""
         self.save_subscribers([s for s in self.subscribers() if s.id != sub_id])
 
     # -- dispatch -------------------------------------------------------------
@@ -173,7 +196,7 @@ class Router:
 
     def _deliver_to_all(self, notification: Notification, kind: JobKind | None) -> Notification:
         """Attempt delivery to every matching subscriber and settle status."""
-        deliveries: list[dict[str, Any]] = []
+        deliveries: list[Delivery] = []
         for sub in self.subscribers():
             if sub.enabled and self._matches(sub, notification.event, kind, notification):
                 deliveries.append(self._deliver(sub, notification))
@@ -208,16 +231,18 @@ class Router:
             self._last_progress[key] = pct // step
         return True
 
-    def _deliver(self, sub: Subscriber, notification: Notification) -> dict[str, Any]:
+    def _deliver(self, sub: Subscriber, notification: Notification) -> Delivery:
         """One delivery attempt. Returns a result entry; never raises."""
         try:
             if sub.channel is Channel.WEBHOOK:
+                assert sub.target is not None  # Subscriber.__post_init__ requires it
                 req = urllib.request.Request(
                     sub.target, data=json.dumps(notification.to_dict()).encode(),
                     headers={"Content-Type": "application/json"}, method="POST")
                 with urllib.request.urlopen(req, timeout=5):
                     pass
             elif sub.channel is Channel.CHAT:
+                assert sub.target is not None  # as above
                 path = Path(sub.target).expanduser()
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with path.open("a", encoding="utf-8") as fh:

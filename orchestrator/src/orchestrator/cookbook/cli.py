@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from ..data_dir import default_agents_root
 from ..ml import PROMPT_VARIANTS
 from ..store import JobNotFoundError, JobStore
 from . import compare
@@ -27,6 +28,7 @@ from .synthetic import make_synthetic_scan, write_truth
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """The commands ``synth``, ``run`` and ``compare``."""
     parser = argparse.ArgumentParser(prog="orchestrator.cookbook")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -70,6 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def run_compare(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    """Print the report on two runs. Input that can't be read ends the program with a usage error."""
     if len(args.transcripts) not in (0, 2) or not (args.transcripts or args.jobs):
         parser.error("compare needs two transcription files, --jobs JOB_A JOB_B, or both")
     if args.truth and not args.transcripts:
@@ -90,6 +93,7 @@ def run_compare(parser: argparse.ArgumentParser, args: argparse.Namespace) -> in
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run one command. Returns 1 if any page failed."""
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "compare":
@@ -101,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = DriverConfig(
         store=JobStore(args.db) if args.db else JobStore(),
         owner_id=args.owner, model=args.model,
-        agents_root=args.agents_root or DriverConfig.agents_root,
+        agents_root=args.agents_root or default_agents_root(),
         work_root=args.work_root, transcripts_dir=args.transcripts_dir,
         pages_dir=args.pages_dir, reviews_dir=args.reviews_dir,
         venv_python=args.venv_python, skip_build=args.skip_build,

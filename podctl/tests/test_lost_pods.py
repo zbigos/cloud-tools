@@ -112,12 +112,13 @@ def test_model_up_failure_ends_with_the_destroy_command(cloud: FakeCloud, monkey
         raise TimeoutError("not ready after 1800s")
 
     monkeypatch.setattr(FakeProvider, "wait_until_usable", never_ready)
-    monkeypatch.setattr("podctl.serving.serve.STATE_FILE", cloud.dir / "serve.json")
+    monkeypatch.setattr("podctl.state.STATE_FILE", cloud.dir / "serve.json")
     for args in (["model", "up", "glimmer", "-y"], ["create", "--shape", "cpu-2-4", "--image", "x", "-y"]):
         result = cloud.cli(*args)
         pod = cloud.pods()[-1]["id"]
         assert result.exit_code == 1 and "still running and billing" in result.output
         assert result.output.rstrip().endswith(f"podctl destroy {pod}")
+    assert "glimmer" in (cloud.dir / "serve.json").read_text()  # and not in the real one in ~/.cache
 
 
 def _runpod() -> RunPodProvider:

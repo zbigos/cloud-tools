@@ -334,7 +334,7 @@ def test_http_backend_retries_5xx(monkeypatch):
         return FakeResponse()
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-    monkeypatch.setattr("orchestrator.agent.time.sleep", lambda s: None)
+    monkeypatch.setattr("orchestrator.agent_backends.time.sleep", lambda s: None)
     assert HttpChatBackend("http://127.0.0.1:9").complete(
         [ChatMessage("user", "hi")]).content == "recovered"
     assert len(attempts) == 2

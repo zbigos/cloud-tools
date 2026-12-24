@@ -2,7 +2,7 @@
 """Secondary double-check view of an image (PIL only).
 
 Usage:
-    python3 -I tools/make_view.py <in.jpg> --kind binarize|invert|contrast \
+    python3 -I make_view.py <in.jpg> --kind binarize|invert|contrast \
         --out <out.jpg>
 
 This is a double-check only: the grayscale crop is always the primary

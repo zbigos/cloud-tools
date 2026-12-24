@@ -30,7 +30,7 @@ import json
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from typing import Any, Self
+from typing import Any, Protocol, Self, TypeVar
 
 # ---------------------------------------------------------------- enums ----
 
@@ -52,7 +52,7 @@ class JobStatus(str, enum.Enum):
     CANCELLED = "cancelled"
 
 
-TERMINAL_STATUSES = frozenset({JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED})
+TERMINAL_STATUSES: frozenset[JobStatus] = frozenset({JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED})
 
 ALLOWED_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
     JobStatus.QUEUED: frozenset({JobStatus.ALLOCATING, JobStatus.PROVISIONING, JobStatus.FAILED, JobStatus.CANCELLED}),
@@ -94,6 +94,14 @@ class LifetimeMode(str, enum.Enum):
 
 # ------------------------------------------------------------- helpers -----
 
+class _FromDict(Protocol):
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Self: ...
+
+
+_Item = TypeVar("_Item", bound=_FromDict)
+
+
 def _jsonable(obj: Any) -> Any:
     if isinstance(obj, enum.Enum):
         return obj.value
@@ -108,17 +116,17 @@ def _jsonable(obj: Any) -> Any:
     return obj
 
 
-def _require_nonempty(value: Any, field_name: str) -> None:
+def _require_nonempty(value: object, field_name: str) -> None:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{field_name} must be a non-empty string, got {value!r}")
 
 
-def _require_positive(value: Any, field_name: str) -> None:
+def _require_positive(value: object, field_name: str) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError(f"{field_name} must be a positive int, got {value!r}")
 
 
-def _check_keys(data: dict, allowed: set[str], required: set[str], what: str) -> None:
+def _check_keys(data: dict[str, Any], allowed: set[str], required: set[str], what: str) -> None:
     unknown = set(data) - allowed
     if unknown:
         raise ValueError(f"{what}: unknown field(s) {sorted(unknown)}")
@@ -127,21 +135,19 @@ def _check_keys(data: dict, allowed: set[str], required: set[str], what: str) ->
         raise ValueError(f"{what}: missing required field(s) {sorted(missing)}")
 
 
-def _from_list(value: Any, item_cls: type, field_name: str) -> list:
+def _from_list(value: object, item_cls: type[_Item], field_name: str) -> list[_Item]:
     if not isinstance(value, list):
         raise ValueError(f"{field_name} must be a list, got {value!r}")
-    out = []
+    out: list[_Item] = []
     for item in value:
         if isinstance(item, dict):
             out.append(item_cls.from_dict(item))
-        elif isinstance(item, str) and issubclass(item_cls, str):
-            out.append(item)  # type: ignore[arg-type]
         else:
             raise ValueError(f"{field_name} item must be an object, got {item!r}")
     return out
 
 
-def _parse_lifetime(value: Any) -> LifetimeMode:
+def _parse_lifetime(value: object) -> LifetimeMode:
     try:
         return LifetimeMode(value)
     except ValueError:
@@ -171,21 +177,21 @@ class JobSpec(ABC):
     def kind(self) -> JobKind: ...
 
     @abstractmethod
-    def to_dict(self) -> dict: ...
+    def to_dict(self) -> dict[str, Any]: ...
 
     @abstractmethod
     def to_json(self) -> str: ...
 
     @classmethod
     @abstractmethod
-    def from_dict(cls, data: dict) -> Self: ...
+    def from_dict(cls, data: dict[str, Any]) -> Self: ...
 
     @classmethod
     @abstractmethod
     def from_json(cls, text: str) -> Self: ...
 
 
-def spec_from_dict(kind: JobKind, data: dict) -> JobSpec:
+def spec_from_dict(kind: JobKind, data: dict[str, Any]) -> JobSpec:
     # Local imports: cpu.py / ml.py import helpers from this module.
     if kind is JobKind.CPU:
         from .cpu import CPUJobSpec
@@ -236,7 +242,7 @@ class Job:
     def is_terminal(self) -> bool:
         return self.status in TERMINAL_STATUSES
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return _jsonable(self)
 
     def to_json(self) -> str:

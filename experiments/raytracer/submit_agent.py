@@ -14,7 +14,7 @@ CPU band jobs the agent spawns are dispatched only when automatic pod
 creation is allowed, so keep that off until the agent's local test render
 looks sane.
 
-    python3 submit_agent.py [--model glimmer-1.5-720kctx] [--db PATH]
+    python3 submit_agent.py [--model glimmer-1.5-720kctx] [--db PATH] [--prompts a|b]
 """
 
 from __future__ import annotations
@@ -26,22 +26,26 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "orchestrator" / "src"))
 
 from orchestrator import JobStore
-from orchestrator.ml import MLJobSpec
+from orchestrator.ml import PROMPT_VARIANTS, MLJobSpec
 
-PROMPT = (Path(__file__).resolve().parent / "agent_prompt.md").read_text()
+HERE = Path(__file__).resolve().parent
+PROMPT_FILES = {"a": "agent_prompt.md", "b": "agent_prompt_b.md"}
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default="glimmer-1.5-720kctx")
     parser.add_argument("--db", default=None)
     parser.add_argument("--max-turns", type=int, default=200)
-    args = parser.parse_args()
+    parser.add_argument("--prompts", choices=PROMPT_VARIANTS, default="a",
+                        help="prompt variant for the task and the system prompt")
+    args = parser.parse_args(argv)
 
     store = JobStore(args.db) if args.db else JobStore()
     job = store.create_job(
-        MLJobSpec(prompt=PROMPT, model=args.model, max_turns=args.max_turns),
-        owner_id="operator", name="raytracer-16-band-agent")
+        MLJobSpec(prompt=(HERE / PROMPT_FILES[args.prompts]).read_text(encoding="utf-8"),
+                  model=args.model, max_turns=args.max_turns, prompt_variant=args.prompts),
+        owner_id="operator", name="raytracer-16-band-agent" + ("" if args.prompts == "a" else f"-{args.prompts}"))
     print(f"queued ML job {job.id} ({job.name}) -> {store.path}")
     print("nothing runs until the scheduler + agent runtime are up; "
           "keep auto pod creation off until the agent's local test passes")

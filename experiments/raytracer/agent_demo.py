@@ -22,10 +22,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "orchestrator" / "src"))
 
 from orchestrator import JobStore
-from orchestrator.agent.runtime import AgentRuntime, ScriptedBackend
+from orchestrator.agent import AgentRuntime, BwrapSandbox, ScriptedBackend, sandbox_available
+from orchestrator.cpu import CPUJobSpec
 from orchestrator.ml import MLJobSpec
 from orchestrator.notifications import Router
-from orchestrator.agent.sandbox import BwrapSandbox, sandbox_available
 
 MINI = '''import sys
 w, h = int(sys.argv[1]), int(sys.argv[2])
@@ -38,6 +38,7 @@ with open("mini.ppm", "wb") as f:
 
 
 def build_replies() -> list[str]:
+    """What the scripted agent answers, turn by turn."""
     replies = [
         json.dumps({"tool": "report_status",
                     "args": {"message": "writing mini ray tracer", "progress_pct": 10}}),
@@ -61,6 +62,7 @@ def build_replies() -> list[str]:
 
 
 def main() -> int:
+    """Run the scripted agent and list what it left behind. Returns 1 without bwrap."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", default=None, help="SQLite path (default: a throwaway temp DB)")
     parser.add_argument("--agents-dir", default=None)
@@ -82,7 +84,8 @@ def main() -> int:
     job = store.create_job(MLJobSpec(prompt="demo: render in 4 bands", model="glimmer-1.5"),
                            owner_id="demo")
     print(f"agent job {job.id} -> {runtime.run(job.id).status.value}")
-    for child in [j for j in store.list_jobs() if j.parent_job_id == job.id]:
+    for child in store.children(job.id):
+        assert isinstance(child.spec, CPUJobSpec)
         print(f"  child {child.name}: {child.status.value} ({child.spec.command})")
     workspace = agents_root / job.id / "workspace"
     print("workspace:", sorted(p.name for p in workspace.iterdir()) if workspace.exists() else "missing")

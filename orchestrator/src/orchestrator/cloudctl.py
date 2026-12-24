@@ -1,7 +1,6 @@
 """``cloudctl``: inspect and drive the orchestrator from the terminal.
 
-Read-only inspection of the JobStore (the daemon's scheduler/agent
-runtime stays the only writer of job state):
+Works on the database. Commands that steer the daemon are in ``cloudctl_ops.py``:
 
     cloudctl jobs [--status running] [--kind ml] [--limit 20]
     cloudctl show <job_id>
@@ -10,6 +9,9 @@ runtime stays the only writer of job state):
     cloudctl state
     cloudctl wait <job_id> [--poll 5]
     cloudctl resume <job_id>
+    cloudctl budget <job_id> [<dollars>]
+    cloudctl settings [<key> <value>]
+    cloudctl restart
     cloudctl scheduler start|stop|status
     cloudctl archive --name '*trace-review*' | --older-than 4m [--yes]
     cloudctl unarchive --name '*trace-review*' | --all [--yes]
@@ -33,6 +35,7 @@ import sys
 import time
 from pathlib import Path
 
+from .cloudctl_ops import add_commands
 from .ml import MLContext
 from .schema import TERMINAL_STATUSES
 from .store import JobStore
@@ -57,19 +60,6 @@ def _cmd_jobs(args: argparse.Namespace) -> int:
         print(f"{j.id[:8]} {j.name:28s} {j.kind.value:3s} {j.status.value:13s} "
               f"progress={j.progress_pct:g}% pod={j.pod_key or '-'} "
               f"updated={j.updated_at.isoformat()}")
-    return 0
-
-
-def _cmd_show(args: argparse.Namespace) -> int:
-    store = _open_store(args.db)
-    job = store.get_job(args.job_id)
-    print(json.dumps(job.to_dict(), indent=2))
-    if job.kind.value == "ml":
-        ctx = store.get_ml_context(job.id)
-        print(f"context: {len(ctx.messages)} messages, version {ctx.version}, "
-              f"trace entries: {len(ctx.state.get('trace', []))}")
-        if ctx.summary:
-            print(f"summary: {ctx.summary}")
     return 0
 
 
@@ -284,68 +274,6 @@ def _cmd_state(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_settings(args: argparse.Namespace) -> int:
-    """Show stored settings, or set a known one (validated like the UI)."""
-    from .server import (ARCHIVE_THRESHOLD_KEY, DEFAULT_ARCHIVE_THRESHOLD_H,
-                         MAX_IN_FLIGHT_ML_KEY)
-    store = _open_store(args.db)
-    if not args.key:
-        stored = store.list_settings()
-        print(json.dumps({
-            "archive_threshold_h": stored.get(ARCHIVE_THRESHOLD_KEY,
-                                              DEFAULT_ARCHIVE_THRESHOLD_H),
-            "max_in_flight_ml": stored.get(MAX_IN_FLIGHT_ML_KEY, "1"),
-        }, indent=2))
-        return 0
-    if args.value is None:
-        print(f"usage: cloudctl settings <key> <value> (key={args.key!r})",
-              file=sys.stderr)
-        return 2
-    if args.key == "max_in_flight_ml":
-        try:
-            value = int(args.value)
-        except ValueError:
-            print(f"max_in_flight_ml must be an integer, got {args.value!r}",
-                  file=sys.stderr)
-            return 2
-        if not 1 <= value <= 16:
-            print("max_in_flight_ml must be 1..16", file=sys.stderr)
-            return 2
-        store.set_setting(MAX_IN_FLIGHT_ML_KEY, str(value))
-    elif args.key == "archive_threshold_h":
-        try:
-            hours = float(args.value)
-        except ValueError:
-            print(f"archive_threshold_h must be a number, got {args.value!r}",
-                  file=sys.stderr)
-            return 2
-        if not 0 < hours <= 24 * 365:
-            print("archive_threshold_h must be 0 < h <= 8760", file=sys.stderr)
-            return 2
-        store.set_setting(ARCHIVE_THRESHOLD_KEY, str(hours))
-    else:
-        print(f"unknown setting {args.key!r} (known: max_in_flight_ml, "
-              "archive_threshold_h)", file=sys.stderr)
-        return 2
-    print(f"{args.key} = {args.value}")
-    return 0
-
-
-def _cmd_scheduler(args: argparse.Namespace) -> int:
-    """Start/stop/report the scheduler flag (the ``scheduler_running``
-    meta setting the daemon's tick consults, same as the UI's
-    ``POST /action/scheduler``). Takes effect on the next tick."""
-    from .server import SCHEDULER_KEY
-    store = _open_store(args.db)
-    if args.action == "status":
-        running = store.get_setting(SCHEDULER_KEY, "0") == "1"
-        print("scheduler running" if running else "scheduler stopped")
-        return 0
-    store.set_setting(SCHEDULER_KEY, "1" if args.action == "start" else "0")
-    print(f"scheduler {'running' if args.action == 'start' else 'stopped'}")
-    return 0
-
-
 def _cmd_wait(args: argparse.Namespace) -> int:
     store = _open_store(args.db)
     while True:
@@ -428,19 +356,6 @@ def _cmd_unarchive(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_resume(args: argparse.Namespace) -> int:
-    """Requeue a terminal ML job so the scheduler re-runs it from its
-    persisted context (the agent resumes from its last turn)."""
-    store = _open_store(args.db)
-    job = store.requeue(args.job_id)
-    if job.kind.value == "ml":
-        print(f"{job.id[:8]} {job.name} -> {job.status.value} (resumes from "
-              f"{len(store.get_ml_context(job.id).messages)} persisted messages)")
-    else:
-        print(f"{job.id[:8]} {job.name} -> {job.status.value}")
-    return 0
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cloudctl")
     parser.add_argument("--db", default=None,
@@ -453,10 +368,6 @@ def build_parser() -> argparse.ArgumentParser:
     jobs.add_argument("--limit", type=int, default=20)
     jobs.add_argument("--json", action="store_true")
     jobs.set_defaults(func=_cmd_jobs)
-
-    show = sub.add_parser("show", help="show one job")
-    show.add_argument("job_id")
-    show.set_defaults(func=_cmd_show)
 
     trace = sub.add_parser("trace", help="inspect a job's recorded reasoning trace")
     trace.add_argument("job_id")
@@ -478,28 +389,10 @@ def build_parser() -> argparse.ArgumentParser:
     state = sub.add_parser("state", help="store summary (db, job counts, pods)")
     state.set_defaults(func=_cmd_state)
 
-    settings = sub.add_parser("settings",
-                              help="show daemon settings, or set one: "
-                                   "cloudctl settings <key> <value> "
-                                   "(keys: max_in_flight_ml, archive_threshold_h)")
-    settings.add_argument("key", nargs="?")
-    settings.add_argument("value", nargs="?")
-    settings.set_defaults(func=_cmd_settings)
-
     wait = sub.add_parser("wait", help="wait for a job to reach a terminal status")
     wait.add_argument("job_id")
     wait.add_argument("--poll", type=float, default=5.0)
     wait.set_defaults(func=_cmd_wait)
-
-    resume = sub.add_parser("resume", help="requeue a terminal ML job (resumes from context)")
-    resume.add_argument("job_id")
-    resume.set_defaults(func=_cmd_resume)
-
-    scheduler = sub.add_parser("scheduler",
-                               help="start, stop or report the scheduler "
-                                    "(writes the scheduler_running setting)")
-    scheduler.add_argument("action", choices=["start", "stop", "status"])
-    scheduler.set_defaults(func=_cmd_scheduler)
 
     archive = sub.add_parser(
         "archive", help="flag jobs as archived (hidden from dashboard, kept in /archive)")
@@ -520,6 +413,7 @@ def build_parser() -> argparse.ArgumentParser:
                            help="actually unarchive; without it, only list matches")
     unarchive.set_defaults(func=_cmd_unarchive)
 
+    add_commands(sub)
     for cmd in sub.choices.values():
         # SUPPRESS so a --db given before the subcommand is not clobbered
         # by a subparser default; accepted in either position.

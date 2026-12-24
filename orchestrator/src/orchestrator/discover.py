@@ -4,8 +4,8 @@ The orchestrator stays standalone, so this shells out to ``podctl --json ls``
 and reads podctl's serve-state file (``~/.cache/podctl/serve.json``, which
 records which preset each instance serves). Nothing here creates, stops, or
 destroys anything: external pods are *observed*, never managed. If podctl
-is missing or its API is unreachable, discovery returns ``[]`` and the
-daemon carries on.
+is missing or its API is unreachable, discovery raises :class:`DiscoveryError`:
+"couldn't look" must never read as "nothing is running".
 """
 
 from __future__ import annotations
@@ -20,6 +20,10 @@ from typing import Callable
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
 DEFAULT_SERVE_STATE = Path("~/.cache/podctl/serve.json").expanduser()
+
+
+class DiscoveryError(RuntimeError):
+    """``podctl ls`` failed, so we don't know what is running."""
 
 
 @dataclass(frozen=True)
@@ -76,14 +80,19 @@ def parse_ls(payload: dict, serve_state: dict | None) -> list[ExternalPod]:
 
 def discover_pods(*, podctl_bin: str = "podctl", serve_state_path: Path | None = None,
                   runner: Runner = subprocess.run) -> list[ExternalPod]:
-    """Run ``podctl --json ls`` and parse it; ``[]`` on any failure."""
+    """Run ``podctl --json ls`` and parse it. Raises :class:`DiscoveryError` if that fails."""
     try:
-        proc = runner([podctl_bin, "--json", "ls"], capture_output=True, text=True, timeout=15)
-        if proc.returncode != 0:
-            return []
+        proc = runner([podctl_bin, "--json", "ls"], capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise DiscoveryError("podctl ls timed out") from None
+    except OSError as e:
+        raise DiscoveryError(f"can't run podctl: {e}") from None
+    if proc.returncode != 0:
+        raise DiscoveryError(f"podctl ls failed: {(proc.stderr or '').strip()[-300:] or proc.returncode}")
+    try:
         payload = json.loads(proc.stdout)
-    except (OSError, subprocess.TimeoutExpired, ValueError):
-        return []
+    except ValueError:
+        raise DiscoveryError("podctl ls did not answer with JSON") from None
     state: dict = {}
     try:
         raw = json.loads((serve_state_path or DEFAULT_SERVE_STATE).read_text())

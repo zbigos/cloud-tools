@@ -7,7 +7,7 @@ import pytest
 from click.testing import CliRunner
 from fake_pod import write_config
 
-from podctl import workload
+from podctl import ssh
 from podctl.cli import main
 
 
@@ -19,11 +19,11 @@ from podctl.cli import main
 def test_exec_quoting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str], output: str) -> None:
     lines: list[str] = []
 
-    def ssh_exec(target: workload.SSHTarget, line: str, *, cwd: str | None = None) -> int:
+    def ssh_exec(target: ssh.SSHTarget, line: str, *, cwd: str | None = None) -> int:
         lines.append(line)
         return 0
 
-    monkeypatch.setattr(workload, "ssh_exec", ssh_exec)
+    monkeypatch.setattr(ssh, "ssh_exec", ssh_exec)
     monkeypatch.setenv("PODCTL_CONFIG", str(write_config(tmp_path)))
     monkeypatch.setenv("FAKE_READ_KEY", "r")
     monkeypatch.setenv("FAKE_WRITE_KEY", "w")

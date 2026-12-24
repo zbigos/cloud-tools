@@ -143,24 +143,22 @@ upstream for a trailing `usage` chunk so the counts exist). `--no-log` silences 
 If ssh dies, the tunnel restarts it on its own; requests made meanwhile wait up to 10 s before
 they get a 502. A request that was already running when ssh died is lost.
 
-Every `model up` starts a fresh pod whose entrypoint (1) starts sshd, (2) downloads
-the model to `/workspace/models/<org>/<repo>` unless a `.podctl-complete` marker says it's
-already there, then (3) serves it on :8000 with the preset's engine: `vllm serve`, or
-`llama-server` for GGUF presets (those download only the files they need, over HTTPS). It runs on the pod, so closing your
-laptop doesn't interrupt it; `podctl model status|logs <id>` shows where it is. On failure
-the pod stays up so you can `podctl ssh` in; destroy it when done.
+Every `model up` starts a fresh pod whose entrypoint (1) starts sshd, (2) downloads the model to
+`/workspace/models/<org>/<repo>` unless a `.podctl-complete` marker says it's already there, then
+(3) serves it on :8000 with the preset's engine: `vllm serve`, or `llama-server` for GGUF presets
+(those download only the files they need). It runs on the pod, so closing your laptop doesn't
+interrupt it; `podctl model status|logs <id>` shows where it is. On failure the pod stays up so
+you can `podctl ssh` in; destroy it when done.
 
 The API is private by default (SSH tunnel only). `--public` also exposes it through
 RunPod's HTTPS proxy with a random API key stored in `~/.cache/podctl/serve.json` (0600).
-`podctl destroy` removes the pod's entry. If that file is ever damaged, podctl keeps it as
-`serve.json.bad-<time>` and starts a new one.
+`podctl destroy` removes the pod's entry. A damaged file is kept as `serve.json.bad-<time>`.
 Gated models: set `HF_TOKEN` or `podctl creds set huggingface --scope read`.
 No auto-stop unless you pass `--max-runtime` (see above).
 
-Presets live in `src/podctl/presets.json` (package data), not in code. A preset may
-`extends` another and override only `vram_gb`, `served_name`, `shape`, `context`,
-`parallel`, etc. `model up` uses a preset's pinned `shape` under `--shape auto`; an
-explicit `--shape` still wins.
+Presets live in [`serving/presets.json`](src/podctl/serving/), not in code. A preset may `extends`
+another and override only `vram_gb`, `served_name`, `shape`, `context`, `parallel`, etc. `model up`
+uses a preset's pinned `shape` under `--shape auto`; an explicit `--shape` still wins.
 
 `glimmer-1.5` (Muse Glimmer 1.5 30B) runs on llama.cpp, since vLLM doesn't support it
 yet. It uses Meta's Q4_K GGUF with the vision projector and the DFlash draft model for
@@ -245,29 +243,7 @@ rp.wait_for(pod.id)
 rp.destroy_instance(pod.id)
 ```
 
-## Adding a provider
+## Working on podctl
 
-Subclass `podctl.providers.base.Provider` and implement `list_shapes`, `list_instances`,
-`get_instance`, `balance`, `create_instance`, `destroy_instance`. Use
-`self.credential(Scope.READ / Scope.WRITE)` for keys. Then register it via an entry point
-in your own package:
-
-```toml
-[project.entry-points."podctl.providers"]
-lambda = "podctl_lambda:LambdaProvider"
-```
-
-`podctl -p lambda shapes` then works, and credentials come from `LAMBDA_READ_KEY` etc.
-`providers/fake.py` is a complete reference implementation (and handy for dry runs:
-`podctl -p fake …`).
-
-## Tests
-
-```bash
-make setup && make test      # from the repo root
-```
-
-The shell that runs on pods lives in `src/podctl/scripts/` (`serve.sh`, `ssh-bootstrap.sh`).
-The tests run it locally against fake `hf`/`vllm`/`llama-server` binaries and also run
-`shellcheck` when it's installed (`pip install shellcheck-py`). The ssh workload tests need
-root and `sshd`, and are skipped otherwise.
+See [`src/podctl/`](src/podctl/) for the layout of the code, [`providers/`](src/podctl/providers/) for
+adding a provider, and [`tests/`](tests/) for running the tests. `podctl -p fake ...` is a dry run.

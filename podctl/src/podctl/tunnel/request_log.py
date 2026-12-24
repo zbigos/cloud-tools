@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from urllib.parse import urlsplit
 
 from .usage import TokenUsage
@@ -10,7 +11,7 @@ MAX_MESSAGE_LOG = 200
 MAX_TOOL_RESULT = 100  # short, so a prompt sent along with tool results still shows in the log line
 
 
-def _tool_result_text(part: dict) -> str:
+def _tool_result_text(part: dict[str, Any]) -> str:
     """One-line summary of an Anthropic ``tool_result`` part. Most turns of a
     coding agent consist of nothing else."""
     text = " ".join((_content_text(part.get("content")) or "(no text)").split())
@@ -74,11 +75,13 @@ def latest_message(body: object) -> str | None:
 
 
 def _truncate(text: str, limit: int = MAX_MESSAGE_LOG) -> str:
+    """``text`` on one line, cut to ``limit`` characters."""
     one_line = " ".join(text.split())
     return one_line if len(one_line) <= limit else one_line[: limit - 1] + "…"
 
 
 def is_chat_path(path: str) -> bool:
+    """OpenAI chat completions, under any prefix."""
     return urlsplit(path).path.rstrip("/").endswith("/chat/completions")
 
 
@@ -96,6 +99,7 @@ def should_log(method: str, path: str) -> bool:
 
 
 def format_request_log(method: str, path: str, body: object, job_id: str | None = None) -> str:
+    """The ``->`` line, written when a request arrives."""
     line = f"-> {method} {urlsplit(path).path}"
     if job_id:
         line += f"  job={job_id}"
@@ -106,6 +110,7 @@ def format_request_log(method: str, path: str, body: object, job_id: str | None 
 
 def format_completion_log(method: str, path: str, usage: TokenUsage | None, elapsed_s: float,
                           job_id: str | None = None) -> str:
+    """The ``<-`` line, written when the answer is complete. tok/s counts reasoning tokens too."""
     line = f"<- {method} {urlsplit(path).path}  done in {elapsed_s:.2f}s"
     if job_id:
         line += f"  job={job_id}"

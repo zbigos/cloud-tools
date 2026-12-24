@@ -13,6 +13,7 @@ _FLAGS: dict[str, dict[str, tuple[str, ...]]] = {
 
 
 def _last_value(args: list[str], flags: tuple[str, ...]) -> int | None:
+    """The value of the last of ``flags`` in ``args``; None if there is none, or it is 0 or not a number."""
     value = None
     for i, arg in enumerate(args):
         name, eq, inline = arg.partition("=")
@@ -24,6 +25,6 @@ def _last_value(args: list[str], flags: tuple[str, ...]) -> int | None:
         return None
 
 
-def configured(engine: str, args: list[str]) -> dict:
+def configured(engine: str, args: list[str]) -> dict[str, str | int | None]:
     """``{"engine", "context", "parallel"}``; None for what the engine decides itself."""
     return {"engine": engine, **{key: _last_value(args, flags) for key, flags in _FLAGS[engine].items()}}

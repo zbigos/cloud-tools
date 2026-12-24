@@ -38,6 +38,7 @@ _SECRETISH = re.compile(r"(api_?key|token|secret|password)$", re.I)
 
 
 def default_path() -> Path:
+    """``$PODCTL_CONFIG``, else ``podctl/config.toml`` under ``$XDG_CONFIG_HOME`` or ``~/.config``."""
     if p := os.environ.get("PODCTL_CONFIG"):
         return Path(p).expanduser()
     base = os.environ.get("XDG_CONFIG_HOME") or "~/.config"
@@ -46,6 +47,8 @@ def default_path() -> Path:
 
 @dataclass
 class Config:
+    """The parsed config file. Without a file, the defaults below apply."""
+
     default_provider: str = "runpod"
     credential_sources: list[str] = field(default_factory=lambda: ["env", "keyring", "command"])
     providers: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -53,6 +56,8 @@ class Config:
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Config":
+        """Read ``path`` or the default path; a missing file is fine.
+        Raises CredentialError if the file contains a key, and tomllib.TOMLDecodeError if it is not TOML."""
         path = path or default_path()
         if not path.exists():
             return cls(path=path)
@@ -66,9 +71,11 @@ class Config:
         )
 
     def provider_settings(self, provider: str) -> dict[str, Any]:
+        """A copy of ``[providers.<provider>]``; empty if there is no such section."""
         return dict(self.providers.get(provider, {}))
 
     def resolver(self) -> CredentialResolver:
+        """The credential sources in configured order. Raises CredentialError for an unknown source name."""
         commands: dict[tuple[str, Scope], str] = {}
         for prov, settings in self.providers.items():
             creds = settings.get("credentials", {})

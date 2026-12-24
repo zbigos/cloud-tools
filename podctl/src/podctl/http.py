@@ -18,14 +18,24 @@ RETRY_STATUS = {429, 500, 502, 503, 504}
 
 
 class HTTPClient:
-    def __init__(self, base_url: str, *, timeout: float = 30, retries: int = 3, session: requests.Session | None = None):
+    """One API's base URL, timeout and retry policy."""
+
+    def __init__(self, base_url: str, *, timeout: float = 30, retries: int = 3,
+                 session: requests.Session | None = None) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.retries = retries
         self.session = session or requests.Session()
         self.session.headers["User-Agent"] = f"podctl/{__version__}"
 
-    def request(self, method: str, path: str, *, secret: Secret, json: Any = None, params: dict | None = None) -> Any:
+    def request(self, method: str, path: str, *, secret: Secret, json: Any = None,
+                params: dict[str, Any] | None = None) -> Any:
+        """The parsed JSON answer, the text if it is not JSON, or None if it is empty.
+
+        GET, HEAD and DELETE are retried on network errors and ``RETRY_STATUS``; other methods are
+        sent once, because a second POST could create a second pod. Raises NotFound for 404,
+        ProviderError for other error statuses, and OutcomeUnknown if no answer came.
+        """
         url = path if path.startswith("http") else f"{self.base_url}/{path.lstrip('/')}"
         headers = {"Authorization": f"Bearer {secret.reveal()}"}
         idempotent = method.upper() in {"GET", "HEAD", "DELETE"}

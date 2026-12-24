@@ -17,9 +17,10 @@ from itertools import chain, repeat
 from types import FrameType
 from typing import IO
 
-from .providers.base import ProviderError
-from .tunnel import TunnelProxy, free_port, wait_for_port
-from .workload import SSHTarget
+from ..providers.base import ProviderError
+from ..ssh import SSHTarget
+from .ports import free_port, wait_for_port
+from .proxy import TunnelProxy
 
 RECONNECT_WAIT = 10.0  # how long a request waits for ssh to come back before it gets a 502
 BACKOFF = (0.5, 1, 2, 5, 10, 30)  # seconds between attempts; the last one repeats
@@ -35,7 +36,7 @@ class SSHForward:
     """``127.0.0.1:<port>`` on this machine -> ``127.0.0.1:<remote_port>`` on the pod."""
 
     def __init__(self, target: SSHTarget, remote_port: int, *, say: Callable[[str], None],
-                 stderr: IO | None = None, backoff: Sequence[float] | None = None):
+                 stderr: IO[str] | None = None, backoff: Sequence[float] | None = None) -> None:
         self.port = free_port()
         self._say = say
         self._stderr = stderr
@@ -45,7 +46,7 @@ class SSHForward:
                       *_FORWARD_OPTIONS, *args[1:]]
         self._closing = threading.Event()
         self._lock = threading.Lock()  # guards "not closing, so start another ssh"
-        self._proc: subprocess.Popen | None = None
+        self._proc: subprocess.Popen[bytes] | None = None
         self._supervisor = threading.Thread(target=self._supervise, daemon=True)
 
     def __enter__(self) -> "SSHForward":
@@ -65,9 +66,11 @@ class SSHForward:
 
     @property
     def pid(self) -> int | None:
+        """Process id of the current ssh; it changes with every reconnect."""
         return self._proc.pid if self._proc else None
 
     def close(self) -> None:
+        """Stop ssh and the reconnecting. Safe to call more than once."""
         with self._lock:
             self._closing.set()
         self._stop_ssh()
@@ -85,6 +88,7 @@ class SSHForward:
         wait_for_port(self.port, proc=self._proc)
 
     def _stop_ssh(self) -> None:
+        """Terminate ssh, and kill it if it is still there after 5 s."""
         proc = self._proc
         if proc is None or proc.poll() is not None:
             return
@@ -96,6 +100,7 @@ class SSHForward:
             proc.wait()
 
     def _supervise(self) -> None:
+        """Runs in a thread: whenever ssh exits, start it again until it works or we are closing."""
         while self._proc is not None:
             status = self._proc.wait()
             if self._closing.is_set():
@@ -135,7 +140,7 @@ def exit_on_signals() -> Iterator[None]:
 
 @contextmanager
 def open_tunnel(target: SSHTarget, remote_port: int, *, local_port: int = 0, say: Callable[[str], None],
-                log_requests: bool = True, ssh_stderr: IO | None = None) -> Iterator[int]:
+                log_requests: bool = True, ssh_stderr: IO[str] | None = None) -> Iterator[int]:
     """Yield the local port (``local_port``, or a free one for 0) of a logging proxy to the pod."""
     with exit_on_signals():
         try:

@@ -47,6 +47,8 @@ def claude_settings(port: int, model: str, *, api_key: str | None, context: int,
 
 
 def child_environment(settings: Mapping[str, str], base: Mapping[str, str]) -> dict[str, str]:
+    """``base`` with ``settings`` on top, without the variables that would send Claude Code elsewhere.
+    If a proxy is set, 127.0.0.1 is exempt from it."""
     env = {k: v for k, v in base.items() if k not in REMOVED}
     env.update(settings)
     if any(env.get(name) for name in _PROXY_VARS):  # a corporate proxy can't reach our localhost

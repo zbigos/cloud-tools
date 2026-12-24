@@ -10,14 +10,21 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from typing import Any
 
 
 def _as_int(value: object) -> int | None:
+    """``value`` if it is an int (bool does not count), else None."""
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 @dataclass(frozen=True)
 class TokenUsage:
+    """Token counts of one response; None for what the API did not report.
+
+    ``completion_tokens`` includes reasoning, ``prompt_tokens`` includes cached input.
+    """
+
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     total_tokens: int | None = None
@@ -33,14 +40,15 @@ class TokenUsage:
         return max(0, self.completion_tokens - self.reasoning_tokens)
 
 
-def _first_int(mapping: dict, keys: tuple[str, ...]) -> int | None:
+def _first_int(mapping: dict[str, Any], keys: tuple[str, ...]) -> int | None:
+    """The first of ``keys`` that holds an int."""
     for key in keys:
         if (value := _as_int(mapping.get(key))) is not None:
             return value
     return None
 
 
-def _prompt_tokens(u: dict) -> int | None:
+def _prompt_tokens(u: dict[str, Any]) -> int | None:
     """All prompt tokens, cached ones included. OpenAI's counts already include
     them; Anthropic reports them next to ``input_tokens``."""
     if (prompt := _as_int(u.get("prompt_tokens"))) is not None:
@@ -86,6 +94,7 @@ def usage_from_payload(payload: object) -> TokenUsage | None:
 
 
 def _latest(base: int | None, extra: int | None) -> int | None:
+    """``extra`` unless it is None."""
     return base if extra is None else extra
 
 

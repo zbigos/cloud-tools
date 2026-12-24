@@ -9,8 +9,8 @@ from decimal import Decimal
 
 import click
 
-from .cli_common import Ctx, _duration, _fmt_money, _fmt_stop, _parse_iso
-from .models import Instance, InstanceSpec, Shape
+from .common import Ctx, _duration, _fmt_money, _fmt_stop, _parse_iso
+from ..models import Instance, InstanceSpec, Shape, to_jsonable
 
 
 def _guard_cost(o: Ctx, spec: InstanceSpec, yes: bool, what: str, *, allow_unknown: bool = False,
@@ -43,6 +43,7 @@ def _guard_cost(o: Ctx, spec: InstanceSpec, yes: bool, what: str, *, allow_unkno
 
 
 def _price_of(shape: Shape | None, spot: bool = False) -> Decimal | None:
+    """$/hr, or None if the shape or its price is unknown."""
     if shape is None:
         return None
     return shape.spot_price_per_hr if spot else shape.price_per_hr
@@ -122,6 +123,7 @@ def extend(o: Ctx, instance_id: str, duration: str | None, until: str | None, ne
 
 
 def _positive(duration: str) -> int:
+    """Seconds. Raises click.BadParameter for zero, ``never`` and negative durations."""
     secs = _duration(duration)
     if not secs or secs < 0:
         raise click.BadParameter("give a positive duration like 30m or 2h (or --until, or --never)")
@@ -129,6 +131,7 @@ def _positive(duration: str) -> int:
 
 
 def _until(text: str, now: datetime) -> datetime:
+    """The time given to ``--until``. Raises click.BadParameter if it has no zone or is past."""
     at = _parse_iso(text)
     if at is None or at.tzinfo is None:
         raise click.BadParameter(f"--until needs an ISO time with a zone, like 2027-01-31T18:00:00Z; got {text!r}")
@@ -138,6 +141,8 @@ def _until(text: str, now: datetime) -> datetime:
 
 
 def _report(o: Ctx, inst: Instance, label: str) -> None:
+    """What ``extend`` prints (just the instance with ``--json``): hours and cost so far, and
+    the total if the pod runs to its auto-stop."""
     if o.as_json:
         o.emit(inst)
         return
@@ -158,3 +163,20 @@ def _report(o: Ctx, inst: Instance, label: str) -> None:
     else:
         click.echo("  auto-stop:      never; billed until you `podctl destroy` it")
     click.echo("  (compute only; volume storage is billed separately)")
+
+
+@click.command()
+@click.pass_obj
+def balance(o: Ctx) -> None:
+    """Account balance and burn rate."""
+    b = o.provider.balance()
+
+    def table() -> None:
+        click.echo(f"balance:     {_fmt_money(b.balance, 2)} {b.currency}")
+        click.echo(f"spend/hr:    {_fmt_money(b.spend_per_hr)}")
+        if b.spend_limit is not None:
+            click.echo(f"spend limit: {_fmt_money(b.spend_limit, 2)}")
+        h = b.hours_remaining
+        click.echo(f"runway:      {'∞' if h is None else f'{h:.1f} h'}")
+
+    o.emit({**to_jsonable(b), "hours_remaining": b.hours_remaining}, table)

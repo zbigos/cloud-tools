@@ -36,8 +36,6 @@ from __future__ import annotations
 import http.client
 import http.server
 import json
-import socket
-import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
@@ -45,39 +43,14 @@ from contextlib import contextmanager
 from typing import Any
 from urllib.parse import urlsplit
 
-from .request_log import format_completion_log, format_request_log, is_chat_path, is_generation_path, should_log
+from .request_body import prepare_forward_body, read_body
+from .request_log import format_completion_log, format_request_log, should_log
 from .usage import TokenUsage, merge_usage, usage_from_payload, usage_from_sse_data
 
 _HOP_BY_HOP = {"host", "connection", "content-length", "transfer-encoding",
                "keep-alive", "te", "trailer", "upgrade"}
 
 
-def prepare_forward_body(body: bytes, path: str) -> tuple[bytes, bool]:
-    """Return ``(body to forward, is_stream)`` for a request.
-
-    Streaming OpenAI-style requests get ``stream_options.include_usage``
-    so the upstream reports token counts in a final chunk; other
-    requests are forwarded byte-for-byte. Anthropic / Responses streams
-    report usage in their final events without any such flag.
-    """
-    try:
-        parsed = json.loads(body)
-    except (ValueError, TypeError):
-        return body, False
-    if not isinstance(parsed, dict) or parsed.get("stream") is not True or not is_generation_path(path):
-        return body, False
-    if not is_chat_path(path) and not path.rstrip("/").endswith("/completions"):
-        return body, True  # streamed, but usage arrives without a flag
-    opts = parsed.get("stream_options")
-    if not isinstance(opts, dict):
-        opts = {}
-    if opts.get("include_usage") is True:
-        return body, True
-    parsed["stream_options"] = {**opts, "include_usage": True}
-    return json.dumps(parsed).encode(), True
-
-
-# ------------------------------------------------------------------ proxy --
 class UpstreamError(Exception):
     """The connection to the pod broke."""
 
@@ -93,6 +66,8 @@ def _upstream() -> Iterator[None]:
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
+    """One client connection: forwards each request to the pod and logs it."""
+
     protocol_version = "HTTP/1.1"
     server_version = "podctl-tunnel"
 
@@ -106,34 +81,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def do_DELETE(self) -> None: self._handle()
     def do_HEAD(self) -> None: self._handle()
     def do_OPTIONS(self) -> None: self._handle()
-
-    def _read_body(self) -> bytes:
-        """Request body, decoding chunked transfer-encoding if needed.
-
-        ``BaseHTTPRequestHandler`` only understands Content-Length; some
-        clients (Go's http package, curl -T, ...) send chunked bodies, and
-        forwarding those undecoded would deliver an empty request upstream.
-        """
-        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
-            chunks = []
-            while True:
-                size_line = self.rfile.readline(65536)
-                try:
-                    size = int(size_line.split(b";", 1)[0].strip(), 16)
-                except ValueError:
-                    break
-                if size == 0:
-                    while self.rfile.readline(65536) not in (b"\r\n", b"\n", b""):
-                        pass  # trailers, up to the blank line
-                    break
-                chunks.append(self.rfile.read(size))
-                self.rfile.readline(65536)  # trailing CRLF after each chunk
-            return b"".join(chunks)
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            length = 0
-        return self.rfile.read(length) if length else b""
 
     def _connect_upstream(self) -> http.client.HTTPConnection:
         """Connect to the ssh forward. While ssh restarts nothing listens there,
@@ -152,8 +99,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 time.sleep(0.1)
 
     def _handle(self) -> None:
+        """Forward one request and relay the answer. An unreachable pod is a 502 for the client."""
         server: TunnelProxy = self.server  # type: ignore[assignment]
-        body = self._read_body()
+        body = read_body(self.headers, self.rfile)
         loggable = should_log(self.command, self.path)
         forward, is_stream = prepare_forward_body(body, self.path)
         job_id = self.headers.get("X-Orchestrator-Job-Id")
@@ -273,6 +221,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
 
 class TunnelProxy(http.server.ThreadingHTTPServer):
+    """The proxy server; every connection gets a thread. Run it with ``serve_forever``.
+
+    ``backend_port`` may be changed while it runs.
+    """
+
     daemon_threads = True
     allow_reuse_address = True
 
@@ -286,31 +239,9 @@ class TunnelProxy(http.server.ThreadingHTTPServer):
 
     def __init__(self, listen_port: int, backend_port: int, *, host: str = "127.0.0.1",
                  say: Callable[[str], None] | None = None, log_requests: bool = True,
-                 backend_wait: float = 0):
+                 backend_wait: float = 0) -> None:
         self.backend_port = backend_port
         self.say = say or (lambda m: print(m, file=sys.stderr))
         self.log_requests = log_requests
         self.backend_wait = backend_wait  # seconds to keep trying while nothing listens on backend_port
         super().__init__((host, listen_port), _Handler)
-
-
-# ------------------------------------------------------------------ ports --
-def free_port(host: str = "127.0.0.1") -> int:
-    with socket.socket() as s:
-        s.bind((host, 0))
-        return s.getsockname()[1]
-
-
-def wait_for_port(port: int, *, timeout: float = 30, proc: subprocess.Popen | None = None, host: str = "127.0.0.1") -> None:
-    """Wait until something accepts connections on ``port`` (the ssh -L)."""
-    deadline = time.monotonic() + timeout
-    while True:
-        if proc is not None and proc.poll() is not None:
-            raise RuntimeError(f"ssh tunnel exited (status {proc.returncode}) before forwarding was ready")
-        try:
-            with socket.create_connection((host, port), timeout=1):
-                return
-        except OSError:
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"ssh tunnel not forwarding on {host}:{port} after {timeout:.0f}s") from None
-            time.sleep(0.1)

@@ -47,6 +47,11 @@ def child_tools(job: Job, requested: object, known: Iterable[str]) -> tuple[str,
 
 
 def spawn_ml_job(ctx: ToolContext, args: dict[str, Any], *, max_depth: int) -> dict[str, Any]:
+    """Queue another agent as a child of this one, at most ``max_depth`` ML generations below the root.
+
+    The prompt is in the spec or in the workspace file ``prompt_file``. The child gets the
+    parent's prompt variant, and no tool that the parent lacks.
+    """
     store, job = ctx.store, ctx.job
     assert isinstance(job.spec, MLJobSpec)  # only agents spawn
     spec_dict = args.get("spec")
@@ -88,6 +93,11 @@ def spawn_ml_job(ctx: ToolContext, args: dict[str, Any], *, max_depth: int) -> d
 
 
 def spawn_cpu_job(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    """Queue a CPU job as a child of this agent, on a copy of its files made now.
+
+    It runs on a rented pod, paid from the budget of the topmost agent. The result says how
+    much of that is left.
+    """
     store, job = ctx.store, ctx.job
     spec_dict = args.get("spec")
     if not isinstance(spec_dict, dict):

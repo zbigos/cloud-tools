@@ -50,6 +50,7 @@ class AmbiguousReply(ValueError):
 
 
 def truncate(text: str, limit: int = MAX_TOOL_OUTPUT_CHARS) -> str:
+    """The first ``limit`` characters, then a note saying how many more there were."""
     if len(text) <= limit:
         return text
     return text[:limit] + f"\n...[truncated, {len(text) - limit} more chars]"

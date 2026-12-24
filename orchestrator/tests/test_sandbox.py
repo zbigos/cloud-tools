@@ -1,3 +1,5 @@
+"""What a command in the real bwrap sandbox can and cannot reach."""
+
 import pytest
 from pathlib import Path
 

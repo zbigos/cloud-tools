@@ -44,7 +44,11 @@ from .wire import wire_messages
 
 
 class AgentRuntime:
-    """Runs one ML job: model turns <-> sandbox tools <-> orchestrator."""
+    """Runs ML jobs: model turns <-> sandbox tools <-> orchestrator.
+
+    One runtime serves the whole daemon. The scheduler calls :meth:`run` in a thread of its
+    own for every job, so nothing about a single run is kept on the instance.
+    """
 
     def __init__(self, store: JobStore, router: Router, *, backend: ChatBackend,
                  transition: Callable[..., Job] | None = None,
@@ -75,6 +79,11 @@ class AgentRuntime:
     # -- main loop -----------------------------------------------------------
 
     def run(self, job_id: str) -> Job:
+        """Work on the job until it has succeeded, failed or been cancelled; returns its last state.
+
+        Goes on from the stored conversation if there is one. What goes wrong with the model or
+        while staging fails the job instead of raising. ``ValueError`` if it is not an ML job.
+        """
         job = self.store.get_job(job_id)
         if job.kind is not JobKind.ML:
             raise ValueError(f"job {job_id} is a {job.kind.value} job; only ML jobs run here")
@@ -210,6 +219,7 @@ class AgentRuntime:
         return job
 
     def _fail(self, job: Job, error: str) -> Job:
+        """Mark the job failed, unless it has already ended."""
         job = self.store.get_job(job.id)
         if job.is_terminal:  # cancelled meanwhile
             return job
@@ -219,6 +229,7 @@ class AgentRuntime:
         return self._transition(job.id, JobStatus.FAILED, error=error)
 
     def _finish(self, job: Job, summary: str) -> None:
+        """Hand the files to the parent agent first, so they are there when it sees the success."""
         ctx = self.store.get_ml_context(job.id)
         ctx.summary = summary
         self.store.set_ml_context(job.id, ctx)

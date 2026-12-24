@@ -18,6 +18,7 @@ _OVERHEAD_CHARS = 600
 
 
 def write_file(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    """Write or append to a text file, creating its folders. ``validate`` wants it read again after."""
     target, name = resolve_guest(ctx.workspace, args["path"])
     content = str(args["content"])
     if target.exists() and not target.is_file():  # opening a FIFO would hang

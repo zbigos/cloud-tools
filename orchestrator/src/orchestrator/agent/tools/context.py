@@ -31,7 +31,7 @@ class StageContext:
 
 @dataclass(frozen=True)
 class ToolContext:
-    """One job in one turn. All of it is the host's own; only the workspace files are the agent's."""
+    """What one tool call may use. The runtime fills it in; nothing here comes from the call itself."""
 
     store: JobStore
     job: Job

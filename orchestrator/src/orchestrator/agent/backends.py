@@ -33,6 +33,8 @@ class BackendReply:
 
 
 class ChatBackend(Protocol):
+    """Anything that can answer a conversation. An exception from it fails the job."""
+
     def complete(self, messages: list[ChatMessage], *, model: str | None = None,
                  job_id: str | None = None) -> BackendReply:
         """Return the model's raw reply for the given conversation."""
@@ -115,6 +117,11 @@ class HttpChatBackend:
 
     def complete(self, messages: list[ChatMessage], *, model: str | None = None,
                  job_id: str | None = None) -> BackendReply:
+        """Send the conversation, with images as data URIs. Blocks for as long as the model takes.
+
+        A dropped connection or a 5xx is tried three times, a timeout twice. Then, and on
+        a 4xx or an answer without a message, it raises ``RuntimeError``.
+        """
         payload: dict[str, Any] = {
             "model": model or "glimmer-1.5",
             # Tool results must carry their name: llama.cpp's chat template
@@ -188,6 +195,7 @@ class ScriptedBackend:
 
     def complete(self, messages: list[ChatMessage], *, model: str | None = None,
                  job_id: str | None = None) -> BackendReply:
+        """The next canned reply; ``calls`` keeps what was sent. ``RuntimeError`` when none is left."""
         self.calls.append(list(messages))
         if self._index >= len(self.replies):
             raise RuntimeError("ScriptedBackend: no more canned replies")

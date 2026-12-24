@@ -27,6 +27,8 @@ MAX_UNIT_WORDS = 10
 
 
 class Loop(TypedDict):
+    """What repeats (``unit``), how many times in a row, and how many words it has."""
+
     unit: str
     count: int
     unit_words: int

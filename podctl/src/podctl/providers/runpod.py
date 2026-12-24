@@ -33,6 +33,8 @@ API_BASE = "https://api.runpod.io/v2"
 
 @register
 class RunPodProvider(Provider):
+    """Settings: ``cloud`` (SECURE or COMMUNITY), ``default_image``, ``api_base``."""
+
     name = "runpod"
     default_image = "python:3.12-slim"
 
@@ -46,14 +48,17 @@ class RunPodProvider(Provider):
 
     # -- plumbing -----------------------------------------------------------
     def _get(self, path: str, **params: str | None) -> Any:
+        """GET with the read key. Parameters that are None are left out."""
         return self.http.request("GET", path, secret=self.credential(Scope.READ),
                                  params={k: v for k, v in params.items() if v is not None} or None)
 
     def _write(self, method: str, path: str, json: Any = None) -> Any:
+        """A changing request, with the write key."""
         return self.http.request(method, path, secret=self.credential(Scope.WRITE), json=json)
 
     # -- shapes -------------------------------------------------------------
     def list_shapes(self, kind: Kind | None = None) -> list[Shape]:
+        """The catalog, fetched once per provider object. A GPU is listed as one card; see ``find_shape``."""
         if self._shape_cache is None:
             cpus = self._get("/catalog/cpus", include="AVAILABILITY", product="POD")
             gpus = self._get("/catalog/gpus", include="AVAILABILITY", product="POD")
@@ -61,6 +66,7 @@ class RunPodProvider(Provider):
         return [s for s in self._shape_cache if kind is None or s.kind is kind]
 
     def find_shape(self, shape_id: str) -> Shape | None:
+        """Also understands a GPU count (``gpu:<id>:4``) and multiplies the price by it."""
         if shape_id.startswith("gpu:"):
             base, _, cnt = shape_id[4:].rpartition(":")
             gid, count = (base, int(cnt)) if base and cnt.isdigit() else (shape_id[4:], 1)
@@ -73,6 +79,7 @@ class RunPodProvider(Provider):
 
     # -- instances ----------------------------------------------------------
     def list_instances(self) -> list[Instance]:
+        """Follows the pagination to the end."""
         out, cursor = [], None
         while True:
             data = self._get("/pods", cursor=cursor)
@@ -83,9 +90,11 @@ class RunPodProvider(Provider):
             cursor = pg["nextCursor"]
 
     def get_instance(self, instance_id: str) -> Instance:
+        """Raises NotFound for an unknown id."""
         return to_instance(self._get(f"/pods/{instance_id}"))
 
     def balance(self) -> Balance:
+        """The hourly cost counts running and starting pods. It is 0 if they cannot be listed."""
         b = self._get("/billing/balance")
         try:
             spend = sum((i.cost_per_hr or Decimal(0) for i in self.list_instances()
@@ -102,6 +111,7 @@ class RunPodProvider(Provider):
 
     # -- volumes (network = per data center, global = usage-billed, any DC) ---
     def _paged(self, path: str, key: str) -> list[dict[str, Any]]:
+        """All entries under ``key`` from every page of ``path``."""
         out, cursor = [], None
         while True:
             data = self._get(path, cursor=cursor)
@@ -154,6 +164,9 @@ class RunPodProvider(Provider):
         spec.region = dc
 
     def create_instance(self, spec: InstanceSpec) -> Instance:
+        """Create a pod, once. If the answer is lost, look for a pod with its name and return that;
+        raise OutcomeUnknown if there isn't exactly one. Fills in the name and the volume
+        ids of ``spec``, and its region if a network volume dictates it."""
         self._resolve_volumes(spec)
         if spec.shape[:4] != "gpu:" and self._shape_cache is None:
             try:
@@ -174,6 +187,7 @@ class RunPodProvider(Provider):
         return to_instance(res)
 
     def destroy_instance(self, instance_id: str) -> None:
+        """Also succeeds if the pod is already gone."""
         try:
             self._write("DELETE", f"/pods/{instance_id}")
         except NotFound:
@@ -189,7 +203,9 @@ class RunPodProvider(Provider):
         return to_instance(self._write("PATCH", f"/pods/{instance_id}", {"stopAt": val}))
 
     def stop_instance(self, instance_id: str) -> None:
+        """Wipes everything outside the mounted volumes."""
         self._write("POST", f"/pods/{instance_id}/action", {"action": "stop"})
 
     def start_instance(self, instance_id: str) -> None:
+        """Start a stopped pod again."""
         self._write("POST", f"/pods/{instance_id}/action", {"action": "start"})

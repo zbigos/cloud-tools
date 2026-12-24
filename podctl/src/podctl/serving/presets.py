@@ -16,6 +16,8 @@ LLAMACPP_IMAGE = "ghcr.io/ggml-org/llama.cpp:server-cuda"
 
 @dataclass(frozen=True)
 class ModelPreset:
+    """What to download, which engine serves it with which arguments, and how much GPU it needs."""
+
     key: str
     repo: str                    # Hugging Face repo id
     vram_gb: int                 # total GPU memory to ask for (weights + KV cache headroom)
@@ -77,6 +79,8 @@ def _apply_context_parallel(args: list[str], engine: str, parallel: int | None, 
 
 
 def _load_presets() -> dict[str, ModelPreset]:
+    """All presets with ``extends`` resolved. Raises ProviderError if anything in the file is
+    wrong: an unknown or missing field, a duplicate key, a cycle."""
     from importlib.resources import files
     try:
         raw = json.loads(files("podctl.serving").joinpath("presets.json").read_text())

@@ -41,6 +41,12 @@ def build_serve_spec(
     public: bool, api_key: str | None, hf_token: str | None, revision: str | None,
     max_runtime_s: int | None, name: str | None = None,
 ) -> InstanceSpec:
+    """The pod for ``preset``. The boot script is configured only through the environment set here.
+
+    Without ``volumes`` the model lands on the pod's disk, which gets the preset's ``disk_gb`` on top
+    of 50 GB (that is 0 for ``hf:`` models). ``public`` exposes the port through the provider's
+    proxy, so pass an ``api_key`` with it.
+    """
     model_dir = f"{MODELS_ROOT}/{preset.repo}"
     args = [a.replace("{dir}", model_dir) for a in preset.args]
     # llama-server spreads layers over all visible GPUs by itself
@@ -74,6 +80,7 @@ def build_serve_spec(
 
 
 def hf_token(provider: Provider) -> str | None:
+    """The Hugging Face token for gated models: ``HF_TOKEN``, else the ``huggingface`` read key; None if neither."""
     if t := os.environ.get("HF_TOKEN"):
         return t
     try:
@@ -83,9 +90,11 @@ def hf_token(provider: Provider) -> str | None:
 
 
 def new_api_key() -> str:
+    """A random key. Save it with ``state.remember``: nothing else on this machine knows it."""
     return "pk-" + secrets.token_urlsafe(32)
 
 
 def public_url(provider: Provider, inst: Instance) -> str | None:
+    """Address of the port on the provider's HTTPS proxy, or None if the provider has none."""
     f = getattr(provider, "http_url", None)
     return f(inst, PORT) if f else None

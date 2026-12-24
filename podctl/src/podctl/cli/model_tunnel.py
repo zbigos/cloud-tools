@@ -35,12 +35,14 @@ def _warn(message: str) -> None:
 
 
 def _find_claude() -> str:
+    """Path of the ``claude`` command. Raises click.ClickException if it is not installed."""
     if path := shutil.which("claude"):
         return path
     raise click.ClickException(f"`claude` is not on your PATH. Install Claude Code first: {claude_code.INSTALL_DOCS}")
 
 
 def _require_ready(target: SSHTarget) -> None:
+    """Raises click.ClickException unless the model server on the pod is up."""
     phase = boot.phase(target)
     if phase != "ready":
         raise click.ClickException(f"{target.instance_id} is not ready (phase: {phase}). "
@@ -82,6 +84,7 @@ def _request_log(instance_id: str) -> Iterator[tuple[IO[str], Callable[[str], No
 
 def _print_env(target: SSHTarget, info: dict[str, Any], *, port: int, context: int | None,
                max_output: int | None) -> None:
+    """``--print-env``: exports to stdout. Opens a short-lived tunnel only if something must be asked."""
     facts = ServerFacts()
     if not (context and info.get("served_name")):  # otherwise there is nothing to ask the pod
         _require_ready(target)
@@ -93,6 +96,7 @@ def _print_env(target: SSHTarget, info: dict[str, Any], *, port: int, context: i
 
 def _run(claude: str, args: tuple[str, ...], target: SSHTarget, info: dict[str, Any], *, local_port: int,
          context: int | None, max_output: int | None) -> int:
+    """Open the tunnel, send a test request, run claude. Returns its exit code."""
     api_key = info.get("api_key")
     with _request_log(target.instance_id) as (log_file, log), \
             open_tunnel(target, PORT, local_port=local_port, say=log, ssh_stderr=log_file) as port:
@@ -106,6 +110,7 @@ def _run(claude: str, args: tuple[str, ...], target: SSHTarget, info: dict[str, 
 
 
 def _still_running(inst: Instance) -> str:
+    """The reminder printed when claude exits: price, auto-stop, and the destroy command."""
     price = "an unknown price" if inst.cost_per_hr is None else f"${inst.cost_per_hr:.3f}/hr"
     stop = f"auto-stop at {inst.stop_at.astimezone():%Y-%m-%d %H:%M}" if inst.stop_at else "no auto-stop"
     return (f"\npod {inst.id} is still running at {price} ({stop}). When you are done with it:\n"

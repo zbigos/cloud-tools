@@ -13,6 +13,7 @@ _FLAGS: dict[str, dict[str, tuple[str, ...]]] = {
 
 
 def _last_value(args: list[str], flags: tuple[str, ...]) -> int | None:
+    """The value of the last of ``flags`` in ``args``; None if there is none, or it is 0 or not a number."""
     value = None
     for i, arg in enumerate(args):
         name, eq, inline = arg.partition("=")

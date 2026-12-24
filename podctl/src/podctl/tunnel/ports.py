@@ -8,6 +8,7 @@ import time
 
 
 def free_port(host: str = "127.0.0.1") -> int:
+    """A port nobody uses right now. Another process can still take it before you do."""
     with socket.socket() as s:
         s.bind((host, 0))
         return s.getsockname()[1]

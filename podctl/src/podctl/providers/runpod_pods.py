@@ -21,6 +21,7 @@ _STATUS = {
 
 
 def _parse_ts(v: str | None) -> datetime | None:
+    """None for a missing or unreadable time."""
     if not v:
         return None
     try:
@@ -30,6 +31,7 @@ def _parse_ts(v: str | None) -> datetime | None:
 
 
 def to_instance(p: dict[str, Any]) -> Instance:
+    """Map one pod of an API answer. An unknown status becomes UNKNOWN, with the original in ``raw_status``."""
     raw = p.get("status") or p.get("desiredStatus")
     cpu, gpu = p.get("cpu") or {}, p.get("gpu") or {}
     if cpu:

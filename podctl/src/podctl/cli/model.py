@@ -120,6 +120,7 @@ def model_up(o: Ctx, name: str, shape: str, vram: int | None, parallel: int | No
 
 
 def _print_endpoints(o: Ctx, inst: Instance) -> None:
+    """How to use a pod that is up, what ``model up`` recorded about it, and how to stop paying."""
     info = state.recall(inst.id)
     click.echo(f"\n{inst.id} is serving {info.get('served_name', '?')} (OpenAI-compatible)")
     click.echo(f"  quick test:  podctl model ask {inst.id} 'hello'")

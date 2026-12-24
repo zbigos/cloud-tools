@@ -15,12 +15,15 @@ PREFLIGHT_TIMEOUT = 180.0  # the first request can wait behind another client's 
 
 @dataclass(frozen=True)
 class ServerFacts:
+    """What the server says about itself; None for what it did not say."""
+
     served_name: str | None = None
     context: int | None = None  # tokens one request may use
 
 
 def _request(port: int, method: str, path: str, *, api_key: str | None, body: dict[str, Any] | None = None,
              timeout: float = 30) -> tuple[int, str]:
+    """(status, body) of a request to the tunnel. Raises ProviderError if there was no answer."""
     # http.client ignores HTTP_PROXY, which must not see traffic to localhost
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     headers = {"Content-Type": "application/json"}
@@ -39,6 +42,7 @@ def _request(port: int, method: str, path: str, *, api_key: str | None, body: di
 
 
 def _get_json(port: int, path: str, api_key: str | None) -> dict[str, Any]:
+    """The JSON object at ``path``, or ``{}`` for anything else. Raises ProviderError on a 401."""
     status, text = _request(port, "GET", path, api_key=api_key)
     if status == 401:
         raise ProviderError(_key_problem(api_key))
@@ -50,12 +54,14 @@ def _get_json(port: int, path: str, api_key: str | None) -> dict[str, Any]:
 
 
 def _key_problem(api_key: str | None) -> str:
+    """What a 401 means, with and without a saved key."""
     if api_key:
         return "the pod rejected the API key saved for it in ~/.cache/podctl/serve.json"
     return "the pod wants an API key and none is saved here; was it started from another machine?"
 
 
 def _positive(value: object) -> int | None:
+    """``value`` if it is an int above zero, else None."""
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 

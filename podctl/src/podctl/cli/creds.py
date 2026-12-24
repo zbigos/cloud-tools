@@ -43,6 +43,6 @@ def creds_set(provider: str, scope: str) -> None:
 @creds.command("delete")
 @click.argument("provider")
 @click.option("--scope", type=click.Choice([s.value for s in Scope]), required=True)
-def creds_delete(provider: str, scope: str) -> None:
+def creds_delete(provider: str, scope: str) -> None:  # noqa: D103 - a docstring would change the help text
     KeyringSource().delete(provider, Scope(scope))
     click.echo("deleted")

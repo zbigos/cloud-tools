@@ -22,6 +22,7 @@ class PodctlGroup(click.Group):
     """Turns library errors into clean one-line messages instead of tracebacks."""
 
     def invoke(self, ctx: click.Context) -> Any:
+        """Print a known library error and exit with 2. With ``-vv`` the traceback comes through."""
         try:
             return super().invoke(ctx)
         except (CredentialError, ProviderError, KeyError, TimeoutError, NotImplementedError) as e:

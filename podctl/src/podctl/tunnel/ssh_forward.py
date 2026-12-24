@@ -66,9 +66,11 @@ class SSHForward:
 
     @property
     def pid(self) -> int | None:
+        """Process id of the current ssh; it changes with every reconnect."""
         return self._proc.pid if self._proc else None
 
     def close(self) -> None:
+        """Stop ssh and the reconnecting. Safe to call more than once."""
         with self._lock:
             self._closing.set()
         self._stop_ssh()
@@ -86,6 +88,7 @@ class SSHForward:
         wait_for_port(self.port, proc=self._proc)
 
     def _stop_ssh(self) -> None:
+        """Terminate ssh, and kill it if it is still there after 5 s."""
         proc = self._proc
         if proc is None or proc.poll() is not None:
             return
@@ -97,6 +100,7 @@ class SSHForward:
             proc.wait()
 
     def _supervise(self) -> None:
+        """Runs in a thread: whenever ssh exits, start it again until it works or we are closing."""
         while self._proc is not None:
             status = self._proc.wait()
             if self._closing.is_set():

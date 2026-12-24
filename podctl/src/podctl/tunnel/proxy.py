@@ -66,6 +66,8 @@ def _upstream() -> Iterator[None]:
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
+    """One client connection: forwards each request to the pod and logs it."""
+
     protocol_version = "HTTP/1.1"
     server_version = "podctl-tunnel"
 
@@ -97,6 +99,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 time.sleep(0.1)
 
     def _handle(self) -> None:
+        """Forward one request and relay the answer. An unreachable pod is a 502 for the client."""
         server: TunnelProxy = self.server  # type: ignore[assignment]
         body = read_body(self.headers, self.rfile)
         loggable = should_log(self.command, self.path)
@@ -218,6 +221,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
 
 class TunnelProxy(http.server.ThreadingHTTPServer):
+    """The proxy server; every connection gets a thread. Run it with ``serve_forever``.
+
+    ``backend_port`` may be changed while it runs.
+    """
+
     daemon_threads = True
     allow_reuse_address = True
 

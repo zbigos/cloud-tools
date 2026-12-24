@@ -127,6 +127,8 @@ def run(
 def _use(provider: Provider, inst: Instance, command: str, key_path: str | Path, upload: Path | None,
          downloads: Sequence[tuple[str, Path]], boot_timeout: float, say: Callable[[str], None],
          events: EventLog) -> int:
+    """Everything between create and destroy: wait, upload, run the command, download.
+    Returns its exit code. Raises ProviderError if it succeeded but a download failed."""
     last: list[str | None] = [None]
 
     def poll(i: Instance) -> None:
@@ -167,6 +169,8 @@ def _use(provider: Provider, inst: Instance, command: str, key_path: str | Path,
 
 def _cleanup(provider: Provider, spec: InstanceSpec, inst: Instance | None, failure: BaseException | None,
              keep: bool, say: Callable[[str], None], events: EventLog) -> None:
+    """Destroy the pod, or every pod with its name if the create call failed. With ``keep``, a pod
+    that was created normally stays. If anything goes wrong, says which pod may still be billing."""
     if inst is not None and keep:
         say(f"keeping {inst.id} (remember: podctl destroy {inst.id})")
         return

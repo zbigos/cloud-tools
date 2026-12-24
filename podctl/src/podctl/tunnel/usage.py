@@ -14,11 +14,17 @@ from typing import Any
 
 
 def _as_int(value: object) -> int | None:
+    """``value`` if it is an int (bool does not count), else None."""
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 @dataclass(frozen=True)
 class TokenUsage:
+    """Token counts of one response; None for what the API did not report.
+
+    ``completion_tokens`` includes reasoning, ``prompt_tokens`` includes cached input.
+    """
+
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     total_tokens: int | None = None
@@ -35,6 +41,7 @@ class TokenUsage:
 
 
 def _first_int(mapping: dict[str, Any], keys: tuple[str, ...]) -> int | None:
+    """The first of ``keys`` that holds an int."""
     for key in keys:
         if (value := _as_int(mapping.get(key))) is not None:
             return value
@@ -87,6 +94,7 @@ def usage_from_payload(payload: object) -> TokenUsage | None:
 
 
 def _latest(base: int | None, extra: int | None) -> int | None:
+    """``extra`` unless it is None."""
     return base if extra is None else extra
 
 

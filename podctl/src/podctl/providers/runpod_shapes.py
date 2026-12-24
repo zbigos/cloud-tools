@@ -12,10 +12,12 @@ _AVAIL = {"NONE": False, "LOW": True, "MEDIUM": True, "HIGH": True}
 
 
 def to_decimal(v: Any) -> Decimal | None:
+    """Goes through ``str``, so that a price of 0.1 stays 0.1."""
     return None if v is None else Decimal(str(v))
 
 
 def _pow2_range(lo: int, hi: int) -> Iterator[int]:
+    """2, 4, 8, ... between ``lo`` and ``hi``, both included."""
     n = 2
     while n <= hi:
         if n >= lo:
@@ -24,6 +26,7 @@ def _pow2_range(lo: int, hi: int) -> Iterator[int]:
 
 
 def cpu_shapes(data: dict[str, Any]) -> list[Shape]:
+    """One shape per vCPU count (powers of two) of every CPU flavor in ``/catalog/cpus``."""
     out = []
     for c in data.get("cpus", []):
         vmin = int((c.get("vcpu") or {}).get("min") or 2)
@@ -46,6 +49,8 @@ def cpu_shapes(data: dict[str, Any]) -> list[Shape]:
 
 
 def gpu_shapes(data: dict[str, Any], cloud: str) -> list[Shape]:
+    """One shape per GPU type in ``/catalog/gpus``, for a single card, at the price of ``cloud``
+    (of the other cloud if that one has none). ``extra["max_count"]`` says how many fit in one pod."""
     out = []
     for g in data.get("gpus", []):
         price = g.get("price") or {}

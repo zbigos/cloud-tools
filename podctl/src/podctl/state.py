@@ -48,6 +48,7 @@ def _read() -> dict[str, dict[str, Any]]:
 
 
 def _write(state: dict[str, dict[str, Any]]) -> None:
+    """Replace the file in one step. If it fails, the old file stays."""
     fd, tmp = tempfile.mkstemp(dir=STATE_FILE.parent, prefix=STATE_FILE.name + ".")  # mkstemp makes it 0600
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -61,6 +62,7 @@ def _write(state: dict[str, dict[str, Any]]) -> None:
 
 
 def _set_aside(error: ValueError) -> None:
+    """Rename a damaged file, since it may hold keys that exist nowhere else."""
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%f")
     backup = STATE_FILE.with_name(f"{STATE_FILE.name}.bad-{stamp}")
     os.replace(STATE_FILE, backup)

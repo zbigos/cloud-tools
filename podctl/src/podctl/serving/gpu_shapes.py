@@ -32,10 +32,12 @@ def pick_gpu_shape(provider: Provider, vram_gb: int, max_price: Decimal | None =
 
 
 def gpu_shape_id(shape: Shape, count: int) -> str:
+    """The id to pass to ``create``: with ``:<count>`` if there is more than one GPU."""
     return shape.id if count == 1 else f"{shape.id}:{count}"
 
 
 def _shape_count(shape_id: str) -> int:
+    """GPUs in a shape id: 4 for ``gpu:<id>:4``, else 1."""
     return int(shape_id.rsplit(":", 1)[1]) if shape_id.count(":") >= 2 and shape_id.rsplit(":", 1)[1].isdigit() else 1
 
 

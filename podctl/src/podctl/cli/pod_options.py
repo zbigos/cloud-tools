@@ -13,6 +13,7 @@ from .common import Ctx, _duration, _key_paths
 
 
 def _spec_options(f: Callable[..., Any]) -> Callable[..., Any]:
+    """Decorator: add the options that describe a pod. Their values go to :func:`_build_spec`."""
     opts = [
         click.option("--shape", required=True, help="Shape id from `podctl shapes`."),
         click.option("--image", default=None, help="Container image (default: provider's default_image)."),
@@ -50,6 +51,8 @@ def _build_spec(o: Ctx, *, shape: str, image: str | None, name: str | None, disk
                 spot: bool, region: str | None, ssh_key: Path | None, bootstrap_ssh: bool | None,
                 max_runtime: str | None = None, volume: tuple[str, ...] = (),
                 start_cmd: list[str] | None = None) -> InstanceSpec:
+    """Turn the options of :func:`_spec_options` into a spec, with defaults from the config.
+    Does not check the price: call ``_guard_cost`` before creating anything from it."""
     _, pub = _key_paths(o, ssh_key)
     if volume == ("none",):
         volume = ()

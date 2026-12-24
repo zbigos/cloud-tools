@@ -10,11 +10,14 @@ from ..ssh import SSHTarget
 
 
 def _ssh_out(t: SSHTarget, cmd: str) -> tuple[int, str]:
+    """(exit code, stdout) of a command on the pod."""
     r = subprocess.run(t.base_args() + [cmd], capture_output=True, text=True)
     return r.returncode, r.stdout
 
 
 def phase(t: SSHTarget) -> str:
+    """What the boot script is doing: ``ready``, ``failed: ...``, a step in between, ``booting`` before
+    it has written anything, or ``unreachable`` if ssh fails."""
     rc, out = _ssh_out(t, "cat /run/podctl-phase 2>/dev/null || echo booting")
     return out.strip() if rc == 0 else "unreachable"
 

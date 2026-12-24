@@ -10,9 +10,11 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from functools import partial
 from pathlib import Path
 
 from .podctl_client import PodctlClient
+from .sandbox import GIB, BwrapSandbox, SandboxLimits
 from .server import OrchestratorApp, make_server
 from .store import JobStore
 
@@ -36,7 +38,22 @@ def build_parser() -> argparse.ArgumentParser:
                              "endpoint, e.g. http://127.0.0.1:8088 from `podctl model tunnel`")
     parser.add_argument("--agents-dir", default=None,
                         help="Root for per-job agent workspaces (default: $XDG_DATA_HOME/orchestrator/agents)")
+    parser.add_argument("--agent-temperature", type=float, default=None, metavar="T",
+                        help="Sampling temperature for agents (default: not sent, so the server's "
+                             "own setting for the model applies)")
+    parser.add_argument("--sandbox-memory-gb", type=float, default=4, metavar="GB",
+                        help="Address space per process in an agent's sandbox; 0 for no limit (default: 4)")
+    parser.add_argument("--sandbox-processes", type=int, default=512, metavar="N",
+                        help="Processes and threads per agent command; 0 for no limit (default: 512)")
+    parser.add_argument("--sandbox-file-gb", type=float, default=2, metavar="GB",
+                        help="Largest file an agent command may write; 0 for no limit (default: 2)")
     return parser
+
+
+def sandbox_limits(args: argparse.Namespace) -> SandboxLimits:
+    return SandboxLimits(memory_bytes=int(args.sandbox_memory_gb * GIB) or None,
+                         processes=args.sandbox_processes or None,
+                         file_bytes=int(args.sandbox_file_gb * GIB) or None)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -56,7 +73,9 @@ def main(argv: list[str] | None = None) -> int:
         from .agent import AgentRuntime, HttpChatBackend
         from .cookbook import prepare_hook
         app.agent_runtime = AgentRuntime(
-            store, app.router, backend=HttpChatBackend(args.agent_http),
+            store, app.router,
+            backend=HttpChatBackend(args.agent_http, temperature=args.agent_temperature),
+            sandbox_factory=partial(BwrapSandbox, limits=sandbox_limits(args)),
             transition=app._transition, notify_progress=app.notify_progress,
             agents_root=args.agents_dir, prepare=prepare_hook)
         print(f"agent runtime: HTTP chat backend at {args.agent_http}", flush=True)

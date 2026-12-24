@@ -19,9 +19,10 @@ Stdlib only (Python ≥ 3.11). It never imports `podctl`, only runs it.
 - **`MLJobSpec`** (`ml.py`) — just the agent spec: a prompt for an ML
   model: `prompt`, `system_prompt`, `model` (e.g. `glimmer-1.5-1.8Mctx`),
   `allowed_tools` (e.g. `("cpu_job",)`) to spawn CPU jobs, `inputs`
-  (artifact ids), turn limits, an initial `context`, and `budget_usd` for the
-  CPU pods it starts (see [Money](#money)). The model pod has no cap here:
-  several jobs may share it, and its lifetime is a property of the `Pod`.
+  (artifact ids), turn limits, `prompt_variant` (which built-in system prompt,
+  default `"a"`), an initial `context`, and `budget_usd` for the CPU pods it
+  starts (see [Money](#money)). The model pod has no cap here: several jobs may
+  share it, and its lifetime is a property of the `Pod`.
 - **`Job`** — the stored record: `id`, `kind`, `status`, `owner_id`,
   `parent_job_id`, `pod_key` (ML jobs only, orchestrator-assigned),
   `progress_pct`, attached `instance_id`/`provider`/`shape` (CPU jobs are
@@ -243,8 +244,19 @@ last persisted message.
 is its workspace (`--agents-dir/<job_id>/workspace`, bind-mounted at
 `/workspace`); the rest of the filesystem is read-only and there is **no
 network** — bubblewrap user/mount/pid/net namespaces. A hypervisor
-backend can implement the same `Sandbox` protocol later. `bwrap` must be
-on PATH.
+backend can implement the same `Sandbox` protocol later. `bwrap` and
+`prlimit` (util-linux) must be on PATH. A command gets 4 GB of memory per
+process, 512 processes and 2 GB per file; change that with
+`--sandbox-memory-gb`, `--sandbox-processes` and `--sandbox-file-gb`. Programs
+that reserve a lot of address space, such as Java or Node, may need more.
+
+`--agents-dir` defaults to `$XDG_DATA_HOME/orchestrator/agents`, else
+`~/.local/share/orchestrator/agents`. If only the second one exists, it stays in
+use. The cookbook driver uses the same rule.
+
+**Replies**: a reply must hold one action. If it holds several different ones,
+nothing is run and the agent is asked for exactly one. In a reply with
+chat-template headers the last action outside the reasoning (`to=self`) counts.
 
 **Tools**: `write_file`, `read_file`, `exec` (in the sandbox, with
 timeout), `report_status` (status reports for the UI + `agent_status`
@@ -258,8 +270,8 @@ tools, or a subset. An agent may set only `prompt`, `model`, `system_prompt`,
 `max_turns`, `max_trajectory_attachments` and `allowed_tools` on a child.
 
 **Files of spawned CPU jobs**: `upload` and `downloads[].local` are relative
-to the agent's workspace; absolute paths, `..` and symlinks are refused or
-left out. The upload is copied at spawn and results are copied into the
+to the agent's workspace (`/workspace/...` works too); other absolute paths,
+`..` and symlinks are refused or left out. The upload is copied at spawn and results are copied into the
 workspace just before the job finishes, through `outgoing/` and `incoming/`
 next to it. A job whose results cannot be placed, or are missing, fails.
 [docs/security.md](../docs/security.md) explains why.
@@ -269,6 +281,8 @@ next to it. A job whose results cannot be placed, or are missing, fails.
 `podctl model tunnel <pod> --local-port 8088`); `ScriptedBackend` replays
 canned replies for tests and the local demo in
 `experiments/raytracer/agent_demo.py` (real bwrap, no pods, no spend).
+No sampling temperature is sent, so the server's preset for the model applies.
+`--agent-temperature 0.2` overrides it for all agents.
 
 The dashboard's **Agents** table shows each ML job's turn count and its
 latest status report. Provisioning is still `DryRunBackend`: the model
@@ -276,40 +290,9 @@ endpoint comes from the tunnel, not from an orchestrator-provisioned pod.
 
 ## Cookbook transcription pipeline
 
-`orchestrator/cookbook/` ports the handoff bundle (prep → transcription
-ML job → resolve ML job → validator ML job → build, plus trace-review
-jobs) onto ML jobs with structured tools only: `read_image`, `crop`,
-`validate`, `make_view`, `read_file`, `write_file`, `read_trace` — no
-shell access. The driver creates jobs; the scheduler + `AgentRuntime`
-drive them. Stage info travels in `MLJobSpec.context.state["cookbook"]`
-so the `prepare` hook (wired in `cli.py`) stages prep outputs and
-inputs into each job's workspace.
-
-```bash
-# daemon, with the agent runtime and cookbook staging:
-python -m orchestrator --agent-http http://127.0.0.1:8000
-
-# synthetic test page (small, printed Polish recipe), then run it:
-python -m orchestrator.cookbook synth /tmp/synth.png --variant 1
-python -m orchestrator.cookbook run /tmp/synth.png --parallel 2 \
-    --venv-python <python with cv2/scipy>
-```
-
-`run_pages` caps concurrency at 3 ML jobs (the serving pod's slots
-usually bind first), and the scheduler enforces a global in-flight cap
-of 1 ML agent job by default (`cloudctl settings max_in_flight_ml N`)
-so UI-queued jobs obey the same GPU limit. `read_trace` reads another
-ML job's trace from the database only (persisted ML context);
-trace-review jobs use it to report where a previous agent got
-confused.
-
-Runtime-enforced guards (not prompt pleas): repeated-phrase loop
-detection discards looping replies before dispatch, identical-call
-streaks are refused, `validate` requires a read-back of the file after
-the last write, and image attachments are capped per request via
-`MLJobSpec.max_trajectory_attachments` (the agent-managed image pool,
-default 10) -- the cap that keeps request bodies under the server's
-size limit on long runs.
+`orchestrator/cookbook/` turns scanned recipe pages into checked transcriptions
+with a chain of agent jobs. How to run it, and how to compare prompt sets:
+[cookbook/README.md](src/orchestrator/cookbook/README.md).
 
 ## Tests
 

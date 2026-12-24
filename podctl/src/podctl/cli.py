@@ -5,6 +5,7 @@ from __future__ import annotations
 import getpass
 import json
 import logging
+import shlex
 import sys
 from collections.abc import Callable
 from decimal import Decimal
@@ -13,7 +14,7 @@ from typing import Any
 
 import click
 
-from . import __version__
+from . import __version__, cli_tunnel
 from .credentials import CredentialError, KeyringSource, Scope
 from .cli_common import Ctx, _duration, _fmt_money, _fmt_stop, _table
 from .cli_money import _guard_cost, extend, price, still_billing
@@ -218,8 +219,9 @@ def create(o: Ctx, wait: bool, yes: bool, allow_unknown_price: bool, **kw: Any) 
 @click.argument("instance_ids", nargs=-1, required=True)
 @click.option("-y", "--yes", is_flag=True)
 @click.pass_obj
-def destroy(o: Ctx, instance_ids, yes):
+def destroy(o: Ctx, instance_ids: tuple[str, ...], yes: bool) -> None:
     """Terminate instances (irreversible; disks are deleted)."""
+    from .state import forget
     for iid in instance_ids:
         inst = o.provider.get_instance(iid)
         if not yes:
@@ -227,6 +229,10 @@ def destroy(o: Ctx, instance_ids, yes):
                           f"{_fmt_money(inst.cost_per_hr)}/hr)? This deletes its disk", abort=True, err=True)
         o.provider.destroy_instance(iid)
         click.echo(f"destroyed {iid}")
+        try:
+            forget(iid)
+        except OSError as e:  # the pod is gone, which is what matters
+            click.secho(f"warning: couldn't drop {iid} from the local model list: {e}", fg="yellow", err=True)
 
 
 @main.command()
@@ -265,12 +271,18 @@ def ssh_cmd(o: Ctx, instance_id, ssh_key):
 @click.option("--ssh-key", type=click.Path(path_type=Path))
 @click.option("--cwd")
 @click.pass_obj
-def exec_cmd(o: Ctx, instance_id, command, ssh_key, cwd):
-    """Run a command on an existing instance:  podctl exec ID -- nproc"""
+def exec_cmd(o: Ctx, instance_id: str, command: tuple[str, ...], ssh_key: Path | None, cwd: str | None) -> None:
+    """Run a command on an existing instance.
+
+    \b
+        podctl exec ID -- nproc                      # arguments arrive exactly as given
+        podctl exec ID -- 'nproc && free -g | head'  # one argument is a shell line
+    """
     from .workload import SSHTarget, ssh_exec
     priv, _ = _key_paths(o, ssh_key)
     t = SSHTarget.from_instance(o.provider.get_instance(instance_id), priv)
-    sys.exit(ssh_exec(t, " ".join(command), cwd=cwd))
+    line = command[0] if len(command) == 1 else shlex.join(command)
+    sys.exit(ssh_exec(t, line, cwd=cwd))
 
 
 @main.command(context_settings={"ignore_unknown_options": True})
@@ -361,7 +373,7 @@ def model_up(o: Ctx, name: str, shape: str, vram: int | None, parallel: int | No
         podctl model up glm-5.2-fp8 --shape "gpu:NVIDIA H200:8"
         podctl model up hf:Qwen/Qwen3-8B --vram 24
     """
-    from . import serve
+    from . import serve, sizing
     from .workload import SSHTarget, wait_for_ssh
     p = o.provider
     preset = serve.preset_for(name, vram_gb=vram, extra_args=list(engine_args),
@@ -384,7 +396,7 @@ def model_up(o: Ctx, name: str, shape: str, vram: int | None, parallel: int | No
     click.echo(f"created {inst.id}", err=True)
     with still_billing(inst.id):  # an API key we fail to save, a boot timeout, Ctrl-C: always say what it costs
         serve.remember(inst.id, model=preset.key, repo=preset.repo, served_name=preset.served_name,
-                       api_key=api_key, public=public)
+                       api_key=api_key, public=public, **sizing.configured(preset.engine, preset.args))
         if no_follow:
             click.echo(f"follow with: podctl model status {inst.id}", err=True)
             return
@@ -410,6 +422,7 @@ def _print_endpoints(o: Ctx, inst):
     click.echo(f"\n{inst.id} is serving {info.get('served_name', '?')} (OpenAI-compatible)")
     click.echo(f"  quick test:  podctl model ask {inst.id} 'hello'")
     click.echo(f"  tunnel:      podctl model tunnel {inst.id}   -> http://localhost:{serve.PORT}/v1")
+    click.echo(f"  claude code: podctl model claude {inst.id}")
     if info.get("public"):
         click.echo(f"  public:      {serve.public_url(o.provider, inst)}/v1")
         click.echo(f"  api key:     {info.get('api_key')}   (also in {serve.STATE_FILE})")
@@ -447,58 +460,13 @@ def model_logs(o: Ctx, instance_id, follow, lines):
     sys.exit(ssh_exec(t, f"tail -n {lines} {'-F ' if follow else ''}/var/log/podctl-serve.log"))
 
 
-@model.command("tunnel")
-@click.argument("instance_id")
-@click.option("--local-port", default=8000, show_default=True)
-@click.option("--no-log", is_flag=True, help="Don't log requests / token usage to stderr.")
-@click.pass_obj
-def model_tunnel(o: Ctx, instance_id, local_port, no_log):
-    """Forward localhost:PORT to the pod's API via a logging proxy (Ctrl-C to close).
-
-    The SSH forward lands on a throwaway local port and a local proxy sits in
-    front of it on --local-port, logging each request's latest message
-    and, after the response, its reasoning/output token counts and tok/s.
-    """
-    import subprocess
-    from . import serve, tunnel
-    t = _target(o, instance_id)
-    info = serve.recall(instance_id)
-    backend_port = tunnel.free_port()
-    args = t.base_args()
-    args[1:1] = ["-N", "-L", f"{backend_port}:127.0.0.1:{serve.PORT}"]
-    click.echo(f"http://localhost:{local_port}/v1  model={info.get('served_name', '?')}"
-               + ("  (needs the api key: podctl model info)" if info.get("api_key") else ""), err=True)
-    proc = subprocess.Popen(args)
-    try:
-        try:
-            tunnel.wait_for_port(backend_port, proc=proc)
-            proxy = tunnel.TunnelProxy(local_port, backend_port,
-                                       say=lambda m: click.echo(m, err=True),
-                                       log_requests=not no_log)
-        except (TimeoutError, RuntimeError, OSError) as e:
-            raise click.ClickException(str(e)) from None
-        try:
-            proxy.serve_forever()
-        except KeyboardInterrupt:
-            pass
-        finally:
-            proxy.server_close()
-    finally:
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-
-
 @model.command("ask")
 @click.argument("instance_id")
 @click.argument("prompt")
-@click.option("--max-tokens", default=512, show_default=True)
+@click.option("--max-tokens", default=8192, show_default=True,
+              help="Reply cap, reasoning included. Reasoning models need thousands.")
 @click.pass_obj
-def model_ask(o: Ctx, instance_id, prompt, max_tokens):
+def model_ask(o: Ctx, instance_id: str, prompt: str, max_tokens: int) -> None:
     """One chat request (runs curl on the pod over ssh; no tunnel needed)."""
     from . import serve
     t = _target(o, instance_id)
@@ -521,6 +489,9 @@ def model_ask(o: Ctx, instance_id, prompt, max_tokens):
 def model_info(o: Ctx, instance_id):
     """Endpoints (and API key, if public)."""
     _print_endpoints(o, o.provider.get_instance(instance_id))
+
+
+cli_tunnel.register(model, _key_paths)
 
 
 # ---------------------------------------------------------- credentials ----

@@ -19,7 +19,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .cpu import CPUJobSpec
-from .paths import resolve_inside, safe_copy_tree
+from .paths import guest_relative, resolve_inside, safe_copy_tree
 from .schema import Job
 
 
@@ -36,14 +36,14 @@ def stage_files(spec: CPUJobSpec, job_id: str, agent_dir: Path) -> tuple[CPUJobS
     downloads = []
     try:
         for n, download in enumerate(spec.downloads):
-            target = _in_workspace(workspace, download.local, "downloads.local")
-            local = incoming / str(n) / download.local
+            target, rel = _in_workspace(workspace, download.local, "downloads.local")
+            local = incoming / str(n) / rel
             local.parent.mkdir(parents=True, exist_ok=True)
             if target.is_dir():  # so a copy "into" a directory still works
                 local.mkdir(parents=True, exist_ok=True)
             downloads.append(replace(download, local=str(local)))
         if spec.upload:
-            source = _in_workspace(workspace, spec.upload, "upload")
+            source, _ = _in_workspace(workspace, spec.upload, "upload")
             if not source.is_dir():
                 raise ValueError(f"upload must be an existing directory, got {spec.upload!r}")
             skipped = safe_copy_tree(source, outgoing)
@@ -88,11 +88,13 @@ def discard_files(job: Job) -> None:
         shutil.rmtree(path, ignore_errors=True)
 
 
-def _in_workspace(workspace: Path, rel: str, field: str) -> Path:
+def _in_workspace(workspace: Path, path: str, field: str) -> tuple[Path, str]:
+    """The file an agent means, and its path relative to the workspace as written."""
     try:
-        if isinstance(rel, str) and ".." in Path(rel).parts:
-            raise ValueError(f"path must not contain '..', got {rel!r}")
-        return resolve_inside(workspace, rel)
+        if isinstance(path, str) and ".." in Path(path).parts:
+            raise ValueError(f"path must not contain '..', got {path!r}")
+        rel = guest_relative(path)
+        return resolve_inside(workspace, rel), rel
     except ValueError as e:
         raise ValueError(f"{field}: {e}") from None
 

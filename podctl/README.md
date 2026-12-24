@@ -61,7 +61,8 @@ podctl ls                                # your pods, status, $/hr, ssh endpoint
 podctl balance                           # balance, burn rate, runway
 podctl create --shape cpu3c-2            # asks for confirmation, shows price
 podctl ssh <id>
-podctl exec <id> -- nproc
+podctl exec <id> -- python3 -c "print(1, 2)"   # several arguments arrive exactly as given
+podctl exec <id> -- 'nproc && free -g'         # a single argument is a shell line
 podctl destroy <id>                      # asks; -y to skip
 podctl --json ls                         # anything as JSON
 podctl price "gpu:NVIDIA A40:2"          # $/hr of one shape, counting GPUs
@@ -130,6 +131,7 @@ podctl model list                       # presets: glimmer, glimmer-fp8, glimmer
 podctl model up glimmer                 # cheapest available GPU that fits, single GPU preferred
 podctl model ask <id> "hello"           # one request, via ssh (no tunnel)
 podctl model tunnel <id>                # http://localhost:8000/v1 for any OpenAI client
+podctl model claude <id>                # Claude Code on the pod's model (see below)
 podctl destroy <id>                     # the weights stay on the volume for next time
 ```
 
@@ -138,6 +140,8 @@ request's latest message to stderr, then after the response its reasoning/output
 counts and tok/s. Chat, completions, Anthropic `/v1/messages`, and Responses `/v1/responses`
 requests are all logged (streamed responses are forwarded live; the proxy asks the
 upstream for a trailing `usage` chunk so the counts exist). `--no-log` silences both lines.
+If ssh dies, the tunnel restarts it on its own; requests made meanwhile wait up to 10 s before
+they get a 502. A request that was already running when ssh died is lost.
 
 Every `model up` starts a fresh pod whose entrypoint (1) starts sshd, (2) downloads
 the model to `/workspace/models/<org>/<repo>` unless a `.podctl-complete` marker says it's
@@ -148,6 +152,8 @@ the pod stays up so you can `podctl ssh` in; destroy it when done.
 
 The API is private by default (SSH tunnel only). `--public` also exposes it through
 RunPod's HTTPS proxy with a random API key stored in `~/.cache/podctl/serve.json` (0600).
+`podctl destroy` removes the pod's entry. If that file is ever damaged, podctl keeps it as
+`serve.json.bad-<time>` and starts a new one.
 Gated models: set `HF_TOKEN` or `podctl creds set huggingface --scope read`.
 No auto-stop unless you pass `--max-runtime` (see above).
 
@@ -183,6 +189,47 @@ L40S figure is measured; the rest are extrapolations of that KV rate, and the
 multi-GPU tiers are experimental. For rent-and-kill job runs, add
 `--max-runtime 30m` (provider-side auto-stop) and `podctl destroy <id>` when done;
 prompt cache is in host RAM, so it does not survive the pod.
+
+## Use it with Claude Code
+
+```bash
+podctl model claude <id>                         # tunnel + Claude Code in one terminal
+podctl model claude <id> -- -p "fix the tests"   # everything after -- goes to claude
+```
+
+This checks that the pod is ready, opens the tunnel on a free local port (or `--local-port`),
+sends a one-token test request and starts `claude`. When Claude Code exits, the tunnel closes and
+podctl exits with the same code. **The pod keeps running and billing**: podctl prints its price
+and the `podctl destroy` command. Requests are logged to `~/.cache/podctl/logs/`, not to the screen.
+
+With two terminals:
+
+```bash
+podctl model tunnel <id>                          # terminal 1: localhost:8000 -> pod
+
+eval "$(podctl model claude <id> --print-env)"    # terminal 2
+claude
+```
+
+`--print-env` prints the pod's API key if it has one. The shortest version by hand is below, but
+then Claude Code assumes a 1M-token context and uses its own names for the small and subagent models:
+
+```bash
+ANTHROPIC_BASE_URL=http://localhost:8000 ANTHROPIC_AUTH_TOKEN=dummy ANTHROPIC_MODEL=muse-glimmer-1.5 claude
+```
+
+- An `env` block in your Claude Code settings beats exported variables. `model claude` also passes
+  its values through `claude --settings`, so it isn't affected; the two-terminal version is.
+- Context size: `--context`, else what the server reports, else what `model up` recorded. The
+  server comes first because llama.cpp caps a slot to the context the model was trained for, which
+  can be less than a preset's pool.
+- Replies are capped at an eighth of the context, between 4096 and 32000 tokens (`--max-output`).
+- With the `glimmer-1.5` presets all slots share one context pool, so subagents share it with the
+  main conversation. Several long ones at once can fill it.
+
+Not tested yet on a real pod: tool use with Glimmer, vLLM presets, and long first prompts, which
+may take longer to process than Claude Code's streaming idle timeout allows. The command itself is
+tested against a stub server, also with the real `claude` (2.1.356).
 
 ## Library
 

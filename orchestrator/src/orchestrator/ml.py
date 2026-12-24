@@ -17,6 +17,11 @@ from .schema import (
 )
 
 
+# "a" is the original wording and the default; the texts live in ``agent.py``
+# ("a") and ``system_prompts/`` (the others).
+PROMPT_VARIANTS = ("a", "b")
+
+
 @dataclass(frozen=True)
 class ChatMessage:
     role: str  # system | user | assistant | tool
@@ -128,6 +133,7 @@ class MLJobSpec(JobSpec):
     allowed_tools: tuple[str, ...] = ()
     inputs: tuple[str, ...] = ()     # artifact ids
     output_dir: str | None = None    # host dir for the job's outputs
+    prompt_variant: str = "a"        # which built-in system prompt (see PROMPT_VARIANTS)
     context: MLContext = field(default_factory=MLContext)
     # What the CPU pods started by this agent and its descendants may cost together,
     # not counting the pod the model runs on. None: the default_agent_budget_usd setting.
@@ -148,6 +154,9 @@ class MLJobSpec(JobSpec):
         if self.budget_usd is not None and (isinstance(self.budget_usd, bool) or not isinstance(
                 self.budget_usd, (int, float)) or not 0 < self.budget_usd < float("inf")):
             raise ValueError(f"budget_usd must be a positive number of dollars, got {self.budget_usd!r}")
+        if self.prompt_variant not in PROMPT_VARIANTS:
+            raise ValueError(f"prompt_variant must be one of {PROMPT_VARIANTS}, "
+                             f"got {self.prompt_variant!r}")
 
     def to_dict(self) -> dict:
         return _jsonable(self)
@@ -160,7 +169,7 @@ class MLJobSpec(JobSpec):
         _check_keys(data,
                     {"prompt", "model", "system_prompt", "max_turns",
                      "max_trajectory_attachments", "allowed_tools",
-                     "inputs", "output_dir", "context", "budget_usd"},
+                     "inputs", "output_dir", "prompt_variant", "context", "budget_usd"},
                     {"prompt", "model"}, "MLJobSpec")
         return cls(
             prompt=data["prompt"], model=data["model"],
@@ -170,6 +179,7 @@ class MLJobSpec(JobSpec):
             allowed_tools=tuple(data.get("allowed_tools", [])),
             inputs=tuple(data.get("inputs", [])),
             output_dir=data.get("output_dir"),
+            prompt_variant=data.get("prompt_variant", "a"),
             context=MLContext.from_dict(data["context"]) if "context" in data else MLContext(),
             budget_usd=data.get("budget_usd"),
         )

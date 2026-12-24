@@ -2,11 +2,11 @@
 """Build Ramki (_boxes) and Pewność (_certainty) overlay images for a page.
 
 Usage (venv python — needs cv2/scipy):
-    .venv/bin/python -I tools/make_views.py <scan.png> <transcription.json>
+    .venv/bin/python -I make_views.py <scan.png> <transcription.json>
         [--out-dir pages] [--width 2000] [--lines-json work/<stem>/lines.json]
 
-Line segmentation uses tools/segmenter (ported from the proven
-/home/zbign/cookbook/toolkit). Word segmentation uses segmenter/words.py.
+Line segmentation uses the segmenter/ folder next to this script. Word
+segmentation uses segmenter/words.py.
 
 - <stem>_boxes.jpg: red rectangle around every segmented word
   (falls back to line quads where word segmentation finds nothing).
@@ -16,11 +16,17 @@ Line segmentation uses tools/segmenter (ported from the proven
   back to line-level fills (worst status of the proportionally mapped
   transcription line).
 
-Transcription JSON must be in tools/schema.json format. The generator
+Transcription JSON must be in schema.json format. The generator
 derives view filenames from scan.src, so the three images must share a
 stem and live in the same directory as the generated HTML.
 """
-import argparse, json, os, sys
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from typing import TYPE_CHECKING, NamedTuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "segmenter"))
@@ -32,22 +38,35 @@ import deskew as deskew_mod
 import segment as segment_mod
 import words as words_mod
 
-CERT_FILL = {"certain": (30, 160, 60), "uncertain": (235, 200, 30),
-             "gave_up": (220, 40, 40)}  # BGR, as cv2 reads/writes
-RANK = {"certain": 0, "uncertain": 1, "gave_up": 2}
+if TYPE_CHECKING:
+    from shapes import PageSegmentation
+    from transcription import Line, Status, Transcription
+
+CERT_FILL: dict[Status, tuple[int, int, int]] = {
+    "certain": (60, 160, 30), "uncertain": (30, 200, 235),
+    "gave_up": (40, 40, 220)}  # green, yellow, red: BGR, as cv2 reads/writes
+RANK: dict[Status, int] = {"certain": 0, "uncertain": 1, "gave_up": 2}
 
 
-def flatten_lines(data):
+class LineRef(NamedTuple):
+    """A transcription line and the indices that lead to it."""
+    recipe: int
+    section: int
+    line_index: int
+    line: Line
+
+
+def flatten_lines(data: Transcription) -> list[LineRef]:
     """All transcription lines in reading order (recipes->sections->lines)."""
-    out = []
+    out: list[LineRef] = []
     for ri, recipe in enumerate(data["recipes"]):
         for si, section in enumerate(recipe["sections"]):
             for li, line in enumerate(section["lines"]):
-                out.append((ri, si, li, line))
+                out.append(LineRef(ri, si, li, line))
     return out
 
 
-def main():
+def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("scan")
     ap.add_argument("transcription")
@@ -67,7 +86,7 @@ def main():
     # --- line segmentation ---
     if args.lines_json and os.path.exists(args.lines_json):
         with open(args.lines_json) as f:
-            result = json.load(f)
+            result: PageSegmentation = json.load(f)
         print(f"reusing {args.lines_json}: {len(result['lines'])} lines")
     else:
         result, _mask = segment_mod.run_bands(args.scan, width=args.width)
@@ -84,13 +103,14 @@ def main():
     print(f"deskew: {angle:.3f} deg, ink={method}, mask {mask.shape}")
 
     # --- word boxes per detected line, mapped to original coords ---
-    word_boxes_orig = []  # per detected line: list of [x0,y0,x1,y1]
+    word_boxes_orig: list[list[list[int]]] = []  # per detected line: list of [x0,y0,x1,y1]
     for ln in result["lines"]:
-        boxes = words_mod.segment_words(mask, *ln["bbox_deskewed"])
+        x0, y0, x1, y1 = ln["bbox_deskewed"]
+        boxes = words_mod.segment_words(mask, x0, y0, x1, y1)
         orig = []
-        for wb in boxes:
-            corners = np.array([[wb["x0"], wb["y0"]], [wb["x1"], wb["y0"]],
-                                [wb["x1"], wb["y1"]], [wb["x0"], wb["y1"]]],
+        for box in boxes:
+            corners = np.array([[box["x0"], box["y0"]], [box["x1"], box["y0"]],
+                                [box["x1"], box["y1"]], [box["x0"], box["y1"]]],
                                dtype=float)
             mapped = deskew_mod.map_points(corners, inv_total) / scale
             orig.append([int(round(v)) for v in
@@ -109,8 +129,9 @@ def main():
                             int(round(img.shape[0] * scale_out))),
                       interpolation=cv2.INTER_AREA)
 
-    def sc(box):
-        return tuple(int(round(v * scale_out)) for v in box)
+    def sc(box: list[int]) -> tuple[int, int, int, int]:
+        x0, y0, x1, y1 = (int(round(v * scale_out)) for v in box)
+        return x0, y0, x1, y1
 
     # --- Ramki: word boxes (line quads where word seg found nothing) ---
     boxes_img = base.copy()
@@ -140,7 +161,7 @@ def main():
                     cv2.rectangle(overlay, (x0, y0), (x1, y1),
                                   CERT_FILL[w["status"]], -1)
             else:  # word-count mismatch: fill whole line by worst status
-                worst = max((w["status"] for w in words), key=RANK.get)
+                worst = max((w["status"] for w in words), key=RANK.__getitem__)
                 quad = (np.array(ln["quad_original"], dtype=np.float32)
                         * scale_out).astype(np.int32)
                 cv2.fillPoly(overlay, [quad], CERT_FILL[worst])
@@ -150,8 +171,8 @@ def main():
         for i, ln in enumerate(result["lines"]):
             j = min(len(tlines) - 1, int(round(
                 i * (len(tlines) - 1) / max(1, len(result["lines"]) - 1))))
-            worst = max((w["status"] for w in tlines[j][3]["words"]),
-                        key=RANK.get)
+            worst = max((w["status"] for w in tlines[j].line["words"]),
+                        key=RANK.__getitem__)
             quad = (np.array(ln["quad_original"], dtype=np.float32)
                     * scale_out).astype(np.int32)
             cv2.fillPoly(overlay, [quad], CERT_FILL[worst])

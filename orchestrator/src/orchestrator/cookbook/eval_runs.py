@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare two transcriptions (tools/schema.json format) of the same page.
 
-Usage: python3 -I tools/eval_runs.py A.json B.json [--show-agree]
+Usage: python -m orchestrator.cookbook.eval_runs A.json B.json [--show-agree]
 
 Lines up the two word sequences with the fewest edits, so runs that split
 lines or sections differently can still be compared. Reports text agreement

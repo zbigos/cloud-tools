@@ -6,10 +6,18 @@ fragments (very wide, very thin single strokes = underlines), fit a
 robust baseline slope from component bottoms, and emit a tight bbox.
 """
 
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import TYPE_CHECKING
+
 import numpy as np
 from scipy.stats import theilslopes
 
 from components import Component
+
+if TYPE_CHECKING:
+    from shapes import LineBox
 
 
 def _split_at_gaps(comps: list[Component], line_height: float,
@@ -65,9 +73,10 @@ def _fit_slope(comps: list[Component]) -> float:
     return float(np.clip(slope, -0.35, 0.35))
 
 
-def build_lines(groups, line_height: float, pad: int = 3) -> list[dict]:
+def build_lines(groups: Iterable[tuple[float, list[Component]]],
+                line_height: float, pad: int = 3) -> list[LineBox]:
     """Turn [(peak_y, [components]), ...] into line dicts."""
-    lines = []
+    lines: list[LineBox] = []
     for _peak, comps in groups:
         for frag in _split_at_gaps(comps, line_height):
             if _is_rule(frag, line_height):

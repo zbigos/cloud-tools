@@ -21,13 +21,18 @@ inside the sandbox.
 from __future__ import annotations
 
 import os
+import re
+import resource
 import shutil
 import signal
 import subprocess
+import threading
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import IO, Protocol
+
+GIB = 1024 ** 3
 
 
 @dataclass
@@ -52,9 +57,79 @@ class Sandbox(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class SandboxLimits:
+    """What one command may use. ``None`` means no limit.
+
+    The kernel applies memory and file size to each process and each file, so
+    they stop accidents, not a command that means harm. The process count
+    covers the whole sandbox: since Linux 5.14 it is kept per user namespace,
+    and every command gets its own. Two exceptions: the kernel never applies
+    it to root, and before 5.14 it would count everything the daemon's user
+    runs, so it is left out there.
+    """
+
+    memory_bytes: int | None = 4 * GIB
+    processes: int | None = 512
+    file_bytes: int | None = 2 * GIB
+    # Of stdout and of stderr, this much is kept from the start and from the end.
+    output_bytes: int = 1024 * 1024
+
+    def argv(self) -> list[str]:
+        """The command prefix that sets the limits, or nothing."""
+        wanted = [("--as", self.memory_bytes, resource.RLIMIT_AS),
+                  ("--fsize", self.file_bytes, resource.RLIMIT_FSIZE)]
+        if _kernel_version() >= (5, 14):
+            wanted.append(("--nproc", self.processes, resource.RLIMIT_NPROC))
+        options = []
+        for option, value, kind in wanted:
+            if value is not None:
+                hard = resource.getrlimit(kind)[1]  # only root could go above it
+                options.append(f"{option}={value if hard == resource.RLIM_INFINITY else min(value, hard)}")
+        return ["prlimit", *options] if options else []
+
+
+def _kernel_version() -> tuple[int, int]:
+    match = re.match(r"(\d+)\.(\d+)", os.uname().release)
+    return (int(match[1]), int(match[2])) if match else (0, 0)
+
+
+class CappedOutput:
+    """Reads a pipe to its end but keeps only the first and last ``limit`` bytes.
+
+    The command never blocks on a full pipe, and the daemon's memory use does
+    not depend on how much it prints.
+    """
+
+    def __init__(self, stream: IO[bytes], limit: int) -> None:
+        self._stream, self._limit = stream, limit
+        self._head, self._tail, self._total = bytearray(), bytearray(), 0
+        self._thread = threading.Thread(target=self._drain, daemon=True)
+        self._thread.start()
+
+    def _drain(self) -> None:
+        while chunk := os.read(self._stream.fileno(), 65536):
+            self._total += len(chunk)
+            room = self._limit - len(self._head)
+            self._head += chunk[:room]
+            self._tail += chunk[room:]
+            if len(self._tail) > 2 * self._limit:
+                del self._tail[:-self._limit]
+
+    def text(self) -> str:
+        """The output, once the command has ended. Waits for the last of it."""
+        self._thread.join(timeout=10)
+        if not self._thread.is_alive():
+            self._stream.close()
+        tail = bytes(self._tail[-self._limit:]) if self._tail else b""
+        missing = self._total - len(self._head) - len(tail)
+        middle = f"\n...[{missing} bytes left out]...\n".encode() if missing > 0 else b""
+        return (bytes(self._head) + middle + tail).decode("utf-8", errors="replace")
+
+
 def sandbox_available() -> bool:
     """True when the default (bubblewrap) backend can run here."""
-    return shutil.which("bwrap") is not None
+    return shutil.which("bwrap") is not None and shutil.which("prlimit") is not None
 
 
 class BwrapSandbox:
@@ -65,10 +140,13 @@ class BwrapSandbox:
     """
 
     def __init__(self, workspace: Path | str,
-                 ro_binds: Iterable[tuple[Path | str, str]] = ()) -> None:
-        if shutil.which("bwrap") is None:
-            raise RuntimeError(
-                "bwrap not found on PATH; install bubblewrap to run agent sandboxes")
+                 ro_binds: Iterable[tuple[Path | str, str]] = (),
+                 limits: SandboxLimits = SandboxLimits()) -> None:
+        for tool, package in (("bwrap", "bubblewrap"), ("prlimit", "util-linux")):
+            if shutil.which(tool) is None:
+                raise RuntimeError(
+                    f"{tool} not found on PATH; install {package} to run agent sandboxes")
+        self.limits = limits
         self.workspace = Path(workspace)
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.ro_binds = [(str(host), guest) for host, guest in ro_binds]
@@ -93,28 +171,29 @@ class BwrapSandbox:
             "--ro-bind", "/etc", "/etc",
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
             "--chdir", "/workspace",
-            "sh", "-c", command,
+            *self.limits.argv(), "sh", "-c", command,
         ]
         return argv
 
     def exec(self, command: str, *, timeout_s: float = 60.0) -> ExecResult:
         proc = subprocess.Popen(
-            self._argv(command), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, start_new_session=True)
+            self._argv(command), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, start_new_session=True)
+        assert proc.stdout is not None and proc.stderr is not None  # both are pipes
+        out = CappedOutput(proc.stdout, self.limits.output_bytes)
+        err = CappedOutput(proc.stderr, self.limits.output_bytes)
+        timed_out = False
         try:
-            out, err = proc.communicate(timeout=timeout_s)
-            return ExecResult(proc.returncode, out, err)
+            proc.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                out, err = proc.communicate(timeout=10)
-            except subprocess.TimeoutExpired:
+            timed_out = True
+            for sig in (signal.SIGTERM, signal.SIGKILL):
                 try:
-                    os.killpg(proc.pid, signal.SIGKILL)
+                    os.killpg(proc.pid, sig)
+                    proc.wait(timeout=10)
+                    break
                 except ProcessLookupError:
-                    pass
-                out, err = proc.communicate(timeout=10)
-            return ExecResult(-1, out or "", err or "", timed_out=True)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        return ExecResult(-1 if timed_out else proc.returncode, out.text(), err.text(), timed_out)

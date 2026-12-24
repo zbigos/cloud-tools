@@ -86,7 +86,7 @@ def test_b_system_prompt_documents_exactly_the_allowed_tools() -> None:
 def test_b_examples_are_valid_json_and_relative() -> None:
     for name, text in b_texts().items():
         assert json_blocks(text) or actions(text), name
-        assert "/workspace" not in text, name  # the tools refuse absolute paths
+        assert "/workspace" not in text, name  # relative paths are shorter and always work
 
 
 def test_b_texts_do_not_trip_the_loop_detector() -> None:

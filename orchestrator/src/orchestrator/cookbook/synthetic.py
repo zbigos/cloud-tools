@@ -13,9 +13,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from PIL.Image import Image
     from PIL.ImageFont import FreeTypeFont
 
-# PIL is imported lazily inside make_synthetic_scan so the module (and
+# PIL is imported lazily inside the functions so the module (and
 # the test suite) imports without it; the generator itself needs it.
 
 INK = (38, 30, 24)
@@ -65,8 +66,8 @@ _VARIANTS: dict[int, list[tuple[str, list[list[tuple[str, bool]]]]]] = {
 }
 
 
-def make_synthetic_scan(path: Path, variant: int = 1) -> Path:
-    """Render a synthetic recipe page PNG at ``path``; return the path."""
+def _draw_page(variant: int) -> tuple[Image, list[tuple[int, int]]]:
+    """The level page, and the first and last row of ink of every printed line."""
     from PIL import Image, ImageDraw
 
     if variant not in _VARIANTS:
@@ -80,24 +81,48 @@ def make_synthetic_scan(path: Path, variant: int = 1) -> Path:
         top = (i * 331) % (height - 200) + 80
         draw.ellipse([left, top, left + 60, top + 18], fill=(238, 232, 210))
     y = 140
+    rows: list[tuple[int, int]] = []
     for heading, lines in _VARIANTS[variant]:
-        draw.text((180, y), heading, fill=INK, font=_font(44, bold=True))
+        font = _font(44, bold=True)
+        draw.text((180, y), heading, fill=INK, font=font)
+        box = draw.textbbox((180, y), heading, font=font)
+        rows.append((int(box[1]), int(box[3])))
         y += 70
+        font = _font(38)
         for words in lines:
             x = 180.0
             for text, underline in words:
-                draw.text((x, y), text, fill=INK, font=_font(38))
-                tw = draw.textlength(text, font=_font(38))
+                draw.text((x, y), text, fill=INK, font=font)
+                tw = draw.textlength(text, font=font)
                 if underline:
                     draw.line([x, y + 46, x + tw, y + 46], fill=INK, width=3)
                 x += tw + 26
+            box = draw.textbbox((180, y), " ".join(text for text, _ in words), font=font)
+            underlined = any(underline for _, underline in words)
+            rows.append((int(box[1]), y + 47 if underlined else int(box[3])))
             y += 64
         y += 36
-    # slight skew, like a real scan
-    img = img.rotate(1.2, resample=Image.Resampling.BICUBIC, fillcolor=PAPER, expand=False)
+    return img, rows
+
+
+def make_synthetic_scan(path: Path, variant: int = 1, tilt: float = 1.2) -> Path:
+    """Render a synthetic recipe page PNG at ``path``; return the path.
+
+    ``tilt`` is in degrees, counter-clockwise. Real scans are never quite level.
+    """
+    from PIL import Image
+
+    img, _ = _draw_page(variant)
+    if tilt:
+        img = img.rotate(tilt, resample=Image.Resampling.BICUBIC, fillcolor=PAPER)
     path.parent.mkdir(parents=True, exist_ok=True)
     img.save(path)
     return path
+
+
+def line_rows(variant: int = 1) -> list[tuple[int, int]]:
+    """First and last row of every printed line, headings included, on the level page."""
+    return _draw_page(variant)[1]
 
 
 def truth(variant: int = 1) -> dict[str, Any]:

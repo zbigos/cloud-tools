@@ -9,7 +9,7 @@ from typing import Any
 from ..ml import MLJobSpec
 from ..run_totals import summarize
 from ..store import JobStore
-from .toolkit import eval_runs
+from . import eval_runs
 
 
 def load(path: Path) -> eval_runs.Doc:

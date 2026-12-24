@@ -28,9 +28,11 @@ from typing import Any
 
 from ..schema import Job
 from . import prompts as prompt_lib
-from .config import (GLYPH_ISSUE_KINDS, IMAGE_ATTACHMENT_CAP, TEXT_TOOLS, TRACE_REVIEW_TOOLS,
+from .config import (IMAGE_ATTACHMENT_CAP, TEXT_TOOLS, TRACE_REVIEW_TOOLS,
                      TRANSCRIPTION_TOOLS, DriverConfig, PageResult, StageFailed, variant_dirs)
-from .stage_jobs import collect, collect_any, run_stage, stage_job
+from .evidence import collect_cited_crops
+from .fixes import apply_reread_fixes, reread_issues
+from .stage_jobs import collect, collect_any, run_stage, stage_job, workspace
 
 MAX_PARALLEL = 3  # never more than 3 ML jobs at a time (GPU slots)
 
@@ -124,8 +126,7 @@ def run_build(cfg: DriverConfig, scan: Path, final_json: Path,
               work_dir: Path) -> Path:
     """Deterministic build: validate -> overlays -> strip -> HTML.
 
-    Mirrors toolkit/build_page.sh step for step, with paths
-    parameterized instead of the repo-root layout.
+    Runs the toolkit scripts with explicit paths, so any folder layout works.
     """
     stem = scan.stem
     pages = cfg.pages_dir
@@ -146,40 +147,6 @@ def run_build(cfg: DriverConfig, scan: Path, final_json: Path,
     _run_checked(cfg, [cfg.python, "-I", str(cfg.toolkit / "make_page.py"),
                        str(final_json), str(html)], what="build make_page")
     return html
-
-
-# ------------------------------------------------------------ revise fixes --
-
-def apply_reread_fixes(data: dict[str, Any], fixes: list[dict[str, Any]],
-                       ) -> tuple[dict[str, Any], list[str]]:
-    """Apply a re-read job's fixes to a transcription dict.
-
-    Returns (data, errors); invalid fixes are reported, not applied.
-    """
-    errors: list[str] = []
-    for fix in fixes:
-        try:
-            word = (data["recipes"][fix["recipe"]]["sections"][fix["section"]]
-                    ["lines"][fix["line"]]["words"][fix["word_index"]])
-        except (KeyError, IndexError, TypeError):
-            errors.append(f"{fix}: bad index"); continue
-        status = fix.get("status")
-        if status not in ("certain", "uncertain", "gave_up"):
-            errors.append(f"{fix}: bad status {status!r}"); continue
-        if status == "uncertain":
-            candidates = fix.get("candidates") or []
-            if len(candidates) != 3 or fix.get("text") != candidates[0]:
-                errors.append(f"{fix}: uncertain needs 3 candidates with "
-                              "text == candidates[0]"); continue
-            word.update(text=fix["text"], status="uncertain",
-                        candidates=candidates)
-        elif status == "gave_up":
-            word.update(text="?", status="gave_up")
-            word.pop("candidates", None)
-        else:
-            word.update(text=fix["text"], status="certain")
-            word.pop("candidates", None)
-    return data, errors
 
 
 # ------------------------------------------------------------------ run page --
@@ -216,6 +183,10 @@ def run_page(cfg: DriverConfig, scan: Path) -> PageResult:
                            "--promotions",
                            str(cfg.transcripts_dir / f"{stem}.promotions.json")],
                      what=f"validate {stem}")
+        cited_crops = collect_cited_crops(
+            workspace(cfg, job.id), cfg.transcripts_dir / f"{stem}.promotions.json",
+            cfg.transcripts_dir / f"{stem}.evidence",
+            reserved={f"work/{stem}/{p.relative_to(work_dir)}" for p in work_dir.rglob("*")})
         _trace_review(cfg, result, stem, "transcribe", job)
 
         # -- resolve (text-only) ------------------------------------------
@@ -243,6 +214,7 @@ def run_page(cfg: DriverConfig, scan: Path) -> PageResult:
 
         # -- validator ----------------------------------------------------
         validator_inputs = {
+            **cited_crops,
             f"out/{stem}-resolved.json": cfg.transcripts_dir / f"{stem}-resolved.json",
             f"out/{stem}.promotions.json": cfg.transcripts_dir / f"{stem}.promotions.json",
             f"out/{stem}.resolutions.json": cfg.transcripts_dir / f"{stem}.resolutions.json",
@@ -271,7 +243,7 @@ def run_page(cfg: DriverConfig, scan: Path) -> PageResult:
 
         # -- revise handling ----------------------------------------------
         issues = report.get("issues") or []
-        glyph_issues = [i for i in issues if i.get("kind") in GLYPH_ISSUE_KINDS]
+        glyph_issues = reread_issues(issues)
         final_json = cfg.transcripts_dir / f"{stem}-final.json"
         fixlog: dict[str, Any] = {"stem": stem, "verdict": result.verdict,
                                   "issues": issues, "applied": [], "notes": []}

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Apply a resolution pass (tools/resolve_prompt.md output) to a
+"""Apply a resolution pass (the output of prompts/resolve_prompt.md) to a
 transcription JSON, in place or to a new file.
 
 Usage:
-    python3 -I tools/apply_resolutions.py <transcription.json> \
+    python3 -I apply_resolutions.py <transcription.json> \
         <resolutions.json> [-o OUT.json]
 
 Actions:
@@ -12,10 +12,18 @@ Actions:
 Exits non-zero on any resolution that targets a non-uncertain word, an
 out-of-range index, or a candidate not in the original list.
 """
-import argparse, json, sys
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from transcription import Transcription
 
 
-def main():
+def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("transcription")
     ap.add_argument("resolutions")
@@ -23,12 +31,13 @@ def main():
     args = ap.parse_args()
 
     with open(args.transcription, encoding="utf-8") as f:
-        data = json.load(f)
+        data: Transcription = json.load(f)
     with open(args.resolutions, encoding="utf-8") as f:
         doc = json.load(f)
     res = doc.get("resolutions", [])
 
-    applied, errors = 0, []
+    applied = 0
+    errors: list[str] = []
     for r in res:
         try:
             word = (data["recipes"][r["recipe"]]["sections"][r["section"]]

@@ -34,6 +34,8 @@ skipped without them, so say in your report if anything was skipped.
 
 - Files: aim for 250 lines, 350 is the limit (`make size` enforces it). Split by
   responsibility, not by line count.
+- Type hints everywhere: every function is fully annotated and `make types` passes. Use precise
+  types, not `Any`, and never add a module to the exemption list in `pyproject.toml`.
 - The packages talk through JSON (`podctl --json`, `podctl run --events`), never by
   parsing text meant for people.
 - `orchestrator` stays stdlib-only and never imports `podctl`.

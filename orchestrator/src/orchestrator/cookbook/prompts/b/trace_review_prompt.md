@@ -9,10 +9,10 @@ Write a Markdown report to `{out}`. You are done when it is written and you have
    {"tool": "read_trace", "args": {"job_id": "{target_job_id}", "format": "text", "overview": true}}
    It has the status, the numbers of turns and messages, the token totals and one row per turn. If it is cut off, the turn count at the start is still right.
 2. Read the task the agent was given, which is message 2:
-   {"tool": "read_trace", "args": {"job_id": "{target_job_id}", "format": "text", "start_message": 2, "end_message": 2, "start_turn": 1, "end_turn": 0}}
+   {"tool": "read_trace", "args": {"job_id": "{target_job_id}", "format": "text", "start_message": 2, "end_message": 2}}
    The saved file named in "path" has all of it.
 3. Report status. Then read the turns, four at a time, to the last one:
-   {"tool": "read_trace", "args": {"job_id": "{target_job_id}", "format": "text", "start_turn": 1, "end_turn": 4, "start_message": 1, "end_message": 0}}
+   {"tool": "read_trace", "args": {"job_id": "{target_job_id}", "format": "text", "start_turn": 1, "end_turn": 4}}
    Only the last 50 turns are kept. In a longer run, read the earlier part as messages.
 4. Report status and write `{out}`. Then send the summary.
 

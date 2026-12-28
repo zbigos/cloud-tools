@@ -98,7 +98,7 @@ pairs get reused.
 ## Serving models (vLLM or llama.cpp on GPU pods)
 
 ```bash
-podctl model list                       # presets: glimmer, glimmer-fp8, glimmer-1.5, glimmer-1.5-{720kctx,1.8Mctx,8.7Mctx,18.2Mctx,37.2Mctx}, glm-5.2-fp8 (+ hf:<org>/<repo>)
+podctl model list                       # presets: glimmer, glimmer-fp8, glimmer-abliterated, glimmer-1.5, glimmer-1.5-{720kctx,1.8Mctx,8.7Mctx,18.2Mctx,37.2Mctx}, glm-5.2-fp8 (+ hf:<org>/<repo>)
 podctl model up glimmer                 # cheapest available GPU that fits, single GPU preferred
 podctl model ask <id> "hello"           # one request, via ssh (no tunnel)
 podctl model tunnel <id>                # http://localhost:8000/v1 for any OpenAI client
@@ -132,6 +132,10 @@ Presets live in `src/podctl/presets.json` (package data), not in code. A preset 
 `extends` another and override only `vram_gb`, `served_name`, `shape`, `context`,
 `parallel`, etc. `model up` uses a preset's pinned `shape` under `--shape auto`; an
 explicit `--shape` still wins.
+
+`glimmer-abliterated` is a community fine-tune of `glimmer` with most refusals removed
+(`jorkle/Muse-Glimmer-30B-Abliterated`). It uses the same vLLM flags and 80 GB GPU, and is
+not tested on a real pod yet.
 
 `glimmer-1.5` (Muse Glimmer 1.5 30B) runs on llama.cpp, since vLLM doesn't support it
 yet. It uses Meta's Q4_K GGUF with the vision projector and the DFlash draft model for

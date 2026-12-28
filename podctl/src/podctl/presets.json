@@ -29,6 +29,13 @@
       "note": "Muse Glimmer 30B, FP8 (RedHat). Fits a 48GB GPU (L40S / A6000)."
     },
     {
+      "key": "glimmer-abliterated",
+      "extends": "glimmer",
+      "repo": "jorkle/Muse-Glimmer-30B-Abliterated",
+      "served_name": "muse-glimmer-abliterated",
+      "note": "Muse Glimmer 30B with refusals mostly removed (jorkle, community fine-tune), BF16. 1x 80GB GPU."
+    },
+    {
       "key": "glimmer-1.5",
       "repo": "meta-models/Muse-Glimmer-1.5-30B-GGUF",
       "vram_gb": 32,

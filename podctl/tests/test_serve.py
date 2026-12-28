@@ -174,6 +174,13 @@ def test_runpod_gpu_catalog_feeds_picker():
     assert serve.gpu_shape_id(s, n) == "gpu:NVIDIA A100 80GB PCIe:2"
 
 
+def test_glimmer_abliterated_is_glimmer_with_other_weights():
+    base, p = serve.PRESETS["glimmer"], serve.PRESETS["glimmer-abliterated"]
+    assert p.repo == "jorkle/Muse-Glimmer-30B-Abliterated" and p.served_name == "muse-glimmer-abliterated"
+    assert (p.engine, p.image, p.args, p.vram_gb, p.disk_gb) == (
+        base.engine, base.image, base.args, base.vram_gb, base.disk_gb)
+
+
 def test_glimmer_15_preset_is_llamacpp():
     p = serve.preset_for("glimmer-1.5")
     assert p.engine == "llama" and p.image == serve.LLAMACPP_IMAGE

@@ -29,50 +29,6 @@
       "note": "Muse Glimmer 30B, FP8 (RedHat). Fits a 48GB GPU (L40S / A6000)."
     },
     {
-      "key": "glimmer-abliterated",
-      "extends": "glimmer",
-      "repo": "jorkle/Muse-Glimmer-30B-Abliterated",
-      "served_name": "muse-glimmer-abliterated",
-      "note": "Muse Glimmer 30B with refusals mostly removed (jorkle, community fine-tune), BF16. 1x 80GB GPU."
-    },
-    {
-      "key": "glimmer-abliterated-720kctx",
-      "repo": "mradermacher/Muse-Glimmer-30B-Abliterated-GGUF",
-      "vram_gb": 48,
-      "disk_gb": 20,
-      "served_name": "muse-glimmer-abliterated-720kctx",
-      "engine": "llama",
-      "image": "ghcr.io/ggml-org/llama.cpp:server-cuda",
-      "files": [
-        "Muse-Glimmer-30B-Abliterated.Q4_K_M.gguf",
-        "Muse-Glimmer-30B-Abliterated.mmproj-Q8_0.gguf"
-      ],
-      "args": [
-        "-m", "{dir}/Muse-Glimmer-30B-Abliterated.Q4_K_M.gguf",
-        "--mmproj", "{dir}/Muse-Glimmer-30B-Abliterated.mmproj-Q8_0.gguf",
-        "-ngl", "999",
-        "-fa", "on",
-        "--kv-unified",
-        "--jinja"
-      ],
-      "shape": "gpu:NVIDIA L40S",
-      "context": 720896,
-      "parallel": 5,
-      "cache_ram": 32768,
-      "note": "Glimmer abliterated, Q4_K_M GGUF + vision, llama.cpp, on 1x L40S (48GB). 720,896-token unified pool, 5 slots of up to 131,072 tokens each (the model's trained limit). Pool size estimated from the Glimmer 1.5 KV rate."
-    },
-    {
-      "key": "glimmer-abliterated-1.8Mctx",
-      "extends": "glimmer-abliterated-720kctx",
-      "vram_gb": 80,
-      "served_name": "muse-glimmer-abliterated-1.8Mctx",
-      "shape": "gpu:NVIDIA A100 80GB PCIe",
-      "context": 1785856,
-      "parallel": 13,
-      "cache_ram": 65536,
-      "note": "Glimmer abliterated on 1x A100 80GB PCIe. 1,785,856-token unified pool, 13 slots of up to 131,072 tokens each (the model's trained limit). Pool size estimated from the Glimmer 1.5 KV rate."
-    },
-    {
       "key": "glimmer-1.5",
       "repo": "meta-models/Muse-Glimmer-1.5-30B-GGUF",
       "vram_gb": 32,
@@ -160,6 +116,56 @@
       "parallel": 8,
       "cache_ram": 131072,
       "note": "Glimmer 1.5 on 4x B300 SXM6 AC (1152GB, one pod). 37,240,832-token unified pool, 8 slots sharing it. Experimental: multi-GPU KV/context extrapolation from the L40S rate, unvalidated at this size."
+    },
+    {
+      "key": "glimmer-1.5-abliterated",
+      "extends": "glimmer-1.5",
+      "repo": "mrfakename/Muse-Glimmer-1.5-30B-abliterated-GGUF",
+      "served_name": "muse-glimmer-1.5-abliterated",
+      "files": [
+        "Muse-Glimmer-1.5-30B-abliterated-INT4-Q4_K.gguf",
+        "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+        "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+      ],
+      "args": [
+        "-m", "{dir}/Muse-Glimmer-1.5-30B-abliterated-INT4-Q4_K.gguf",
+        "--mmproj", "{dir}/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+        "--image-max-tokens", "4096",
+        "--model-draft", "{dir}/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+        "--spec-type", "draft-dflash",
+        "--spec-draft-n-max", "15",
+        "-ngl", "999",
+        "-ngld", "999",
+        "-fa", "on",
+        "--kv-unified",
+        "--jinja",
+        "--temp", "1.0",
+        "--top-p", "0.95",
+        "--top-k", "64"
+      ],
+      "note": "Glimmer 1.5 with refusals removed (mrfakename, community edit), Q4_K GGUF + vision + DFlash drafter, llama.cpp, 128k ctx. Same settings as glimmer-1.5."
+    },
+    {
+      "key": "glimmer-1.5-abliterated-720kctx",
+      "extends": "glimmer-1.5-abliterated",
+      "vram_gb": 48,
+      "served_name": "muse-glimmer-1.5-abliterated-720kctx",
+      "shape": "gpu:NVIDIA L40S",
+      "context": 720896,
+      "parallel": 2,
+      "cache_ram": 32768,
+      "note": "Glimmer 1.5 abliterated on 1x L40S (48GB). 720,896-token unified pool, 2 slots sharing it. Same sizing as glimmer-1.5-720kctx; not measured with these weights."
+    },
+    {
+      "key": "glimmer-1.5-abliterated-1.8Mctx",
+      "extends": "glimmer-1.5-abliterated",
+      "vram_gb": 80,
+      "served_name": "muse-glimmer-1.5-abliterated-1.8Mctx",
+      "shape": "gpu:NVIDIA A100 80GB PCIe",
+      "context": 1785856,
+      "parallel": 4,
+      "cache_ram": 65536,
+      "note": "Glimmer 1.5 abliterated on 1x A100 80GB PCIe. 1,785,856-token unified pool, 4 slots sharing it. Same estimated sizing as glimmer-1.5-1.8Mctx."
     },
     {
       "key": "glm-5.2-fp8",

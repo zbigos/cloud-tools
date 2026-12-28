@@ -98,7 +98,7 @@ pairs get reused.
 ## Serving models (vLLM or llama.cpp on GPU pods)
 
 ```bash
-podctl model list                       # presets: glimmer, glimmer-fp8, glimmer-abliterated, glimmer-abliterated-{720kctx,1.8Mctx}, glimmer-1.5, glimmer-1.5-{720kctx,1.8Mctx,8.7Mctx,18.2Mctx,37.2Mctx}, glm-5.2-fp8 (+ hf:<org>/<repo>)
+podctl model list                       # presets: glimmer, glimmer-fp8, glimmer-1.5, glimmer-1.5-{720kctx,1.8Mctx,8.7Mctx,18.2Mctx,37.2Mctx}, glimmer-1.5-abliterated, glimmer-1.5-abliterated-{720kctx,1.8Mctx}, glm-5.2-fp8 (+ hf:<org>/<repo>)
 podctl model up glimmer                 # cheapest available GPU that fits, single GPU preferred
 podctl model ask <id> "hello"           # one request, via ssh (no tunnel)
 podctl model tunnel <id>                # http://localhost:8000/v1 for any OpenAI client
@@ -133,17 +133,6 @@ Presets live in `src/podctl/presets.json` (package data), not in code. A preset 
 `parallel`, etc. `model up` uses a preset's pinned `shape` under `--shape auto`; an
 explicit `--shape` still wins.
 
-`glimmer-abliterated` is a community fine-tune of `glimmer` with most refusals removed
-(`jorkle/Muse-Glimmer-30B-Abliterated`). It uses the same vLLM flags and 80 GB GPU, and is
-not tested on a real pod yet.
-
-`glimmer-abliterated-720kctx` and `glimmer-abliterated-1.8Mctx` run the same model as a Q4_K_M
-GGUF with vision on llama.cpp (`mradermacher/Muse-Glimmer-30B-Abliterated-GGUF`). They use the GPU,
-`-c` and `--cache-ram` of the matching `glimmer-1.5` tiers below. This model is trained for 131,072
-tokens, and llama.cpp caps each slot to that, so **one conversation can't go past 131k**. The pool is
-for running several at once: 5 slots on the L40S, 13 on the A100. There is no draft model. The pool
-sizes are estimates from the Glimmer 1.5 KV rate, and neither tier has run on a real pod yet.
-
 `glimmer-1.5` (Muse Glimmer 1.5 30B) runs on llama.cpp, since vLLM doesn't support it
 yet. It uses Meta's Q4_K GGUF with the vision projector and the DFlash draft model for
 speculative decoding, using the `llama-server` flags from Meta's getting-started guide, a
@@ -171,6 +160,11 @@ L40S figure is measured; the rest are extrapolations of that KV rate, and the
 multi-GPU tiers are experimental. For rent-and-kill job runs, add
 `--max-runtime 30m` (provider-side auto-stop) and `podctl destroy <id>` when done;
 prompt cache is in host RAM, so it does not survive the pod.
+
+`glimmer-1.5-abliterated` and its `720kctx` and `1.8Mctx` tiers are `glimmer-1.5` with refusals
+removed (`mrfakename/Muse-Glimmer-1.5-30B-abliterated-GGUF`, a community edit). Only the main model
+file differs: the vision projector, draft model, flags and sizing are the same. Not run on a real
+pod yet.
 
 ## Use it with Claude Code
 

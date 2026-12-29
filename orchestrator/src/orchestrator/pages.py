@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from .catalog import MODELS
 from .formatting import (_age, _bar, _elapsed, _empty, _esc, _fmt_context, _fmt_dt, _money, _pretty,
                          _rate)
+from .heartbeat import HeartbeatState
 from .ml import MLJobSpec
 from .notifications import Event
 from .pools import cost_info
@@ -32,6 +33,14 @@ def _job_row(job: dict[str, Any], *, with_cancel: bool) -> str:
         "age": _age(job.get("created_at")),
         "cancel_form": render("cancel_form.html", {"job_id": _esc(job["id"])}) if with_cancel else "",
     })
+
+
+def _scheduler_state(switched_on: bool, heartbeat: HeartbeatState) -> str:
+    if heartbeat["stale"]:
+        last = heartbeat["last_tick_at"]
+        seen = f"last seen {_age(last)} ago" if last else "never seen"
+        return f"{'NOT RESPONDING' if switched_on else 'STOPPED'}, {seen}"
+    return "RUNNING" if switched_on else "STOPPED"
 
 
 def render_dashboard(app: App) -> str:
@@ -80,9 +89,13 @@ def render_dashboard(app: App) -> str:
             seen_shapes.append(info.shape)
     shape_opts = "".join(render("option.html", {"value": _esc(s), "label": _esc(s)}) for s in seen_shapes)
     sched, auto = state["scheduler_running"], state["auto_pod_creation"]
+    problem = state["heartbeat"]["last_error"]
     return render("dashboard.html", {
         "archive_threshold_h": f"{state['archive_threshold_h']:g}",
-        "scheduler_state": "RUNNING" if sched else "STOPPED",
+        "scheduler_state": _scheduler_state(sched, state["heartbeat"]),
+        "error_note": render("note.html", {
+            "message": _esc(f"Last scheduler error, {_age(problem['at'])} ago, in {problem['where']}: "
+                            f"{problem['error']}")}) if problem else "",
         "auto_state": "ALLOWED" if auto else "DISALLOWED",
         "burn": f"{state['burn_per_hr']:.4g}",
         "sched_start_disabled": "disabled" if sched else "",

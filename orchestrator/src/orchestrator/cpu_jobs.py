@@ -95,7 +95,7 @@ class CpuJobs:
         directory = self.run_dir(run.job_id)
         alive = directory.is_running()  # before reading: a dead podctl writes nothing more
         progress = directory.progress(run.attempts)
-        self._reap(run.job_id)
+        self._reap(run.job_id, progress.pid)
         run = self._learn(run, progress)
         if run.state is RunState.CLOSING or job.is_terminal:
             if alive and progress.finished_rc is None:  # cancelled, and podctl hasn't cleaned up yet
@@ -202,7 +202,7 @@ class CpuJobs:
         Until then the entry stays open and keeps counting, and the next tick tries again."""
         now = self._clock()
         assert isinstance(job.spec, CPUJobSpec)
-        if progress.destroyed_at is not None or progress.never_created:
+        if progress.destroyed_at is not None or progress.never_created and run.instance_id is None:
             self._ledger.close(run, progress.destroyed_at or run.started_at or now)
             return
         kept = job.spec.lifetime is LifetimeMode.NO_TERMINATE and progress.finished_rc is not None
@@ -254,7 +254,14 @@ class CpuJobs:
     def _fail(self, job: Job, error: str, exit_code: int | None = None) -> None:
         self._try_transition(job, JobStatus.FAILED, error=error, exit_code=exit_code)
 
-    def _reap(self, job_id: str) -> None:
+    def _reap(self, job_id: str, pid: int | None) -> None:
+        """Collect podctl's exit status, or it stays around as a zombie."""
         process = self._processes.get(job_id)
-        if process is not None and process.poll() is not None:
-            del self._processes[job_id]
+        if process is not None:
+            if process.poll() is not None:
+                del self._processes[job_id]
+        elif pid is not None:  # ours as well if this daemon re-executed itself since
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except (ChildProcessError, OverflowError):
+                pass

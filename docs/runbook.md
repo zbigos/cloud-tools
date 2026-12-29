@@ -51,6 +51,46 @@ cloudctl resume <agent id>       # only if the agent itself has ended
 CPU jobs that failed for lack of money don't come back; the agent has to start them again.
 If a job ended with "stopped at its deadline", it ran until its share was used up.
 
+## Restarting the daemon
+
+```bash
+cloudctl restart
+```
+
+Safe at any time; running jobs are not disturbed. If it reports that the daemon did not
+come back:
+
+- "still running, see its log": usually the new code doesn't load, so it stayed on the old
+  version. The log has the reason.
+- "not running": start it by hand with the same options. CPU jobs went on without it.
+
+If the page says NOT RESPONDING, look at the last error on the dashboard and in the log,
+then `cloudctl restart`. If that doesn't help, `kill -9` the pid is safe as well.
+
+On start, for each CPU job that was going:
+
+| found | then |
+|---|---|
+| podctl finished meanwhile | the job gets its result |
+| podctl still running | it is followed again |
+| podctl died | its pod is looked up by id or name and destroyed, and the job fails. While `podctl ls` fails, nothing is decided |
+| podctl was never started | the job goes back to the queue |
+
+"another orchestrator is already using ..." means what it says; the message has the pid.
+
+If the daemon has to stay down, note that pods stop at the last deadline they were given.
+`podctl ls` shows it, and `podctl extend <pod id> 2h` moves it, outside the budget.
+
+Under systemd, `KillMode=process` is needed, or stopping the unit kills the running jobs too:
+
+```ini
+[Service]
+ExecStart=/path/to/venv/bin/orchestrator --cpu-executor --agent-http http://127.0.0.1:8088
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=process
+Restart=on-failure
+```
+
 ## The tunnel to the model is dead
 
 Agents fail with "chat backend error". Check the pod with `podctl model status <pod id>`,

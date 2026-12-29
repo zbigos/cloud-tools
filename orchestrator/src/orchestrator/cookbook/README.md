@@ -28,7 +28,8 @@ books that share page names their own `--transcripts-dir`, `--work-root`,
 `run_pages` caps concurrency at 3 ML jobs (the serving pod's slots
 usually bind first), and the scheduler enforces a global in-flight cap
 of 1 ML agent job by default (`cloudctl settings max_in_flight_ml N`)
-so UI-queued jobs obey the same GPU limit. `read_trace` reads another
+so UI-queued jobs obey the same GPU limit. An agent with a live child agent
+doesn't count, or the child could never start. `read_trace` reads another
 ML job's trace from the database only (persisted ML context);
 trace-review jobs use it to report where a previous agent got
 confused.

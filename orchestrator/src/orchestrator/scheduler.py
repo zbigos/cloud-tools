@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Protocol
 
@@ -15,6 +16,7 @@ from .agent import AgentRuntime
 from .catalog import MODELS
 from .dispatch import Dispatcher
 from .discover import ExternalPod
+from .heartbeat import Heartbeat
 from .ml import MLJobSpec
 from .notifications import Event, Router
 from .pod_listing import PodListing
@@ -53,6 +55,7 @@ class Scheduler:
     owner_id: str
     listing: PodListing
     dispatcher: Dispatcher | None
+    heartbeat: Heartbeat
     agent_runtime: AgentRuntime | None
     _lock: threading.Lock
     _ml_workers: set[str]  # agent jobs with a live runtime thread
@@ -78,50 +81,57 @@ class Scheduler:
 
     def tick(self) -> None:
         """One pass. While the scheduler is stopped nothing new starts, but CPU jobs that
-        are already running are still followed, cancelled and kept inside their budget."""
+        are already running are still followed, cancelled and kept inside their budget.
+
+        A stage that fails is logged and remembered, and the others still run."""
         with self._lock:
             self.listing.begin_tick()
+            stages: list[Callable[[], None]] = []
             if self.dispatcher is not None:
-                self.dispatcher.follow()
-            if not self.scheduler_running():
-                return
-            self._provision_pods()
-            self._assign_queued_ml_jobs()
-            self._provision_pods()  # catch pods created by assignment in the same tick
-            self._assign_queued_ml_jobs()  # and advance their jobs to running
-            self._retire_pods()
-            # CPU jobs each need a fresh instance, so they wait for the operator's go-ahead too.
-            if self.dispatcher is not None and self.auto_pod_creation():
-                self.dispatcher.launch()
-            self._start_ml_jobs()
+                stages.append(self.dispatcher.follow)
+            if self.scheduler_running():
+                # Twice: the second pass catches pods created by the first, and advances their jobs.
+                stages += [self._provision_pods, self._assign_queued_ml_jobs] * 2
+                stages.append(self._retire_pods)
+                # CPU jobs each need a fresh instance, so they wait for the operator's go-ahead too.
+                if self.dispatcher is not None and self.auto_pod_creation():
+                    stages.append(self.dispatcher.launch)
+                stages.append(self._start_ml_jobs)
+            for stage in stages:
+                try:
+                    stage()
+                except Exception as e:
+                    log.exception("%s failed; trying again next tick", stage.__name__)
+                    self.heartbeat.failed(stage.__name__, e)
+            self.heartbeat.beat()
 
     def _assign_queued_ml_jobs(self) -> None:
         # Queued jobs may need a pod; provisioning jobs just need their pod to be up.
-        jobs = (self.store.list_jobs(kind=JobKind.ML, status=JobStatus.QUEUED)
-                + self.store.list_jobs(kind=JobKind.ML, status=JobStatus.PROVISIONING))
-        for job in jobs:
-            assert isinstance(job.spec, MLJobSpec)
-            pod = self.store.get_pod(job.pod_key) if job.pod_key else None
+        for job in (self.store.list_jobs(kind=JobKind.ML, status=JobStatus.QUEUED)
+                    + self.store.list_jobs(kind=JobKind.ML, status=JobStatus.PROVISIONING)):
+            try:
+                self._assign(job)
+            except Exception as e:  # one job must not hold up the others
+                log.exception("assigning ML job %s failed; trying again next tick", job.id)
+                self.heartbeat.failed(f"assigning job {job.id}", e)
+
+    def _assign(self, job: Job) -> None:
+        assert isinstance(job.spec, MLJobSpec)
+        pod = self.store.get_pod(job.pod_key) if job.pod_key else None
+        if pod is None or pod.is_terminal:
+            if not self.auto_pod_creation():
+                return
+            # Attach to a managed pod with a free slot, else adopt a running external one. If
+            # nothing serves this model the job waits: we never invent a pod record for an
+            # instance that doesn't exist.
+            pod = self.store.find_pod_for(job.spec.model) or self._adopt_external_pod(job)
             if pod is None:
-                if not self.auto_pod_creation():
-                    continue
-                # Reuse beats provisioning: attach to a managed pod with a
-                # free slot, else adopt an already-running external one.
-                # Instances exist independently of the orchestrator, so if
-                # nothing serves this model the job simply waits queued --
-                # we never invent a pod record for an instance that does
-                # not exist. ML jobs have no spend of their own; spend is a
-                # property of the instance.
-                pod = self.store.find_pod_for(job.spec.model)
-                if pod is None:
-                    pod = self._adopt_external_pod(job)
-                if pod is not None:
-                    self.store.assign_pod(job.id, pod.pod_key)
-            # Assigned jobs advance queued -> provisioning -> running once the pod is up.
-            if pod is not None:
-                self._transition(job.id, JobStatus.PROVISIONING)
-                if pod.status is PodStatus.RUNNING:
-                    self._transition(job.id, JobStatus.RUNNING)
+                return
+            self.store.assign_pod(job.id, pod.pod_key)
+        # Assigned jobs advance queued -> provisioning -> running once the pod is up.
+        self._transition(job.id, JobStatus.PROVISIONING)
+        if pod.status is PodStatus.RUNNING:
+            self._transition(job.id, JobStatus.RUNNING)
 
     def _adopt_external_pod(self, job: Job) -> Pod | None:
         """Reuse an already-running external pod serving ``job.spec.model``.
@@ -199,7 +209,7 @@ class Scheduler:
         # image-heavy jobs at once, and jobs queued via the UI must
         # obey the same limit as driver-scheduled ones. Excess RUNNING
         # jobs simply wait for a free slot on a later tick.
-        in_flight = len(self._ml_workers)
+        in_flight = sum(not self.store.waits_for_child(job_id) for job_id in list(self._ml_workers))
         cap = self.max_in_flight_ml()
         for job in self.store.list_jobs(kind=JobKind.ML, status=JobStatus.RUNNING):
             if job.id in self._ml_workers:
@@ -207,7 +217,7 @@ class Scheduler:
             if in_flight >= cap:
                 break
             self._ml_workers.add(job.id)
-            in_flight += 1
+            in_flight += not self.store.waits_for_child(job.id)
             threading.Thread(target=self._run_ml_job, args=(job.id,), daemon=True).start()
 
     def _run_ml_job(self, job_id: str) -> None:

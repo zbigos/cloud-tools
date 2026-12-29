@@ -86,6 +86,7 @@ def build_state(app: App) -> dict[str, Any]:
     finished = [j for j in jobs if j["status"] in {"succeeded", "failed", "cancelled"}]
     return {
         "scheduler_running": app.scheduler_running(),
+        "heartbeat": app.heartbeat.state(),
         "auto_pod_creation": app.auto_pod_creation(),
         "archive_threshold_h": app.archive_threshold_h(),
         "dry_run": app.dry_run,

@@ -25,7 +25,8 @@ def test_a_job_succeeds_and_its_pod_is_accounted_for(make: Make) -> None:
     c = make(output="PROGRESS 40")
     job = c.job()
     c.podctl.hold("running")
-    c.tick_until(lambda: c.store.get_job(job.id).progress_pct == 40)
+    # Both, because a tick reads the output after the events: the 40 can be there one tick earlier.
+    c.tick_until(lambda: c.status(job) is JobStatus.RUNNING and c.store.get_job(job.id).progress_pct == 40)
     assert c.status(job) is JobStatus.RUNNING and c.store.get_job(job.id).instance_id == "pod0"
     c.podctl.release("running")
     c.tick_until(c.settled)

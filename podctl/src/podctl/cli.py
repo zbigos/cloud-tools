@@ -7,53 +7,20 @@ import json
 import logging
 import shlex
 import sys
+from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import click
 
 from . import __version__, cli_tunnel
-from .config import Config
 from .credentials import CredentialError, KeyringSource, Scope
-from .models import InstanceSpec, Kind, Status, to_jsonable
-from .providers import available, get_provider_class
-from .providers.base import Provider, ProviderError
-
-
-class Ctx:
-    def __init__(self, provider_name: str | None, as_json: bool, config_path: Path | None):
-        self.cfg = Config.load(config_path)
-        self.provider_name = provider_name or self.cfg.default_provider
-        self.as_json = as_json
-        self._provider: Provider | None = None
-
-    @property
-    def provider(self) -> Provider:
-        if self._provider is None:
-            cls = get_provider_class(self.provider_name)
-            self._provider = cls(self.cfg.resolver(), self.cfg.provider_settings(self.provider_name))
-        return self._provider
-
-    def setting(self, key, default=None):
-        return self.cfg.provider_settings(self.provider_name).get(key, default)
-
-    def emit(self, obj, table=None):
-        if self.as_json:
-            click.echo(json.dumps(to_jsonable(obj), indent=2))
-        elif table:
-            table()
-
-
-def _fmt_money(v, places=3):
-    return "-" if v is None else f"${Decimal(v):.{places}f}"
-
-
-def _table(rows: list[list], headers: list[str]):
-    rows = [[("" if c is None else str(c)) for c in r] for r in rows]
-    widths = [max(len(h), *(len(r[i]) for r in rows)) if rows else len(h) for i, h in enumerate(headers)]
-    click.echo("  ".join(h.ljust(w) for h, w in zip(headers, widths)))
-    for r in rows:
-        click.echo("  ".join(c.ljust(w) for c, w in zip(r, widths)))
+from .cli_common import Ctx, _duration, _fmt_money, _fmt_stop, _table
+from .cli_money import _guard_cost, extend, price, still_billing
+from .models import Instance, InstanceSpec, Kind, Status, to_jsonable
+from .providers import available
+from .providers.base import ProviderError
 
 
 class PodctlGroup(click.Group):
@@ -76,10 +43,14 @@ class PodctlGroup(click.Group):
 @click.option("-v", "--verbose", count=True)
 @click.version_option(__version__)
 @click.pass_context
-def main(ctx, provider, as_json, config_path, verbose):
+def main(ctx: click.Context, provider: str | None, as_json: bool, config_path: Path | None, verbose: int) -> None:
     """Rent and drive cloud compute from one CLI."""
     logging.basicConfig(level=[logging.WARNING, logging.INFO, logging.DEBUG][min(verbose, 2)], format="%(message)s")
     ctx.obj = Ctx(provider, as_json, config_path)
+
+
+main.add_command(price)
+main.add_command(extend)
 
 
 # ---------------------------------------------------------------- read -----
@@ -154,7 +125,7 @@ def balance(o: Ctx):
 
 
 # --------------------------------------------------------------- write -----
-def _spec_options(f):
+def _spec_options(f: Callable[..., Any]) -> Callable[..., Any]:
     opts = [
         click.option("--shape", required=True, help="Shape id from `podctl shapes`."),
         click.option("--image", default=None, help="Container image (default: provider's default_image)."),
@@ -174,6 +145,8 @@ def _spec_options(f):
         click.option("--volume", "volume", multiple=True, metavar="ID[:PATH]",
                      help="Attach a network volume by id or name (default path /workspace). Repeatable. "
                           "Default: default_volumes from config; --volume none to skip."),
+        click.option("--allow-unknown-price", is_flag=True,
+                     help="Create it even if max_cost_per_hr is set and the price can't be checked."),
         click.option("-y", "--yes", is_flag=True, help="Don't ask for confirmation."),
     ]
     for opt in reversed(opts):
@@ -189,30 +162,9 @@ def _key_paths(o: Ctx, ssh_key: Path | None) -> tuple[Path, Path]:
     return priv, pub
 
 
-def _fmt_stop(at, short: bool = False) -> str:
-    """Auto-stop time in local time plus how far away it is."""
-    if at is None:
-        return "-" if short else "never"
-    from datetime import datetime, timezone
-    left = (at - datetime.now(timezone.utc)).total_seconds()
-    rel = "overdue" if left < 0 else (f"{left / 3600:.1f}h" if left >= 3600 else f"{left / 60:.0f}m")
-    local = at.astimezone()
-    return f"{local:%H:%M} ({rel})" if short else f"{local:%Y-%m-%d %H:%M %Z} (in {rel})"
-
-
 def _runtime(o: Ctx, flag: str | None) -> int | None:
     """--max-runtime if given, else config default_max_runtime, else no auto-stop."""
     return _duration(flag if flag is not None else str(o.setting("default_max_runtime", "0")))
-
-
-def _duration(s: str | None) -> int | None:
-    if s is None or s.lower() in ("0", "", "none", "never", "off"):
-        return None
-    mult = {"s": 1, "m": 60, "h": 3600, "d": 86400}
-    try:
-        return int(float(s[:-1]) * mult[s[-1]]) if s[-1] in mult else int(s)
-    except (ValueError, KeyError):
-        raise click.BadParameter(f"bad duration {s!r}; use e.g. 90s, 30m, 2h") from None
 
 
 def _build_spec(o: Ctx, *, shape, image, name, disk_gb, env, spot, region, ssh_key, bootstrap_ssh,
@@ -239,49 +191,26 @@ def _build_spec(o: Ctx, *, shape, image, name, disk_gb, env, spot, region, ssh_k
     )
 
 
-def _guard_cost(o: Ctx, spec: InstanceSpec, yes: bool, what: str):
-    """Show price, enforce max_cost_per_hr, ask before spending money."""
-    shape = o.provider.find_shape(spec.shape)
-    price = None
-    if shape:
-        price = shape.spot_price_per_hr if spec.spot else shape.price_per_hr
-    limit = o.setting("max_cost_per_hr")
-    if limit is not None and price is not None and price > Decimal(str(limit)):
-        raise click.ClickException(f"{spec.shape} costs ${price}/hr > max_cost_per_hr ${limit} (config)")
-    msg = f"{what} {spec.shape} [{spec.image}] on {o.provider_name} at {_fmt_money(price)}/hr"
-    if shape is None:
-        msg += "  (shape not in catalogue; price unknown)"
-    if spec.max_runtime_s:
-        from datetime import datetime, timedelta, timezone
-        at = datetime.now(timezone.utc) + timedelta(seconds=spec.max_runtime_s)
-        msg += f"\n  auto-stop: {_fmt_stop(at)}; stopping wipes everything outside your volume"
-    else:
-        msg += "\n  auto-stop: never; billed until you `podctl destroy` it"
-    if not yes:
-        click.confirm(msg + "?", abort=True, err=True)
-    else:
-        click.echo(msg, err=True)
-
-
 @main.command()
 @_spec_options
 @click.option("--wait/--no-wait", default=True, show_default=True, help="Wait until running.")
 @click.pass_obj
-def create(o: Ctx, wait, yes, **kw):
+def create(o: Ctx, wait: bool, yes: bool, allow_unknown_price: bool, **kw: Any) -> None:
     """Create an instance (asks before spending money)."""
     spec = _build_spec(o, **kw)
-    _guard_cost(o, spec, yes, "create")
+    _guard_cost(o, spec, yes, "create", allow_unknown=allow_unknown_price)
     inst = o.provider.create_instance(spec)
     click.echo(f"created {inst.id}", err=True)
     if wait:
         last: list = [None]
 
-        def poll(i):
+        def poll(i: Instance) -> None:
             if i.raw_status != last[0]:
                 click.echo(f"  {i.raw_status}", err=True)
                 last[0] = i.raw_status
 
-        inst = o.provider.wait_until_usable(inst.id, require_ssh=False, on_poll=poll)
+        with still_billing(inst.id):
+            inst = o.provider.wait_until_usable(inst.id, require_ssh=False, on_poll=poll)
     o.emit(inst, lambda: click.echo(f"{inst.id}  {inst.status.value}  "
                                     f"ssh: {inst.ssh.user}@{inst.ssh.host} -p {inst.ssh.port}" if inst.ssh else inst.id))
 
@@ -304,72 +233,6 @@ def destroy(o: Ctx, instance_ids: tuple[str, ...], yes: bool) -> None:
             forget(iid)
         except OSError as e:  # the pod is gone, which is what matters
             click.secho(f"warning: couldn't drop {iid} from the local model list: {e}", fg="yellow", err=True)
-
-
-@main.command()
-@click.argument("instance_id")
-@click.argument("duration", required=False)
-@click.option("--never", is_flag=True, help="Remove the auto-stop entirely.")
-@click.option("-y", "--yes", is_flag=True)
-@click.pass_obj
-def extend(o: Ctx, instance_id, duration, never, yes):
-    """Push a running instance's auto-stop (--max-runtime) back by DURATION.
-
-        podctl extend ID          # show current auto-stop and cost so far
-        podctl extend ID 2h       # +2h on top of the current stop time
-        podctl extend ID --never  # remove the auto-stop
-    """
-    from datetime import datetime, timedelta, timezone
-    i = o.provider.get_instance(instance_id)
-    now = datetime.now(timezone.utc)
-    rate = i.cost_per_hr or Decimal(0)
-    started = _parse_iso(i.extra.get("startedAt")) or i.created_at or now
-
-    def hours(a, b):
-        return Decimal(str(max((b - a).total_seconds(), 0) / 3600))
-
-    def report(inst, label):
-        click.echo(f"{instance_id} ({inst.shape}, {_fmt_money(rate)}/hr): {label}")
-        click.echo(f"  running since:  {started.astimezone():%Y-%m-%d %H:%M} "
-                   f"({hours(started, now):.1f}h, {_fmt_money(rate * hours(started, now), 2)} so far)")
-        if inst.stop_at:
-            click.echo(f"  auto-stop:      {_fmt_stop(inst.stop_at)}")
-            click.echo(f"  total if it runs to auto-stop: {hours(started, inst.stop_at):.1f}h, "
-                       f"{_fmt_money(rate * hours(started, inst.stop_at), 2)}")
-        else:
-            click.echo("  auto-stop:      never; billed until you `podctl destroy` it")
-        click.echo("  (compute only; volume storage is billed separately)")
-
-    if never:
-        if not yes:
-            click.confirm(f"remove auto-stop from {instance_id}? It will bill {_fmt_money(rate)}/hr "
-                          "until you destroy it", abort=True, err=True)
-        report(o.provider.set_auto_stop(instance_id, None), "auto-stop removed")
-        return
-    if duration is None:
-        report(i, "current")
-        return
-    secs = _duration(duration)
-    if not secs:
-        raise click.BadParameter("give a positive duration like 30m or 2h (or --never)")
-    base = i.stop_at if i.stop_at and i.stop_at > now else now  # no/overdue stop: count from now
-    new_stop = base + timedelta(seconds=secs)
-    add_cost = rate * hours(base, new_stop)
-    msg = (f"extend {instance_id} by {secs / 3600:g}h: auto-stop {_fmt_stop(i.stop_at, short=True)} -> "
-           f"{_fmt_stop(new_stop, short=True)}, +{_fmt_money(add_cost, 2)}")
-    if not yes:
-        click.confirm(msg + "?", abort=True, err=True)
-    report(o.provider.set_auto_stop(instance_id, new_stop), f"extended by {secs / 3600:g}h (+{_fmt_money(add_cost, 2)})")
-
-
-def _parse_iso(v):
-    from datetime import datetime
-    if not v:
-        return None
-    try:
-        return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
-    except ValueError:
-        return None
 
 
 @main.command()
@@ -426,25 +289,32 @@ def exec_cmd(o: Ctx, instance_id: str, command: tuple[str, ...], ssh_key: Path |
 @_spec_options
 @click.option("--upload", type=click.Path(exists=True, file_okay=False, path_type=Path),
               help="Local dir copied to /workspace/job before running.")
-@click.option("--download", nargs=2, type=(str, click.Path(path_type=Path)), metavar="REMOTE LOCAL",
-              help="Fetch REMOTE (relative to /workspace/job) into LOCAL dir afterwards.")
+@click.option("--download", "downloads", nargs=2, type=(str, click.Path(path_type=Path)), metavar="REMOTE LOCAL",
+              multiple=True, help="Fetch REMOTE (relative to /workspace/job) into LOCAL dir afterwards. Repeatable.")
 @click.option("--keep", is_flag=True, help="Don't destroy the instance afterwards.")
+@click.option("--events", "events_path", type=click.Path(dir_okay=False, path_type=Path),
+              help="Append progress as JSON lines to this file (for programs; see the README).")
 @click.argument("command", nargs=-1, required=True, type=click.UNPROCESSED)
 @click.pass_obj
-def run(o: Ctx, command, upload, download, keep, yes, **kw):
+def run(o: Ctx, command: tuple[str, ...], upload: Path | None, downloads: tuple[tuple[str, Path], ...], keep: bool,
+        yes: bool, allow_unknown_price: bool, events_path: Path | None, **kw: Any) -> None:
     """One-shot: create, run COMMAND over ssh, (fetch results), destroy.
 
         podctl run --shape cpu3c-2-4 -- 'nproc && python3 -c "print(2**100)"'
     """
     from . import workload
-    priv, _ = _key_paths(o, kw.get("ssh_key"))
-    if kw.get("max_runtime") is None:
-        kw["max_runtime"] = "2h"  # dead-man's switch if this process dies before cleanup
-    spec = _build_spec(o, **kw)
-    _guard_cost(o, spec, yes, "run on")
-    rc = workload.run(o.provider, spec, " ".join(command), key_path=priv, upload=upload,
-                      download=download, keep=keep, say=lambda m: click.echo(m, err=True))
-    sys.exit(rc)
+    from .events import EventLog, record
+
+    def body(events: EventLog) -> int:
+        priv, _ = _key_paths(o, kw.get("ssh_key"))
+        if kw.get("max_runtime") is None:
+            kw["max_runtime"] = "2h"  # dead-man's switch if this process dies before cleanup
+        spec = _build_spec(o, **kw)
+        _guard_cost(o, spec, yes, "run on", allow_unknown=allow_unknown_price)
+        return workload.run(o.provider, spec, " ".join(command), key_path=priv, upload=upload, downloads=downloads,
+                            keep=keep, say=lambda m: click.echo(m, err=True), events=events)
+
+    sys.exit(record(events_path, body))
 
 
 # --------------------------------------------------------------- models ----
@@ -485,13 +355,16 @@ def model_list(o: Ctx):
 @click.option("--public", is_flag=True, help="Also expose the API via the provider's HTTPS proxy (API-key protected).")
 @click.option("--max-runtime", default=None, metavar="DURATION",
               help="Auto-stop after DURATION (0 = never). Default: default_max_runtime from config, else never.")
-@click.option("--max-price", type=float, help="Max $/hr for --shape auto.")
+@click.option("--max-price", type=float, help="Max $/hr, also for pinned and explicit shapes.")
+@click.option("--allow-unknown-price", is_flag=True, help="Go ahead even if a limit is set and the price can't be checked.")
 @click.option("--no-follow", is_flag=True, help="Return after creating; don't stream boot progress.")
 @click.option("--ssh-key", type=click.Path(path_type=Path))
 @click.option("-y", "--yes", is_flag=True)
 @click.pass_obj
-def model_up(o: Ctx, name, shape, vram, parallel, context, engine_args, revision, volume, public, max_runtime, max_price,
-             no_follow, ssh_key, yes):
+def model_up(o: Ctx, name: str, shape: str, vram: int | None, parallel: int | None, context: int | None,
+             engine_args: tuple[str, ...], revision: str | None, volume: tuple[str, ...], public: bool,
+             max_runtime: str | None, max_price: float | None, allow_unknown_price: bool, no_follow: bool,
+             ssh_key: Path | None, yes: bool) -> None:
     """Start a fresh GPU pod that downloads NAME to the volume (once) and serves it.
 
         podctl model up glimmer
@@ -505,11 +378,12 @@ def model_up(o: Ctx, name, shape, vram, parallel, context, engine_args, revision
     p = o.provider
     preset = serve.preset_for(name, vram_gb=vram, extra_args=list(engine_args),
                               parallel=parallel, context=context)
-    shape_id, n = serve.resolve_shape(p, preset, shape,
-                                      Decimal(str(max_price)) if max_price else None)
+    limit = Decimal(str(max_price)) if max_price is not None else None
+    shape_id, n = serve.resolve_shape(p, preset, shape, limit)
     priv, pub = _key_paths(o, ssh_key)
-    vols = volume or tuple(o.setting("default_volumes", []))
-    vols = [] if vols == ("none",) else [(v.split(":", 1)[0], v.split(":", 1)[1] if ":" in v else "/workspace") for v in vols]
+    wanted = volume or tuple(o.setting("default_volumes", []))
+    vols = [] if wanted == ("none",) else [(v.split(":", 1)[0], v.split(":", 1)[1] if ":" in v else "/workspace")
+                                           for v in wanted]
     if not vols:
         click.secho("warning: no volume; the model downloads to container disk and is lost on destroy", fg="yellow", err=True)
     api_key = serve.new_api_key() if public else None
@@ -517,29 +391,29 @@ def model_up(o: Ctx, name, shape, vram, parallel, context, engine_args, revision
         preset, shape_id, n, ssh_public_key=pub.read_text().strip(), volumes=vols, public=public,
         api_key=api_key, hf_token=serve.hf_token(p), revision=revision, max_runtime_s=_runtime(o, max_runtime))
     click.echo(f"model {preset.key}: {preset.repo} -> {serve.MODELS_ROOT}/{preset.repo}", err=True)
-    _guard_cost(o, spec, yes, "serve on")
+    _guard_cost(o, spec, yes, "serve on", allow_unknown=allow_unknown_price, max_price=limit)
     inst = p.create_instance(spec)
-    serve.remember(inst.id, model=preset.key, repo=preset.repo, served_name=preset.served_name,
-                   api_key=api_key, public=public, **sizing.configured(preset.engine, preset.args))
     click.echo(f"created {inst.id}", err=True)
-    if no_follow:
-        click.echo(f"follow with: podctl model status {inst.id}", err=True)
-        return
-    seen: list = [None]
+    with still_billing(inst.id):  # an API key we fail to save, a boot timeout, Ctrl-C: always say what it costs
+        serve.remember(inst.id, model=preset.key, repo=preset.repo, served_name=preset.served_name,
+                       api_key=api_key, public=public, **sizing.configured(preset.engine, preset.args))
+        if no_follow:
+            click.echo(f"follow with: podctl model status {inst.id}", err=True)
+            return
+        seen: list = [None]
 
-    def poll(i):
-        if i.raw_status != seen[0]:
-            click.echo(f"  pod: {i.raw_status}", err=True)
-            seen[0] = i.raw_status
+        def poll(i: Instance) -> None:
+            if i.raw_status != seen[0]:
+                click.echo(f"  pod: {i.raw_status}", err=True)
+                seen[0] = i.raw_status
 
-    inst = p.wait_until_usable(inst.id, require_ssh=True, timeout=1800, on_poll=poll)
-    t = SSHTarget.from_instance(inst, priv)
-    wait_for_ssh(t, timeout=600)
-    final = serve.follow_boot(t, timeout=4 * 3600, say=lambda m: click.echo(m, err=True))
-    if final != "ready":
-        raise click.ClickException(f"{inst.id}: {final}. Pod left running for debugging: "
-                                   f"podctl model logs {inst.id} / podctl destroy {inst.id}")
-    _print_endpoints(o, inst)
+        inst = p.wait_until_usable(inst.id, require_ssh=True, timeout=1800, on_poll=poll)
+        t = SSHTarget.from_instance(inst, priv)
+        wait_for_ssh(t, timeout=600)
+        final = serve.follow_boot(t, timeout=4 * 3600, say=lambda m: click.echo(m, err=True))
+        if final != "ready":
+            raise click.ClickException(f"{inst.id}: {final}. See what happened with: podctl model logs {inst.id}")
+        _print_endpoints(o, inst)
 
 
 def _print_endpoints(o: Ctx, inst):

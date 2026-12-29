@@ -8,8 +8,10 @@ and register it either with ``@register`` (in-tree) or via the
 from __future__ import annotations
 
 import time
+import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any, ClassVar
 
 from ..credentials import CredentialResolver, Scope, Secret
@@ -25,6 +27,15 @@ class ProviderError(RuntimeError):
 
 class NotFound(ProviderError):
     pass
+
+
+class OutcomeUnknown(ProviderError):
+    """The request may or may not have taken effect: it timed out, the connection
+    dropped, or the answer made no sense."""
+
+
+def unique_name() -> str:
+    return f"podctl-{uuid.uuid4().hex[:12]}"
 
 
 class Provider(ABC):
@@ -67,6 +78,27 @@ class Provider(ABC):
     def set_auto_stop(self, instance_id: str, at) -> Instance:
         """Set (datetime) or clear (None) the provider-side auto-stop time."""
         raise NotImplementedError(f"{self.name} does not support auto-stop")
+
+    # -- finding a pod whose create call went wrong -------------------------
+    lookup_delay: ClassVar[float] = 2.0  # seconds between lookups by name
+
+    def find_by_name(self, name: str) -> list[Instance]:
+        return [i for i in self.list_instances() if i.name == name and i.status is not Status.TERMINATED]
+
+    def recover_create(self, name: str, since: datetime, *, tries: int = 3) -> Instance | None:
+        """The pod a failed create call made after all: exactly one pod called ``name``
+        that isn't older than the call (two minutes of clock skew allowed)."""
+        for attempt in range(tries):
+            if attempt:
+                time.sleep(self.lookup_delay)
+            try:
+                hits = self.find_by_name(name)
+            except ProviderError:
+                continue
+            hits = [i for i in hits if i.created_at is None or i.created_at >= since - timedelta(minutes=2)]
+            if hits:
+                return hits[0] if len(hits) == 1 else None
+        return None
 
     # -- helpers (generic, override if the provider has something better) --
     def find_shape(self, shape_id: str) -> Shape | None:

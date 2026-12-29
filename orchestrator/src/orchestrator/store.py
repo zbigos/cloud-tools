@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from .cpu import CPUJobSpec
 from .db_schema import init_db
@@ -277,6 +277,9 @@ class JobStore:
         if not job.is_terminal:
             raise ValueError(f"job {job_id} is {job.status.value}, not terminal; "
                              "only terminal jobs can be requeued")
+        if job.kind is JobKind.CPU and job.parent_job_id and self.get_job(job.parent_job_id).kind is JobKind.ML:
+            raise ValueError(f"job {job_id} was started by an agent and its uploaded files are gone, so it "
+                             "can't run again; let the agent start a new one")
         with self._connect() as conn:
             conn.execute(
                 "UPDATE jobs SET status = ?, error = NULL, exit_code = NULL, "
@@ -337,13 +340,15 @@ class JobStore:
         started = job.started_at or (now if status not in (JobStatus.QUEUED, JobStatus.CANCELLED) else None)
         finished = now if status in TERMINAL_STATUSES else job.finished_at
         with self._connect() as conn:
-            conn.execute(
+            changed = conn.execute(
                 "UPDATE jobs SET status=?, progress_pct=?, error=COALESCE(?, error), "
                 "exit_code=COALESCE(?, exit_code), started_at=?, finished_at=?, updated_at=? "
-                "WHERE id=?",
-                (status.value, progress_pct if progress_pct is not None else job.progress_pct,
-                 error, exit_code, _iso(started), _iso(finished), _iso(now), job_id))
+                "WHERE id=? AND status=?",
+                (status.value, progress_pct if progress_pct is not None else job.progress_pct, error,
+                 exit_code, _iso(started), _iso(finished), _iso(now), job_id, job.status.value)).rowcount
             conn.commit()
+        if not changed:  # someone else moved it since we looked, e.g. cancelled it
+            raise InvalidTransitionError(f"job {job_id}: no longer {job.status.value}, can't move to {status.value}")
         return self.get_job(job_id)
 
     def set_progress(self, job_id: str, progress_pct: float) -> Job:
@@ -379,25 +384,20 @@ class JobStore:
             conn.commit()
         return self.get_job(job_id)
 
-    def set_max_turns(self, job_id: str, max_turns: int | None) -> Job:
-        """Change an ML job's turn budget (``None`` = unlimited).
-
-        The agent runtime re-reads the spec each turn, so this takes
-        effect on a job that is already running.
-        """
-        import dataclasses
-
-        from .ml import MLJobSpec
-
+    def change_ml_spec(self, job_id: str, change: Callable[[MLJobSpec], MLJobSpec]) -> Job:
+        """Edit an ML job's spec. The daemon re-reads it, so this works on a running job too."""
         job = self.get_job(job_id)
         if not isinstance(job.spec, MLJobSpec):
-            raise ValueError(f"job {job_id} is a {job.kind.value} job; max_turns is ML-only")
-        updated = dataclasses.replace(job.spec, max_turns=max_turns)
+            raise ValueError(f"job {job_id} is a {job.kind.value} job; only ML jobs have these limits")
         with self._connect() as conn:
             conn.execute("UPDATE jobs SET spec_json=?, updated_at=? WHERE id=?",
-                         (updated.to_json(), _iso(_now()), job_id))
+                         (change(job.spec).to_json(), _iso(_now()), job_id))
             conn.commit()
         return self.get_job(job_id)
+
+    def set_max_turns(self, job_id: str, max_turns: int | None) -> Job:
+        """Change an ML job's turn limit (``None`` = unlimited)."""
+        return self.change_ml_spec(job_id, lambda spec: replace(spec, max_turns=max_turns))
 
     def attach_instance(self, job_id: str, instance_id: str, *,
                         provider: str, shape: str | None = None) -> Job:

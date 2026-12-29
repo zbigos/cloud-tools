@@ -14,7 +14,6 @@ pods:write (write key).
 from __future__ import annotations
 
 import logging
-import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
@@ -23,7 +22,7 @@ from ..credentials import Scope
 from ..http import HTTPClient
 from ..models import Balance, Instance, InstanceSpec, Kind, Shape, SSHInfo, Status
 from . import register
-from .base import NotFound, Provider, ProviderError
+from .base import NotFound, OutcomeUnknown, Provider, ProviderError, unique_name
 
 log = logging.getLogger(__name__)
 
@@ -195,7 +194,7 @@ class RunPodProvider(Provider):
         if spec.spot:
             raise ProviderError("runpod v2 API has no spot/interruptible pods")
         body: dict[str, Any] = {
-            "name": spec.name or f"podctl-{uuid.uuid4().hex[:8]}",
+            "name": spec.name or unique_name(),
             "image": spec.image,
             "cloud": spec.provider_options.get("cloud", self.cloud),
             "disk": spec.disk_gb,
@@ -312,9 +311,17 @@ class RunPodProvider(Provider):
                 self.list_shapes()
             except ProviderError:
                 pass
-        res = self._write("POST", "/pods", self.build_create_body(spec))
-        if not isinstance(res, dict) or "id" not in res:
-            raise ProviderError(f"unexpected create response: {str(res)[:300]}")
+        spec.name = spec.name or unique_name()  # known before the call, so a lost answer can be looked up
+        since = datetime.now(timezone.utc)
+        try:
+            res = self._write("POST", "/pods", self.build_create_body(spec))
+            if not isinstance(res, dict) or "id" not in res:
+                raise OutcomeUnknown(f"unexpected create response: {str(res)[:300]}")
+        except OutcomeUnknown:
+            if (found := self.recover_create(spec.name, since)) is None:
+                raise
+            log.warning("the create call failed but pod %s exists; carrying on with it", found.id)
+            return found
         return self._to_instance(res)
 
     def destroy_instance(self, instance_id: str) -> None:

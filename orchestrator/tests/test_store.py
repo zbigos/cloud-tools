@@ -4,6 +4,7 @@ import sqlite3
 import pytest
 
 from orchestrator import (
+    SCHEMA_VERSION,
     ArtifactKind, ChatMessage, CPUJobSpec, InvalidTransitionError, JobKind,
     JobNotFoundError, JobStatus, LifetimeMode, MLContext, MLJobSpec, JobStore,
     PodSpec, PodStatus, default_db_path,
@@ -86,7 +87,7 @@ def test_set_max_turns_on_ml_job(store):
     assert store.get_job(job.id).spec.max_turns == 200
     assert store.set_max_turns(job.id, None).spec.max_turns is None
     cpu = store.create_job(cpu_spec(), owner_id="user:zbign")
-    with pytest.raises(ValueError, match="ML-only"):
+    with pytest.raises(ValueError, match="only ML jobs"):
         store.set_max_turns(cpu.id, 10)
 
 
@@ -174,12 +175,12 @@ def test_persistence_and_schema_version(tmp_path):
     path = tmp_path / "jobs.db"
     JobStore(path).create_job(cpu_spec(), owner_id="user:zbign")
     reopened = JobStore(path)
-    assert reopened.schema_version() == "4"
+    assert reopened.schema_version() == SCHEMA_VERSION
     assert len(reopened.list_jobs()) == 1
     assert json.loads(reopened.get_job(reopened.list_jobs()[0].id).spec.to_json())["shape"] == "cpu3c-8"
     with sqlite3.connect(path) as conn:  # the file really is sqlite, and WAL left sidecars only
         assert conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall() \
-            == [("artifacts",), ("jobs",), ("meta",), ("ml_contexts",),
+            == [("artifacts",), ("cpu_runs",), ("jobs",), ("meta",), ("ml_contexts",),
                 ("notifications",), ("pods",)]
 
 

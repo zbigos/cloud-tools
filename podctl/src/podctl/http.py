@@ -10,7 +10,7 @@ import requests
 
 from . import __version__
 from .credentials import Secret
-from .providers.base import NotFound, ProviderError
+from .providers.base import NotFound, OutcomeUnknown, ProviderError
 
 log = logging.getLogger(__name__)
 
@@ -47,7 +47,7 @@ class HTTPClient:
                 else:
                     return self._handle(method, url, r, secret)
             time.sleep(min(2**attempt, 10))
-        raise ProviderError(f"{method} {url}: {type(last_exc).__name__}: {last_exc}") from None
+        raise OutcomeUnknown(f"{method} {url}: {type(last_exc).__name__}: {last_exc}") from None
 
     @staticmethod
     def _handle(method: str, url: str, r: requests.Response, secret: Secret) -> Any:

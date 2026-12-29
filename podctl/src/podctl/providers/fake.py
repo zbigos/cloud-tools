@@ -1,15 +1,21 @@
 """In-memory provider for tests and dry runs. Optionally persists to a JSON file
-(``[providers.fake] state_file = "..."``) so the CLI can be exercised offline."""
+(``[providers.fake] state_file = "..."``) so the CLI can be exercised offline, by several
+processes at once if need be."""
 
 from __future__ import annotations
 
+import fcntl
 import json
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
-from ..credentials import Scope
+from ..credentials import CredentialResolver, Scope
 from ..models import Balance, Instance, InstanceSpec, Kind, Shape, SSHInfo, Status
 from . import register
 from .base import NotFound, Provider, ProviderError
@@ -26,15 +32,29 @@ SHAPES = [
 class FakeProvider(Provider):
     name = "fake"
 
-    def __init__(self, resolver, settings=None):
+    def __init__(self, resolver: CredentialResolver, settings: dict[str, Any] | None = None) -> None:
         super().__init__(resolver, settings)
         self._state_file = Path(self.settings["state_file"]).expanduser() if self.settings.get("state_file") else None
         self._instances: dict[str, Instance] = {}
         self._balance = Decimal(str(self.settings.get("balance", "25.00")))
         self._load()
 
-    def _load(self):
+    @contextmanager
+    def _changing(self) -> Iterator[None]:
+        """Reload, let the caller change the instances, save; one process at a time."""
+        if self._state_file is None:
+            yield
+            return
+        self._state_file.parent.mkdir(parents=True, exist_ok=True)
+        with self._state_file.with_suffix(".lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self._load()
+            yield
+            self._save()
+
+    def _load(self) -> None:
         if self._state_file and self._state_file.exists():
+            self._instances = {}
             for d in json.loads(self._state_file.read_text()):
                 d["status"] = Status(d["status"])
                 d["cost_per_hr"] = Decimal(str(d["cost_per_hr"]))
@@ -43,22 +63,25 @@ class FakeProvider(Provider):
                 d["ssh"] = SSHInfo(**d["ssh"]) if d.get("ssh") else None
                 self._instances[d["id"]] = Instance(**d)
 
-    def _save(self):
+    def _save(self) -> None:
         if self._state_file:
             from ..models import to_jsonable
-            self._state_file.parent.mkdir(parents=True, exist_ok=True)
-            self._state_file.write_text(json.dumps([to_jsonable(i) for i in self._instances.values()]))
+            new = self._state_file.with_suffix(".new")
+            new.write_text(json.dumps([to_jsonable(i) for i in self._instances.values()]))
+            new.replace(self._state_file)
 
     def list_shapes(self, kind=None):
         self.credential(Scope.READ)
         return [s for s in SHAPES if kind is None or s.kind is kind]
 
-    def list_instances(self):
+    def list_instances(self) -> list[Instance]:
         self.credential(Scope.READ)
+        self._load()
         return list(self._instances.values())
 
-    def get_instance(self, instance_id):
+    def get_instance(self, instance_id: str) -> Instance:
         self.credential(Scope.READ)
+        self._load()
         try:
             return self._instances[instance_id]
         except KeyError:
@@ -69,7 +92,7 @@ class FakeProvider(Provider):
         spend = sum((i.cost_per_hr or 0 for i in self._instances.values() if i.status is Status.RUNNING), Decimal(0))
         return Balance("fake", self._balance, spend_per_hr=spend)
 
-    def create_instance(self, spec: InstanceSpec):
+    def create_instance(self, spec: InstanceSpec) -> Instance:
         self.credential(Scope.WRITE)
         shape = next((s for s in SHAPES if s.id == spec.shape), None)
         if shape is None:
@@ -87,20 +110,20 @@ class FakeProvider(Provider):
             ssh=SSHInfo(self.settings["ssh_host"], int(self.settings.get("ssh_port", 22)),
                         self.settings.get("ssh_user", "root")) if self.settings.get("ssh_host") else None,
         )
-        self._instances[iid] = inst
-        self._save()
+        with self._changing():
+            self._instances[iid] = inst
         return inst
 
-    def set_auto_stop(self, instance_id, at):
-        from dataclasses import replace
+    def set_auto_stop(self, instance_id: str, at: datetime | None) -> Instance:
         self.credential(Scope.WRITE)
-        inst = replace(self.get_instance(instance_id), stop_at=at)
-        self._instances[instance_id] = inst
-        self._save()
+        with self._changing():
+            if instance_id not in self._instances:
+                raise NotFound(f"no instance {instance_id}")
+            inst = self._instances[instance_id] = replace(self._instances[instance_id], stop_at=at)
         return inst
 
-    def destroy_instance(self, instance_id):
+    def destroy_instance(self, instance_id: str) -> None:
         self.credential(Scope.WRITE)
-        if self._instances.pop(instance_id, None) is None:
-            raise NotFound(f"no instance {instance_id}")
-        self._save()
+        with self._changing():
+            if self._instances.pop(instance_id, None) is None:
+                raise NotFound(f"no instance {instance_id}")

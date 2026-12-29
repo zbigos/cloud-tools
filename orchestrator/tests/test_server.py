@@ -6,7 +6,9 @@ import urllib.parse
 import pytest
 
 from orchestrator import MLJobSpec, JobStatus, LifetimeMode, JobStore
-from orchestrator.server import DryRunBackend, OrchestratorApp, make_server, render_dashboard
+from orchestrator.formatting import _elapsed, _pretty
+from orchestrator.pages import render_dashboard
+from orchestrator.server import DryRunBackend, OrchestratorApp, make_server
 
 
 @pytest.fixture
@@ -104,7 +106,6 @@ def test_archive_threshold_post(client):
 
 def test_elapsed_formatting():
     from datetime import datetime, timedelta, timezone
-    from orchestrator.server import _elapsed
     start = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
     assert _elapsed(start + timedelta(seconds=45), start) == "45s"
     assert _elapsed(start + timedelta(minutes=12, seconds=3), start) == "12m 03s"
@@ -113,7 +114,6 @@ def test_elapsed_formatting():
 
 
 def test_pretty_decodes_json_escapes_and_indents():
-    from orchestrator.server import _pretty
     pretty = _pretty(r'{"final": "P\u0105czki: \nnext line"}')
     assert "Pączki:" in pretty  # unicode escapes decoded
     assert "\n  \"final\"" in pretty  # indented JSON

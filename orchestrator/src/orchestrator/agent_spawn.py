@@ -19,7 +19,8 @@ from .agent_protocol import truncate
 from .cpu import CPUJobSpec
 from .ml import MLJobSpec
 from .paths import resolve_guest, safe_copy_tree
-from .schema import Job, JobKind, JobStatus
+from .pools import cost_info
+from .schema import Job, JobKind, JobStatus, LifetimeMode
 from .store import JobNotFoundError, JobStore
 
 # MLJobSpec.allowed_tools may use the older short name for spawning.
@@ -109,6 +110,9 @@ def spawn_cpu_job(store: JobStore, workspace: Path, job: Job, args: dict[str, An
         cpu_spec = CPUJobSpec.from_dict(spec_dict)
     except Exception as e:
         return {"error": f"invalid CPUJobSpec: {e}"}
+    if cpu_spec.lifetime is LifetimeMode.NO_TERMINATE:
+        return {"error": "spawn_cpu_job: lifetime no_terminate is only for the operator; your pods "
+                         "are paid from a budget and always end. Leave lifetime out"}
     job_id = uuid.uuid4().hex
     try:
         cpu_spec, skipped = cpu_files.stage_files(cpu_spec, job_id, workspace.parent)
@@ -116,7 +120,8 @@ def spawn_cpu_job(store: JobStore, workspace: Path, job: Job, args: dict[str, An
         return {"error": f"spawn_cpu_job: {e}. Paths must be relative to your workspace "
                          "and stay inside it"}
     child = store.create_job(cpu_spec, owner_id=job.owner_id, parent_job_id=job.id, job_id=job_id)
-    result: dict[str, Any] = {"ok": True, "job_id": child.id, "name": child.name, "status": child.status.value}
+    result: dict[str, Any] = {"ok": True, "job_id": child.id, "name": child.name, "status": child.status.value,
+                              **cost_info(store, child)}
     if skipped:
         result["not_uploaded"] = skipped[:20]
         result["note"] = (f"{len(skipped)} upload entries were left out: only regular files are "
@@ -144,7 +149,7 @@ def job_status(store: JobStore, job: Job, args: dict[str, Any]) -> dict[str, Any
     result = {"job_id": child.id, "name": child.name, "kind": child.kind.value,
               "status": child.status.value, "progress_pct": child.progress_pct,
               "instance_id": child.instance_id, "error": child.error,
-              "waited_s": waited}
+              "waited_s": waited, **cost_info(store, child)}
     if child.kind is JobKind.ML and child.status is JobStatus.SUCCEEDED:
         result["summary"] = truncate(store.get_ml_context(child.id).summary or "", MAX_SUMMARY_CHARS)
     return result

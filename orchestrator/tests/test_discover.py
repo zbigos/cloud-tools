@@ -1,7 +1,9 @@
 import json
 import subprocess
 
-from orchestrator.discover import discover_pods, parse_ls
+import pytest
+
+from orchestrator.discover import DiscoveryError, discover_pods, parse_ls
 
 PAYLOAD = {"instances": [
     {"id": "abc123", "name": "podctl-glimmer-1.5", "status": "running",
@@ -34,8 +36,15 @@ def test_discover_pods_uses_runner(tmp_path):
     assert len(pods) == 2 and pods[0].model == "glimmer-1.5"
 
 
-def test_discover_pods_swallows_failures():
-    def boom(*args, **kwargs):
-        raise FileNotFoundError("no podctl")
+@pytest.mark.parametrize("answer", [subprocess.CompletedProcess([], 2, "", "403 forbidden"),
+                                    subprocess.CompletedProcess([], 0, "not json", ""),
+                                    FileNotFoundError("no podctl"), subprocess.TimeoutExpired("podctl", 60)])
+def test_a_failed_ls_is_an_error_not_an_empty_list(
+        answer: subprocess.CompletedProcess[str] | Exception) -> None:
+    def runner(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
-    assert discover_pods(runner=boom) == []
+    with pytest.raises(DiscoveryError):
+        discover_pods(runner=runner)

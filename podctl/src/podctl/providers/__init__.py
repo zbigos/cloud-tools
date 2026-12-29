@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from importlib.metadata import entry_points
 
-from .base import NotFound, Provider, ProviderError
+from .base import NotFound, OutcomeUnknown, Provider, ProviderError
 
 _REGISTRY: dict[str, type[Provider]] = {}
 
@@ -40,4 +40,4 @@ def get_provider_class(name: str) -> type[Provider]:
     return provs[name]
 
 
-__all__ = ["Provider", "ProviderError", "NotFound", "register", "available", "get_provider_class"]
+__all__ = ["Provider", "ProviderError", "NotFound", "OutcomeUnknown", "register", "available", "get_provider_class"]

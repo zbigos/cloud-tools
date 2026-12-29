@@ -23,6 +23,7 @@ The tests that need a real `sshd` also need root, and the `shellcheck` one needs
 | `test_state.py` | `serve.json` survives parallel writers and damage |
 | `test_runpod.py` | the RunPod client against mocked HTTP |
 | `test_presets.py` | presets and overriding their sizing |
+| `test_abliterated_presets.py` | the abliterated presets differ from `glimmer-1.5` only in the weights |
 | `test_gpu_shapes.py` | picking a GPU |
 | `test_pod_spec.py` | the pod `model up` asks for |
 | `test_boot_script.py` | the pod scripts, run locally with fake engines |

@@ -127,7 +127,7 @@ pairs get reused.
 ## Serving models (vLLM or llama.cpp on GPU pods)
 
 ```bash
-podctl model list                       # presets: glimmer, glimmer-fp8, glimmer-1.5, glimmer-1.5-{720kctx,1.8Mctx,8.7Mctx,18.2Mctx,37.2Mctx}, glm-5.2-fp8 (+ hf:<org>/<repo>)
+podctl model list                       # presets: glimmer, glimmer-fp8, glimmer-1.5, glimmer-1.5-{720kctx,1.8Mctx,8.7Mctx,18.2Mctx,37.2Mctx}, glimmer-1.5-abliterated, glimmer-1.5-abliterated-{720kctx,1.8Mctx}, glm-5.2-fp8 (+ hf:<org>/<repo>)
 podctl model up glimmer                 # cheapest available GPU that fits, single GPU preferred
 podctl model ask <id> "hello"           # one request, via ssh (no tunnel)
 podctl model tunnel <id>                # http://localhost:8000/v1 for any OpenAI client
@@ -187,6 +187,11 @@ L40S figure is measured; the rest are extrapolations of that KV rate, and the
 multi-GPU tiers are experimental. For rent-and-kill job runs, add
 `--max-runtime 30m` (provider-side auto-stop) and `podctl destroy <id>` when done;
 prompt cache is in host RAM, so it does not survive the pod.
+
+`glimmer-1.5-abliterated` and its `720kctx` and `1.8Mctx` tiers are `glimmer-1.5` with refusals
+removed (`mrfakename/Muse-Glimmer-1.5-30B-abliterated-GGUF`, a community edit). Only the main model
+file differs: the vision projector, draft model, flags and sizing are the same. Not run on a real
+pod yet.
 
 ## Use it with Claude Code
 

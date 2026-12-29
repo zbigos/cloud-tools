@@ -43,6 +43,22 @@ def test_image_pool_slots_evict_and_wire(tmp_path: Path) -> None:
     assert store.get_ml_context(job.id).state["image_pool"] == [None] * 10
 
 
+def test_an_image_read_twice_is_sent_once(tmp_path: Path) -> None:
+    """Else the pool caps nothing, and long runs hit the server's size limit."""
+    read = [json.dumps({"tool": "read_image", "args": {"path": "a.jpg", "slot": slot}}) for slot in (1, 2)]
+    evict = json.dumps({"tool": "evict_image", "args": {"all": True}})
+    store, _, runtime = scripted_runtime(tmp_path, [read[0], evict, *read, json.dumps({"final": "seen"})])
+    job = store.create_job(MLJobSpec(prompt="look", model="glimmer-1.5"), owner_id="operator")
+    ws = tmp_path / "agents" / job.id / "workspace"
+    ws.mkdir(parents=True)
+    save_image(ws / "a.jpg")
+    assert runtime.run(job.id).status is JobStatus.SUCCEEDED
+    history = store.get_ml_context(job.id).messages
+    assert sum(len(m.images) for m in history) == 3
+    sent = [len(m.images) for m in wire_messages(store, job, ws, history) if m.content.startswith("[image: a.jpg]")]
+    assert sent == [0, 0, 1]
+
+
 def test_image_pool_full_and_slot_conflict(tmp_path: Path) -> None:
     store = JobStore(tmp_path / "jobs.db")
     replies = []

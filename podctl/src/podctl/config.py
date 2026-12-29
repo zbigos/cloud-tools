@@ -34,6 +34,10 @@ from .credentials import (
     Scope,
 )
 
+class ConfigError(ValueError):
+    """The config file that was asked for doesn't exist."""
+
+
 _SECRETISH = re.compile(r"(api_?key|token|secret|password)$", re.I)
 
 
@@ -56,10 +60,18 @@ class Config:
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Config":
-        """Read ``path`` or the default path; a missing file is fine.
-        Raises CredentialError if the file contains a key, and tomllib.TOMLDecodeError if it is not TOML."""
+        """Read ``path`` or the default path.
+
+        No file at the default place is fine. One named by ``path`` or ``$PODCTL_CONFIG`` must
+        exist: going on without it would drop limits such as ``max_cost_per_hr``. Raises
+        ConfigError if it doesn't, CredentialError if the file contains a key, and
+        tomllib.TOMLDecodeError if it is not TOML.
+        """
+        named = path is not None or bool(os.environ.get("PODCTL_CONFIG"))
         path = path or default_path()
         if not path.exists():
+            if named:
+                raise ConfigError(f"no config file at {path}")
             return cls(path=path)
         data = tomllib.loads(path.read_text())
         _reject_inline_secrets(data, path)

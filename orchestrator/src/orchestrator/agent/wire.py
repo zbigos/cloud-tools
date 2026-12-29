@@ -28,18 +28,21 @@ def wire_messages(store: JobStore, job: Job, workspace: Path,
     read stayed in the prompt forever -- a 35-image run reached a
     ~16MB request body, which the server rejects (413). The agent
     re-reads with ``read_image`` if it needs to look at an older
-    image again.
+    image again. An image that was read more than once is sent
+    once, at its latest place, or the pool would be no cap at all.
     """
     pooled = {entry["path"] for entry in load_pool(store, job) if isinstance(entry, dict) and entry}
+    latest = {image["path"]: at for at, message in enumerate(messages)
+              for image in message.images if "path" in image}
     out: list[ChatMessage] = []
-    for message in messages:
+    for at, message in enumerate(messages):
         if not message.images:
             out.append(message)
             continue
         images: list[dict[str, Any]] = []
         for image in message.images:
-            if "path" in image and image["path"] not in pooled:
-                continue  # evicted from the pool: marker text only
+            if "path" in image and (image["path"] not in pooled or latest[image["path"]] != at):
+                continue  # evicted, or shown again further down: marker text only
             if "path" in image:
                 # Resolve again: the agent may have replaced the file with a symlink.
                 try:

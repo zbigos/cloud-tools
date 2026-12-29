@@ -21,7 +21,7 @@ HI = [ChatMessage("user", "hi")]
 class Server:
     """Stands in for urlopen: raises or returns the scripted answers in turn."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, *answers: Exception | dict[str, Any],
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *answers: Exception | bytes | dict[str, Any],
                  usage: dict[str, int] | None = None) -> None:
         self.answers = list(answers)
         self.usage = usage
@@ -35,6 +35,8 @@ class Server:
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
+        if isinstance(answer, bytes):
+            return io.BytesIO(answer)
         return io.BytesIO(json.dumps({"choices": [{"message": answer}], "usage": self.usage}).encode())
 
 
@@ -52,6 +54,14 @@ def test_a_dropped_connection_is_still_tried_three_times(monkeypatch: pytest.Mon
     server = Server(monkeypatch, ConnectionResetError(), ConnectionResetError(), {"content": "ok"})
     assert HttpChatBackend("http://x").complete(HI).content == "ok"
     assert len(server.requests) == 3
+
+
+def test_an_answer_that_is_not_json_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    Server(monkeypatch, b"<html>starting up</html>", {"content": "ok"})
+    assert HttpChatBackend("http://x").complete(HI).content == "ok"
+    Server(monkeypatch, *[b'{"choices": [{"mess'] * 3)
+    with pytest.raises(RuntimeError, match="did not answer with JSON"):
+        HttpChatBackend("http://x").complete(HI)
 
 
 def test_null_content_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:

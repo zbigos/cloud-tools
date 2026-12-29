@@ -10,6 +10,7 @@ from typing import Any
 import click
 
 from .. import __version__
+from ..config import ConfigError
 from ..credentials import CredentialError
 from ..providers.base import ProviderError
 from . import catalog, instances, money, remote
@@ -25,7 +26,7 @@ class PodctlGroup(click.Group):
         """Print a known library error and exit with 2. With ``-vv`` the traceback comes through."""
         try:
             return super().invoke(ctx)
-        except (CredentialError, ProviderError, KeyError, TimeoutError, NotImplementedError) as e:
+        except (ConfigError, CredentialError, ProviderError, KeyError, TimeoutError, NotImplementedError) as e:
             if logging.getLogger().isEnabledFor(logging.DEBUG):
                 raise
             click.secho(f"error: {e}", fg="red", err=True)

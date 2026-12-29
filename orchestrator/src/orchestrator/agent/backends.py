@@ -119,7 +119,7 @@ class HttpChatBackend:
                  job_id: str | None = None) -> BackendReply:
         """Send the conversation, with images as data URIs. Blocks for as long as the model takes.
 
-        A dropped connection or a 5xx is tried three times, a timeout twice. Then, and on
+        A dropped connection, a 5xx or a body that isn't JSON is tried three times, a timeout twice. Then, and on
         a 4xx or an answer without a message, it raises ``RuntimeError``.
         """
         payload: dict[str, Any] = {
@@ -156,6 +156,10 @@ class HttpChatBackend:
                 delay = next(delays, None) if e.code >= 500 else None
                 if delay is None:
                     raise RuntimeError(f"chat backend HTTP {e.code}: {detail}") from e
+            except ValueError as e:  # a proxy's error page, or half an answer
+                delay = next(delays, None)
+                if delay is None:
+                    raise RuntimeError(f"chat backend at {self.base_url} did not answer with JSON: {e}") from e
             except (urllib.error.URLError, http.client.HTTPException, ConnectionError,
                     TimeoutError) as e:
                 timeouts += _is_timeout(e)

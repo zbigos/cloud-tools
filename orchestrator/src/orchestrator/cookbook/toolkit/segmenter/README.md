@@ -23,7 +23,6 @@ into words.
 | `columns.py` | Text columns |
 | `bands.py` | Lines, the default method |
 | `lines.py` | Lines, the older method, for comparison (`--method projection`) |
-| `cluster.py` | A third way to build lines, from groups of strokes. Nothing uses it |
 | `words.py` | Words within a line |
 | `shapes.py` | Shared types. Only for type checkers |
 

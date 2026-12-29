@@ -32,6 +32,9 @@ MODELS: dict[str, ModelInfo] = {
     "glimmer-1.5-8.7Mctx": ModelInfo("glimmer-1.5-8.7Mctx", "gpu:NVIDIA B300 SXM6 AC", 4),
     "glimmer-1.5-18.2Mctx": ModelInfo("glimmer-1.5-18.2Mctx", "gpu:NVIDIA B300 SXM6 AC:2", 8),
     "glimmer-1.5-37.2Mctx": ModelInfo("glimmer-1.5-37.2Mctx", "gpu:NVIDIA B300 SXM6 AC:4", 8),
+    "glimmer-1.5-abliterated": ModelInfo("glimmer-1.5-abliterated", "gpu:NVIDIA A40", 2),
+    "glimmer-1.5-abliterated-720kctx": ModelInfo("glimmer-1.5-abliterated-720kctx", "gpu:NVIDIA L40S", 2),
+    "glimmer-1.5-abliterated-1.8Mctx": ModelInfo("glimmer-1.5-abliterated-1.8Mctx", "gpu:NVIDIA A100 80GB PCIe", 4),
 }
 
 # (substring of the shape id, $/hour). First match wins; :N suffixes are

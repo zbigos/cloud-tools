@@ -16,6 +16,8 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class ModelInfo:
+    """How a model preset is normally served."""
+
     model: str
     shape: str        # default provider shape id
     max_jobs: int     # serving slots (--parallel) a pod serves at once

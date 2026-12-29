@@ -21,7 +21,7 @@ from pathlib import Path
 
 from orchestrator.cpu import CPUJobSpec
 from orchestrator.daemon import InstanceLock
-from orchestrator.executor import PodctlExecutor
+from orchestrator.cpu_jobs.executor import PodctlExecutor
 from orchestrator.server import OrchestratorApp
 from orchestrator.store import JobStore, default_db_path
 
@@ -29,6 +29,7 @@ HERE = Path(__file__).parent
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Queue the band jobs and, unless ``--submit-only`` is given, run them. **Rents real pods.**"""
     submit_only = "--submit-only" in (argv or sys.argv[1:])
     store = JobStore(default_db_path())
     app = OrchestratorApp(store, owner_id="user:zbign", tick_seconds=5.0,

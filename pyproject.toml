@@ -10,7 +10,12 @@ target-version = "py311"
 extend-exclude = ["experiments/raytracer/output"]
 
 [tool.ruff.lint]
-select = ["E9", "F", "B006", "B018", "B904"]
+# D100-D104: a docstring on every public module, class, method and function. ANN: hints in
+# the tests too, which mypy doesn't check.
+select = ["E9", "F", "B006", "B018", "B904", "D100", "D101", "D102", "D103", "D104", "ANN001", "ANN2"]
+
+[tool.ruff.lint.per-file-ignores]
+"*/tests/*" = ["D"]
 
 [tool.mypy]
 ignore_missing_imports = true
@@ -32,31 +37,3 @@ mypy_path = [
 [[tool.mypy.overrides]]
 module = ["cv2.*"]
 follow_imports = "skip"
-
-# Ratchet: modules that do not meet the rules above yet. A module may only leave this
-# list, never join it. New files are typed from the start. Two entries, so that modules
-# that lack only annotations keep every other check:
-# 1. Missing annotations, checked otherwise.
-[[tool.mypy.overrides]]
-module = [
-    "podctl.cli",
-    "podctl.providers.base",
-    "podctl.providers.fake",
-    "podctl.providers.runpod",
-    "podctl.serve",
-    "podctl.tunnel",
-    "podctl.workload",
-]
-disallow_untyped_defs = false
-disallow_incomplete_defs = false
-
-# 2. Existing type errors, not checked at all.
-[[tool.mypy.overrides]]
-module = [
-    "orchestrator.agent",
-    "orchestrator.cli",
-    "orchestrator.cloudctl",
-    "orchestrator.server",
-    "orchestrator.store",
-]
-ignore_errors = true

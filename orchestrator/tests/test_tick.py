@@ -11,12 +11,13 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import pytest
-from agent_helpers import PlainSandbox
+from agent_helpers import FakeSandbox
 
 from orchestrator import ChatMessage, Job, JobStatus, JobStore, MLJobSpec, Pod, PodSpec
-from orchestrator.agent import AgentRuntime, BackendReply
+from orchestrator.agent import AgentRuntime
+from orchestrator.agent.backends import BackendReply
 from orchestrator.heartbeat import TICK_KEY
-from orchestrator.pages import render_dashboard
+from orchestrator.web.pages import render_dashboard
 from orchestrator.server import OrchestratorApp, make_server
 
 
@@ -33,7 +34,7 @@ def port(app: OrchestratorApp) -> Iterator[int]:
     server = make_server(app, port=0)
     threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
     yield server.server_port
-    server._stop.set()  # type: ignore[attr-defined]
+    server.stop_ticking.set()
     server.shutdown()
     server.server_close()
 
@@ -168,7 +169,7 @@ def test_a_parent_waiting_for_its_child_leaves_it_the_slot(app: OrchestratorApp,
             return BackendReply(json.dumps({"tool": "job_status", "args": args}))
 
     app.agent_runtime = AgentRuntime(app.store, app.router, backend=Backend(), transition=app._transition,
-                                     sandbox_factory=PlainSandbox, agents_root=tmp_path / "agents")
+                                     sandbox_factory=FakeSandbox, agents_root=tmp_path / "agents")
     parent = _ml_job(app)
     app.kick_off_pod(model="glimmer-1.5", shape="gpu:X", max_jobs=1)
 

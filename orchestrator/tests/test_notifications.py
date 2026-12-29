@@ -1,31 +1,36 @@
+"""Who is told about which event, and what happens when that fails."""
+
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
 
 import pytest
 
 from orchestrator import CPUJobSpec, JobStore
 from orchestrator.notifications import Channel, Event, Router, Subscriber
 from orchestrator.schema import JobKind
+from orchestrator.server import OrchestratorApp
 
 
 @pytest.fixture
-def store(tmp_path):
+def store(tmp_path: Path) -> JobStore:
     return JobStore(tmp_path / "jobs.db")
 
 
 @pytest.fixture
-def router(store):
+def router(store: JobStore) -> Router:
     return Router(store)
 
 
-def test_emit_records_and_marks_sent_with_no_subscribers(router):
+def test_emit_records_and_marks_sent_with_no_subscribers(router: Router) -> None:
     n = router.emit(Event.JOB_QUEUED, "hello", kind=JobKind.CPU)
     assert n.status == "sent" and n.deliveries == ()
     assert [x.id for x in router.store.list_notifications()] == [n.id]
 
 
-def test_chat_subscriber_appends_jsonl(router, tmp_path):
+def test_chat_subscriber_appends_jsonl(router: Router, tmp_path: Path) -> None:
     target = tmp_path / "chat.jsonl"
     router.add_subscriber(name="chatty", channel=Channel.CHAT, target=str(target))
     router.emit(Event.JOB_STATUS, "job -> running", kind=JobKind.CPU,
@@ -35,7 +40,7 @@ def test_chat_subscriber_appends_jsonl(router, tmp_path):
     assert json.loads(lines[0])["event"] == "job_status"
 
 
-def test_event_and_kind_filters(router, tmp_path):
+def test_event_and_kind_filters(router: Router, tmp_path: Path) -> None:
     target = tmp_path / "chat.jsonl"
     router.add_subscriber(name="cpu-only", channel=Channel.CHAT, target=str(target),
                           events=(Event.JOB_STATUS,), kinds=("cpu",))
@@ -45,7 +50,7 @@ def test_event_and_kind_filters(router, tmp_path):
     assert len(target.read_text().strip().splitlines()) == 1
 
 
-def test_progress_throttled_by_step(router, tmp_path):
+def test_progress_throttled_by_step(router: Router, tmp_path: Path) -> None:
     target = tmp_path / "chat.jsonl"
     router.add_subscriber(name="chatty", channel=Channel.CHAT, target=str(target),
                           min_progress_pct=10)
@@ -58,14 +63,16 @@ def test_progress_throttled_by_step(router, tmp_path):
     assert len(target.read_text().strip().splitlines()) == 2
 
 
-def test_webhook_delivery_and_failure_becomes_partial(router):
-    received = []
+def test_webhook_delivery_and_failure_becomes_partial(router: Router) -> None:
+    received: list[dict[str, Any]] = []
 
     class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
+        def do_POST(self) -> None:
             received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            self.send_response(200); self.end_headers()
-        def log_message(self, *a):
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a: object) -> None:
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -82,7 +89,7 @@ def test_webhook_delivery_and_failure_becomes_partial(router):
     assert {d["ok"] for d in n.deliveries} == {True, False}
 
 
-def test_disabled_subscriber_and_settings_persist(router):
+def test_disabled_subscriber_and_settings_persist(router: Router) -> None:
     sub = router.add_subscriber(name="chatty", channel=Channel.LOG)
     router.set_enabled(sub.id, False)
     assert Router(router.store).subscribers()[0].enabled is False  # re-read from store
@@ -90,7 +97,7 @@ def test_disabled_subscriber_and_settings_persist(router):
     assert router.store.list_notifications()[0].status == "sent"
 
 
-def test_retry_settles_partial_notification(router, tmp_path):
+def test_retry_settles_partial_notification(router: Router, tmp_path: Path) -> None:
     target = tmp_path / "chat.jsonl"
     router.add_subscriber(name="chatty", channel=Channel.CHAT, target=str(target))
     # break the target by using a directory as the file path
@@ -103,15 +110,14 @@ def test_retry_settles_partial_notification(router, tmp_path):
     assert router.retry(n.id).status == "sent"
 
 
-def test_subscriber_validation():
+def test_subscriber_validation() -> None:
     with pytest.raises(ValueError):
         Subscriber(id="x", name="n", channel=Channel.CHAT)  # chat needs a target
     with pytest.raises(ValueError):
         Subscriber(id="x", name="n", channel=Channel.LOG, events=("nope",))
 
 
-def test_cpu_job_creation_emits_queued_via_app(tmp_path):
-    from orchestrator.server import OrchestratorApp
+def test_cpu_job_creation_emits_queued_via_app(tmp_path: Path) -> None:
     app = OrchestratorApp(JobStore(tmp_path / "jobs.db"))
     job = app.create_cpu_job(shape="cpu3m-8", image="python:3.12-slim", command="echo hi")
     notes = app.store.list_notifications(job_id=job.id)

@@ -11,6 +11,8 @@ Status = Literal["certain", "uncertain", "gave_up"]
 
 
 class Word(TypedDict):
+    """``candidates`` are the possible readings of an uncertain word, best first."""
+
     text: str
     status: Status
     candidates: NotRequired[list[str]]
@@ -18,17 +20,23 @@ class Word(TypedDict):
 
 
 class Line(TypedDict):
+    """``en`` is the translation of the line."""
+
     words: list[Word]
     en: NotRequired[str]
     note: NotRequired[str]
 
 
 class Section(TypedDict):
+    """One part of a recipe, such as its title or its ingredients."""
+
     heading: str
     lines: list[Line]
 
 
 class Recipe(TypedDict):
+    """One recipe. A page can hold several."""
+
     title: NotRequired[str]
     sections: list[Section]
 
@@ -47,6 +55,8 @@ class Check(TypedDict):
 
 
 class Scan(TypedDict, total=False):
+    """The scan panel of the page. ``src`` also names the overlay images."""
+
     src: str
     alt: str
     views: list[View]
@@ -54,17 +64,23 @@ class Scan(TypedDict, total=False):
 
 
 class Annotation(TypedDict):
+    """Something on the page that isn't recipe text."""
+
     text: str
     kind: NotRequired[Literal["marginalia", "glyph", "crossed_out", "other"]]
     description: NotRequired[str]
 
 
 class Footer(TypedDict, total=False):
+    """Where the scan came from, and anything else to say."""
+
     source: str
     text: str
 
 
 class Transcription(TypedDict):
+    """The whole file. Only ``recipes`` is required."""
+
     recipes: list[Recipe]
     title: NotRequired[str]
     subtitle: NotRequired[str]

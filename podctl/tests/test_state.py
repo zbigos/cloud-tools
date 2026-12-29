@@ -10,10 +10,11 @@ import pytest
 from click.testing import CliRunner
 from fake_pod import write_config
 
-from podctl import sizing, state
+from podctl import state
 from podctl.cli import main
 from podctl.providers.fake import SHAPES
-from podctl.serve import preset_for
+from podctl.serving import sizing
+from podctl.serving.presets import preset_for
 
 
 @pytest.fixture(autouse=True)

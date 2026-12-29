@@ -67,6 +67,7 @@ def flatten_lines(data: Transcription) -> list[LineRef]:
 
 
 def main() -> None:
+    """Segment the page and write both overlays."""
     ap = argparse.ArgumentParser()
     ap.add_argument("scan")
     ap.add_argument("transcription")

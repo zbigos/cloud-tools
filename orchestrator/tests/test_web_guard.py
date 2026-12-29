@@ -1,9 +1,10 @@
+"""The web UI refuses requests from other sites, and chat targets outside its own folder."""
+
 import http.client
 import json
 import threading
 import urllib.parse
 from collections.abc import Iterator
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -11,10 +12,11 @@ import pytest
 from orchestrator import JobStore
 from orchestrator.notifications import Channel, Event
 from orchestrator.server import OrchestratorApp, make_server
+from orchestrator.web.handler import WebServer
 
 CPU_FORM = {"shape": "s", "image": "i", "command": "c"}
 
-UI = tuple[OrchestratorApp, ThreadingHTTPServer]
+UI = tuple[OrchestratorApp, WebServer]
 
 
 @pytest.fixture
@@ -23,12 +25,12 @@ def ui(tmp_path: Path) -> Iterator[UI]:
     server = make_server(app, "127.0.0.1", 0)
     threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
     yield app, server
-    server._stop.set()  # type: ignore[attr-defined]
+    server.stop_ticking.set()
     server.shutdown()
     server.server_close()
 
 
-def _request(server: ThreadingHTTPServer, method: str, path: str, form: dict[str, str] | None = None,
+def _request(server: WebServer, method: str, path: str, form: dict[str, str] | None = None,
              host: str | None = "127.0.0.1:{port}",
              headers: dict[str, str] | None = None) -> tuple[int, bytes]:
     """Send exactly these headers. ``{port}`` stands for the server's port."""
@@ -66,7 +68,7 @@ def test_other_hosts_are_refused(ui: UI, method: str, host: str | None) -> None:
 
 
 def test_configured_bind_host_is_served(ui: UI) -> None:
-    ui[1].bind_host = "mybox.lan"  # type: ignore[attr-defined]
+    ui[1].bind_host = "mybox.lan"
     assert _request(ui[1], "GET", "/", host="mybox.lan:{port}")[0] == 200
 
 
@@ -94,7 +96,7 @@ def test_a_link_from_another_site_may_open_the_page(ui: UI) -> None:
 
 # -- chat subscribers ---------------------------------------------------------
 
-def _add_chat(server: ThreadingHTTPServer, target: str) -> int:
+def _add_chat(server: WebServer, target: str) -> int:
     return _request(server, "POST", "/action/add-subscriber",
                     {"name": "n", "channel": "chat", "target": target})[0]
 

@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 
 def main() -> None:
+    """Apply all resolutions, or none if any of them is wrong."""
     ap = argparse.ArgumentParser()
     ap.add_argument("transcription")
     ap.add_argument("resolutions")

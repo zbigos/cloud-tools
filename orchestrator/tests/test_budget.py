@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from orchestrator.budget import HORIZON, Slot, allocate, cost
+from orchestrator.money.budget import HORIZON, Slot, allocate, cost
 
 NOW = datetime(2026, 12, 23, tzinfo=timezone.utc)
 

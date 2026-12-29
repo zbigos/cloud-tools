@@ -11,18 +11,20 @@ from typing import Any
 import pytest
 
 from orchestrator import JobStore
-from orchestrator.agent import AgentRuntime, ScriptedBackend
-from orchestrator.agent_protocol import find_loop
+from orchestrator.agent import AgentRuntime, ScriptedBackend, build_system_prompt
+from orchestrator.agent.protocol import find_loop
 from orchestrator.cookbook import synthetic
 from orchestrator.cookbook.config import DriverConfig, PageResult
-from orchestrator.cookbook.driver import _check_validator_coverage, apply_reread_fixes, run_prep
+from orchestrator.cookbook.fixes import apply_reread_fixes
+from orchestrator.cookbook.host_steps import run_prep
+from orchestrator.cookbook.reviews import check_validator_coverage
 from orchestrator.cookbook.staging import prepare_hook, stage_state, toolkit_dir
 from orchestrator.cpu import CPUJobSpec
 from orchestrator.ml import MLContext, MLJobSpec
 from orchestrator.notifications import Router
 from orchestrator.schema import Job
 from prompt_helpers import EXPERIMENTS, actions, json_blocks, render_stage
-from test_agent import FakeSandbox
+from agent_helpers import FakeSandbox
 
 
 def run_actions(tmp_path: Path, replies: list[dict[str, Any]], **spec: Any) -> tuple[Job, list[dict[str, Any]]]:
@@ -104,7 +106,7 @@ def test_resolve_example_is_applied(tmp_path: Path) -> None:
 def test_validator_and_reread_examples_are_accepted() -> None:
     [report] = json_blocks(render_stage("validator", "b"))
     result = PageResult(stem="synth", ok=False)
-    _check_validator_coverage(result, report)
+    check_validator_coverage(result, report)
     assert result.warnings == []
 
     fixes = json_blocks(render_stage("reread", "b"))[0]["fixes"]
@@ -128,7 +130,6 @@ def test_trace_review_calls_show_what_the_prompt_says(tmp_path: Path) -> None:
 
 
 def test_job_examples_are_valid_specs(tmp_path: Path) -> None:
-    from orchestrator.agent import build_system_prompt
     texts = [build_system_prompt(variant="b")]
     texts += [(EXPERIMENTS / n / "agent_prompt_b.md").read_text(encoding="utf-8")
               for n in ("comic", "raytracer")]

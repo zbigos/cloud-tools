@@ -22,6 +22,8 @@ if TYPE_CHECKING:
 
 
 class Component:
+    """One connected blob of ink: its box (``x1`` and ``y1`` exclusive), pixel count and centre."""
+
     __slots__ = ("x0", "y0", "x1", "y1", "area", "cx", "cy")
 
     def __init__(self, x0: int, y0: int, x1: int, y1: int, area: int,
@@ -32,10 +34,12 @@ class Component:
 
     @property
     def width(self) -> int:
+        """Of the box, in pixels."""
         return self.x1 - self.x0
 
     @property
     def height(self) -> int:
+        """Of the box, in pixels."""
         return self.y1 - self.y0
 
     def __repr__(self) -> str:

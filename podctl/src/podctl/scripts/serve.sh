@@ -4,7 +4,7 @@
 #
 # Phases go to $PODCTL_PHASE_FILE so the client can follow along; on failure
 # the container stays up so you can ssh in and look. Configured entirely by
-# PODCTL_* env vars set in serve.build_serve_spec(); podctl prepends
+# PODCTL_* env vars set in serving/pod_spec.py; podctl prepends
 # PODCTL_SSH_BOOTSTRAP (the contents of ssh-bootstrap.sh) when it builds the
 # entrypoint.
 set -u

@@ -33,6 +33,7 @@ PROMPT_FILES = {"a": "agent_prompt.md", "b": "agent_prompt_b.md"}
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Create the job in the daemon's database and say what is needed to run it."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default="glimmer-1.5-720kctx")
     parser.add_argument("--db", default=None)

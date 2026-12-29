@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from orchestrator.cpu import CPUJobSpec, DownloadSpec
-from orchestrator.executor import build_run_argv
+from orchestrator.cpu_jobs.executor import build_run_argv
 from orchestrator.schema import LifetimeMode
 
 

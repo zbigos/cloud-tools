@@ -4,11 +4,12 @@ import json
 from pathlib import Path
 
 import pytest
-from agent_helpers import FINAL, Agent, PlainSandbox, call
+from agent_helpers import FINAL, Agent, FakeSandbox, call
 
 from orchestrator import ChatMessage, Job, JobStatus
-from orchestrator.agent import AgentRuntime, BackendReply
-from orchestrator.cloudctl import main as cloudctl
+from orchestrator.agent.backends import BackendReply
+from orchestrator.agent.runtime import AgentRuntime
+from orchestrator.cloudctl.main import main as cloudctl
 from orchestrator.notifications import Router
 
 TURN = call("report_status", message="working")
@@ -35,7 +36,7 @@ def _interrupt(agent: Agent, job: Job, *replies: str) -> None:
             return BackendReply(self.replies.pop(0))
 
     with pytest.raises(Killed):
-        AgentRuntime(agent.store, Router(agent.store), backend=Backend(), sandbox_factory=PlainSandbox,
+        AgentRuntime(agent.store, Router(agent.store), backend=Backend(), sandbox_factory=FakeSandbox,
                      agents_root=agent.root).run(job.id)
     assert agent.store.get_job(job.id).status is JobStatus.RUNNING
 
@@ -107,7 +108,7 @@ def test_a_reply_that_arrives_after_a_cancel_is_ignored(agent: Agent, reply: str
                 cloudctl(["--db", str(agent.store.path), "resume", job.id])
             return BackendReply(reply)
 
-    AgentRuntime(agent.store, Router(agent.store), backend=Backend(), sandbox_factory=PlainSandbox,
+    AgentRuntime(agent.store, Router(agent.store), backend=Backend(), sandbox_factory=FakeSandbox,
                  agents_root=agent.root).run(job.id)
     assert agent.store.get_job(job.id).status is (JobStatus.QUEUED if resumed else JobStatus.CANCELLED)
     assert not (agent.workspace(job) / "late").exists()

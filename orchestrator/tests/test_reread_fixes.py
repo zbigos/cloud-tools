@@ -44,3 +44,27 @@ def test_underline_issues_say_how_to_fix_them() -> None:
     kinds = ("missing_underline", "consistency", "ranking")
     underline, ranking = reread_issues([{"kind": kind} for kind in kinds])
     assert '"underlined"' in underline["how_to_fix"] and ranking == {"kind": "ranking"}
+
+
+def test_apply_reread_fixes() -> None:
+    data = {"recipes": [{"sections": [{"lines": [{"words": [
+        {"text": "blada", "status": "certain"},
+        {"text": "masła", "status": "uncertain",
+         "candidates": ["masła", "mleka", "mąki"]},
+        {"text": "?", "status": "gave_up"}]}]}]}]}
+    fixed, errors = apply_reread_fixes(data, [
+        {"recipe": 0, "section": 0, "line": 0, "word_index": 0,
+         "text": "dużo", "status": "certain"},
+        {"recipe": 0, "section": 0, "line": 0, "word_index": 1,
+         "text": "mleka", "status": "uncertain",
+         "candidates": ["mleka", "masła", "mąki"]},
+        {"recipe": 0, "section": 0, "line": 0, "word_index": 2,
+         "text": "x", "status": "bogus"},
+        {"recipe": 9, "section": 0, "line": 0, "word_index": 0,
+         "text": "y", "status": "certain"},
+    ])
+    assert errors and len(errors) == 2
+    words = fixed["recipes"][0]["sections"][0]["lines"][0]["words"]
+    assert words[0] == {"text": "dużo", "status": "certain"}
+    assert words[1]["status"] == "uncertain" and words[1]["text"] == "mleka"
+    assert "candidates" not in words[2] or words[2]["status"] == "gave_up"

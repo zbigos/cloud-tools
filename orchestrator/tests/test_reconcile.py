@@ -9,7 +9,7 @@ from agent_helpers import Agent, call
 from cpu_app import CpuApp
 
 from orchestrator import JobStatus
-from orchestrator.runs import RunDir
+from orchestrator.cpu_jobs.run_dir import RunDir
 
 
 @pytest.fixture
@@ -86,7 +86,7 @@ def test_a_launch_that_never_happened_is_repeated_once(c: CpuApp, monkeypatch: p
 
     job = c.job()
     with monkeypatch.context() as patch:
-        patch.setattr("orchestrator.runs.subprocess.Popen", die)
+        patch.setattr("orchestrator.cpu_jobs.run_dir.subprocess.Popen", die)
         with pytest.raises(KeyboardInterrupt):
             c.app.tick()
     assert c.status(job) is JobStatus.ALLOCATING

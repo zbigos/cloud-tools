@@ -40,6 +40,7 @@ Image.MAX_IMAGE_PIXELS = None  # scans exceed the decompression-bomb limit
 
 
 def main() -> None:
+    """Straighten the scan, cut it into views and write meta.json."""
     ap = argparse.ArgumentParser()
     ap.add_argument("scan")
     ap.add_argument("--work-width", type=int, default=2200)

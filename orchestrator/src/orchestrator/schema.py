@@ -35,11 +35,15 @@ from typing import Any, Protocol, Self, TypeVar
 # ---------------------------------------------------------------- enums ----
 
 class JobKind(str, enum.Enum):
+    """CPU: a command on its own pod. ML: an agent in a local sandbox, talking to a model."""
+
     CPU = "cpu"
     ML = "ml"
 
 
 class JobStatus(str, enum.Enum):
+    """Where a job is. :data:`ALLOWED_TRANSITIONS` says what may follow."""
+
     QUEUED = "queued"
     ALLOCATING = "allocating"  # CPU: no instance yet; requesting capacity (may retry)
     PROVISIONING = "provisioning"  # CPU: instance exists, booting / uploading
@@ -71,6 +75,8 @@ ALLOWED_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
 
 
 class ArtifactKind(str, enum.Enum):
+    """What a recorded file is to its job."""
+
     INPUT = "input"
     OUTPUT = "output"
     LOG = "log"
@@ -174,24 +180,30 @@ class JobSpec(ABC):
 
     @property
     @abstractmethod
-    def kind(self) -> JobKind: ...
+    def kind(self) -> JobKind:
+        """Which kind of job this defines."""
 
     @abstractmethod
-    def to_dict(self) -> dict[str, Any]: ...
+    def to_dict(self) -> dict[str, Any]:
+        """The fields as JSON types."""
 
     @abstractmethod
-    def to_json(self) -> str: ...
+    def to_json(self) -> str:
+        """What the store keeps."""
 
     @classmethod
     @abstractmethod
-    def from_dict(cls, data: dict[str, Any]) -> Self: ...
+    def from_dict(cls, data: dict[str, Any]) -> Self:
+        """Raises ``ValueError`` for unknown or missing fields and bad values."""
 
     @classmethod
     @abstractmethod
-    def from_json(cls, text: str) -> Self: ...
+    def from_json(cls, text: str) -> Self:
+        """Like :meth:`from_dict`, from text."""
 
 
 def spec_from_dict(kind: JobKind, data: dict[str, Any]) -> JobSpec:
+    """The spec class for ``kind``, filled from ``data``. Raises ``ValueError`` like ``from_dict``."""
     # Local imports: cpu.py / ml.py import helpers from this module.
     if kind is JobKind.CPU:
         from .cpu import CPUJobSpec
@@ -206,6 +218,8 @@ def spec_from_dict(kind: JobKind, data: dict[str, Any]) -> JobSpec:
 
 @dataclass(frozen=True)
 class Job:
+    """One job as stored. A snapshot: ask the store again for changes."""
+
     id: str
     kind: JobKind
     status: JobStatus
@@ -240,10 +254,13 @@ class Job:
 
     @property
     def is_terminal(self) -> bool:
+        """Is it over? Only requeueing or reopening moves it again."""
         return self.status in TERMINAL_STATUSES
 
     def to_dict(self) -> dict[str, Any]:
+        """The fields as JSON types, spec included."""
         return _jsonable(self)
 
     def to_json(self) -> str:
+        """As text."""
         return json.dumps(self.to_dict())

@@ -3,7 +3,7 @@
 Every job has its own workspace, so the validator would find neither the crops
 that the log cites nor their manifest entries. This copies both to a host
 directory. The driver then stages them at the paths the log uses. What the
-check on them means is explained in ``agent_review.py``.
+check on them means is explained in ``agent/review.py``.
 """
 
 from __future__ import annotations

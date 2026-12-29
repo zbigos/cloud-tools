@@ -77,6 +77,7 @@ def check_promotions(data: Transcription, prom_path: str) -> list[str]:
 
 
 def main() -> None:
+    """Print the report. Exits 1 on errors, and with ``--strict`` also below the hard bar."""
     ap = argparse.ArgumentParser()
     ap.add_argument("path")
     ap.add_argument("--strict", action="store_true")

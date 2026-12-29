@@ -27,14 +27,32 @@ See [`podctl/README.md`](podctl/README.md) for credentials, configuration, model
 
 ## orchestrator
 
-[`orchestrator/`](orchestrator/) is a separate, stdlib-only package for job definitions and state: typed CPU/ML job schemas and a SQLite-backed `JobStore` (status, progress, instance, inputs/outputs, ownership tree, and resumable ML context). It also has the daemon that schedules them: CPU jobs run through `podctl run`, and ML jobs run an agent in a local `bwrap` sandbox. See [`orchestrator/README.md`](orchestrator/README.md). What the sandbox does and does not protect is in [`docs/security.md`](docs/security.md).
+[`orchestrator/`](orchestrator/) is a daemon with a web UI that runs two kinds of jobs. CPU jobs run a command on a fresh pod, through `podctl run`. ML jobs run an agent in a local sandbox against a model you serve, and agents can start CPU jobs and other agents.
+
+- A dollar budget per agent covers the pods it starts, and the provider's auto-stop enforces it.
+- Everything is kept in one SQLite file, so the daemon can be restarted at any time without disturbing jobs.
+- It needs only the Python standard library.
+
+See [`orchestrator/README.md`](orchestrator/README.md).
+
+## Where things are
+
+Every folder has a README that says what each file in it does.
+
+| Folder | What is in it |
+|---|---|
+| [`podctl/`](podctl/) | The cloud client: user guide, [source](podctl/src/podctl/), tests |
+| [`orchestrator/`](orchestrator/) | The daemon: user guide, [source](orchestrator/src/orchestrator/), tests |
+| [`docs/`](docs/) | [Runbook](docs/runbook.md) for when something goes wrong, and the [security model](docs/security.md) |
+| [`experiments/`](experiments/) | Real jobs used to try the system out |
+| [`scripts/`](scripts/) | Checks that `make check` runs |
 
 ## Development
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 make setup
-make check      # lint, file sizes, types, and all tests in parallel
+make check      # lint, docstrings, file sizes, READMEs, types, and all tests in parallel
 ```
 
 The sandbox tests need `bwrap`, and the SSH tests need root and `sshd`. Without them they are skipped. Conventions, including the 350-line file limit, are in [`CLAUDE.md`](CLAUDE.md).

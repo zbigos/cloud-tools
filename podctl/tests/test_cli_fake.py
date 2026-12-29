@@ -1,13 +1,17 @@
+"""The CLI's everyday commands on the offline provider: listing, creating, auto-stop, keys."""
+
 import json
+from pathlib import Path
+from typing import Any
 
 import pytest
-from click.testing import CliRunner
+from click.testing import CliRunner, Result
 
 from podctl.cli import main
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch):
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     cfg = tmp_path / "config.toml"
     cfg.write_text(f'default_provider = "fake"\n[providers.fake]\nstate_file = "{tmp_path}/state.json"\n'
                    f'ssh_private_key = "{tmp_path}/id"\nmax_cost_per_hr = 1.0\n'
@@ -19,23 +23,23 @@ def env(tmp_path, monkeypatch):
     return monkeypatch
 
 
-def run(*args):
+def run(*args: str) -> Result:
     return CliRunner().invoke(main, list(args), catch_exceptions=False)
 
 
-def test_read_commands(env):
+def test_read_commands(env: pytest.MonkeyPatch) -> None:
     r = run("shapes")
     assert r.exit_code == 0 and "cpu-2-4" in r.output and "gpu-a100" not in r.output  # unavailable hidden
     assert "gpu-a100" in run("shapes", "--all").output
     assert run("--json", "balance").output.count('"balance"') == 1
 
 
-def test_create_needs_write_key(env):
+def test_create_needs_write_key(env: pytest.MonkeyPatch) -> None:
     r = run("create", "--shape", "cpu-2-4", "--image", "x", "-y")
     assert r.exit_code == 2 and "no write credential" in r.output
 
 
-def test_lifecycle(env):
+def test_lifecycle(env: pytest.MonkeyPatch) -> None:
     env.setenv("FAKE_WRITE_KEY", "w")
     r = run("--json", "create", "--shape", "cpu-2-4", "--image", "debian", "-y")
     iid = json.loads(r.output[r.output.index("{"):])["id"]
@@ -45,31 +49,31 @@ def test_lifecycle(env):
     assert json.loads(run("--json", "ls").output)["instances"] == []
 
 
-def test_cost_cap(env):
+def test_cost_cap(env: pytest.MonkeyPatch) -> None:
     env.setenv("FAKE_WRITE_KEY", "w")
     r = run("create", "--shape", "gpu-a100", "--image", "x", "-y")
     assert r.exit_code != 0 and "max_cost_per_hr" in r.output
 
 
-def test_creds_status_never_prints_values(env):
+def test_creds_status_never_prints_values(env: pytest.MonkeyPatch) -> None:
     env.setenv("FAKE_WRITE_KEY", "VERYSECRET")
     r = run("creds", "status")
     assert "env:FAKE_READ_KEY" in r.output and "env:FAKE_WRITE_KEY" in r.output and "VERYSECRET" not in r.output
 
 
-def _create(*extra):
+def _create(*extra: str) -> tuple[Result, dict[str, Any]]:
     r = run("--json", "create", "--shape", "cpu-2-4", "--image", "debian", "-y", *extra)
     assert r.exit_code == 0, r.output
     return r, json.loads(r.output[r.output.index("{"):])
 
 
-def test_create_says_no_autostop_by_default(env):
+def test_create_says_no_autostop_by_default(env: pytest.MonkeyPatch) -> None:
     env.setenv("FAKE_WRITE_KEY", "w")
     r, inst = _create()
     assert "auto-stop: never" in r.output and inst["stop_at"] is None
 
 
-def test_extend_adds_to_existing_stop_and_prices_it(env):
+def test_extend_adds_to_existing_stop_and_prices_it(env: pytest.MonkeyPatch) -> None:
     from datetime import datetime
     env.setenv("FAKE_WRITE_KEY", "w")
     r, inst = _create("--max-runtime", "1h")
@@ -85,14 +89,14 @@ def test_extend_adds_to_existing_stop_and_prices_it(env):
     assert "auto-stop removed" in r.output and json.loads(run("show", inst["id"]).output)["stop_at"] is None
 
 
-def test_extend_without_stop_counts_from_now(env):
+def test_extend_without_stop_counts_from_now(env: pytest.MonkeyPatch) -> None:
     env.setenv("FAKE_WRITE_KEY", "w")
     _, inst = _create()
     r = run("extend", inst["id"], "30m", "-y")
     assert r.exit_code == 0 and "+$0.03" in r.output and "0.5h" in r.output
 
 
-def test_default_max_runtime_from_config(env, tmp_path):
+def test_default_max_runtime_from_config(env: pytest.MonkeyPatch, tmp_path: Path) -> None:
     import os
     cfg = os.environ["PODCTL_CONFIG"]
     open(cfg, "a").write('default_max_runtime = "3h"\n')

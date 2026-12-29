@@ -24,10 +24,12 @@ ANNOTATION_LABELS = {
 
 
 def esc(text: object) -> str:
+    """Escaped for HTML text and attributes."""
     return html.escape(str(text), quote=True)
 
 
 def slugify(text: str) -> str:
+    """Safe as an id; ``page`` if nothing is left of the text."""
     s = re.sub(r"[^a-zA-Z0-9_-]+", "-", str(text).strip().lower()).strip("-")
     return s or "page"
 
@@ -40,6 +42,7 @@ class WordDisplay(NamedTuple):
 
 
 def word_display(word: Word) -> WordDisplay:
+    """Raises ``ValueError`` for an unknown status."""
     status = word.get("status", "certain")
     if status not in CERT_CLASS:
         raise ValueError(f"unknown word status: {status!r}")
@@ -58,12 +61,14 @@ def word_display(word: Word) -> WordDisplay:
 
 
 def render_word(word: Word) -> str:
+    """One word, underlined in the colour of its certainty."""
     text, cls, title = word_display(word)
     classes = f"w {cls}" + (" u" if word.get("underlined") else "")
     return f'<span class="{classes}" title="{esc(title)}">{esc(text)}</span>'
 
 
 def render_line(line: Line) -> str:
+    """One line, with its translation and note if there are any."""
     words = " ".join(render_word(w) for w in line.get("words", []))
     out = f'<div class="line"><div class="pl">{words}</div>'
     if line.get("en"):
@@ -74,6 +79,7 @@ def render_line(line: Line) -> str:
 
 
 def render_section(section: Section) -> str:
+    """A heading and its lines."""
     parts = [f"<h2>{esc(section.get('heading', ''))}</h2>"]
     for line in section.get("lines", []):
         parts.append(render_line(line))
@@ -81,6 +87,7 @@ def render_section(section: Section) -> str:
 
 
 def plain_words(section: Section) -> str:
+    """The section's words as plain text, for titles."""
     out: list[str] = []
     for line in section.get("lines", []):
         for w in line.get("words", []):
@@ -89,6 +96,7 @@ def plain_words(section: Section) -> str:
 
 
 def derive_title(data: Transcription) -> str:
+    """The page's own title, else what is written under the heading "Tytuł"."""
     if data.get("title"):
         return data["title"]
     for recipe in data.get("recipes", []):
@@ -101,6 +109,7 @@ def derive_title(data: Transcription) -> str:
 
 
 def default_views(src: str) -> list[View]:
+    """The scan and the two overlays that make_views.py writes next to it."""
     stem, dot, ext = src.rpartition(".")
     if not dot:
         stem, ext = src, ""
@@ -113,6 +122,7 @@ def default_views(src: str) -> list[View]:
 
 
 def render_scan(scan: Scan) -> str:
+    """The left column: the image, buttons to switch it, and checkboxes."""
     src = scan.get("src", "")
     alt = scan.get("alt", "Handwritten recipe page")
     views = scan.get("views") or default_views(src)
@@ -141,6 +151,7 @@ def render_scan(scan: Scan) -> str:
 
 
 def render_notes(data: Transcription) -> str:
+    """Empty if the page has no notes."""
     notes = data.get("notes") or []
     if not notes:
         return ""
@@ -154,6 +165,7 @@ def render_notes(data: Transcription) -> str:
 
 
 def render_annotations(data: Transcription) -> str:
+    """Marks that aren't part of the recipe. Empty if there are none."""
     annotations = data.get("annotations") or []
     if not annotations:
         return ""
@@ -175,6 +187,7 @@ def render_annotations(data: Transcription) -> str:
 
 
 def render_footer(data: Transcription) -> str:
+    """``footer`` may be a plain text or an object. Empty if there is none."""
     footer = data.get("footer")
     if not footer:
         return ""

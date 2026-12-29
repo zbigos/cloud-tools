@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from orchestrator.agent_protocol import (AmbiguousReply, extract_json, find_loop,
+from orchestrator.agent.protocol import (AmbiguousReply, extract_json, find_loop,
                                          parse_error_hint)
 
 READ = {"tool": "read_file", "args": {"path": "a"}}
@@ -103,3 +103,44 @@ def test_an_action_quoted_in_a_broken_one_is_not_run() -> None:
     """The quotes inside the content are not escaped, so the outer action does not parse."""
     with pytest.raises(ValueError):
         extract_json(BROKEN_QUOTE)
+
+
+def test_extract_json_skips_prompt_echo_and_control_tokens() -> None:
+    raw = (
+        'to=self< |message|># task ... {"tool": "<name>", "args": {...}} '
+        '... {"shape": "cpu3c-2"}\n'
+        '< |start|>assistant to=exec< |message|>'
+        '{"tool": "exec", "args": {"command": "ls -la"}}< |eot|>'
+    )
+    assert extract_json(raw) == {"tool": "exec", "args": {"command": "ls -la"}}
+    assert extract_json('```json\n{"final": "done"}\n```') == {"final": "done"}
+
+
+def test_extract_json_accepts_chat_template_tool_form() -> None:
+    """The model sometimes answers in chat-template style: self/commentary
+    turns, then `assistant to=<tool>` with bare JSON args. Take the LAST
+    tool message and wrap it as an action."""
+    raw = (
+        ' to=self<|message|>Need read meta, vocabulary, schema, page.'
+        '<|eom|><|start|>assistant to=commentary<|message|>'
+        'Starting transcription — first reading the glossary.'
+        '<|eom|><|start|>assistant to=read_file<|message|>{"path": "vocabulary.md"}'
+    )
+    assert extract_json(raw) == {"tool": "read_file",
+                                  "args": {"path": "vocabulary.md"}}
+    # Spaced marker variant also accepted.
+    assert extract_json('< |start|>assistant to=read_file< |message|>{"path": "vocabulary.md"}') == {
+        "tool": "read_file", "args": {"path": "vocabulary.md"}}
+    # Wrapped form still wins over an earlier bare one.
+    raw2 = ('<|start|>assistant to=read_file<|message|>{"path": "wrong.md"}\n'
+            '{"tool": "crop", "args": {"band": 0}}')
+    assert extract_json(raw2) == {"tool": "crop", "args": {"band": 0}}
+
+
+def test_extract_json_tolerates_literal_newlines_in_strings() -> None:
+    # Models write multi-line file contents with real line breaks in the
+    # JSON string; strict parsing discarded the whole turn for that.
+    action = extract_json('{"tool": "write_file", "args": {"path": "x.txt", '
+                           '"content": "line one\nline two\n"}}')
+    assert action["tool"] == "write_file"
+    assert action["args"]["content"] == "line one\nline two\n"

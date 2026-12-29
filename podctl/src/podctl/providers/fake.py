@@ -30,6 +30,9 @@ SHAPES = [
 
 @register
 class FakeProvider(Provider):
+    """Instances that exist only here, or in ``state_file``. Settings: ``state_file``, ``balance``, and
+    ``ssh_host``, ``ssh_port`` and ``ssh_user`` for the endpoint every instance claims to have."""
+
     name = "fake"
 
     def __init__(self, resolver: CredentialResolver, settings: dict[str, Any] | None = None) -> None:
@@ -53,6 +56,7 @@ class FakeProvider(Provider):
             self._save()
 
     def _load(self) -> None:
+        """Read ``state_file``, if there is one, dropping what is in memory."""
         if self._state_file and self._state_file.exists():
             self._instances = {}
             for d in json.loads(self._state_file.read_text()):
@@ -64,22 +68,26 @@ class FakeProvider(Provider):
                 self._instances[d["id"]] = Instance(**d)
 
     def _save(self) -> None:
+        """Replace ``state_file`` in one step."""
         if self._state_file:
             from ..models import to_jsonable
             new = self._state_file.with_suffix(".new")
             new.write_text(json.dumps([to_jsonable(i) for i in self._instances.values()]))
             new.replace(self._state_file)
 
-    def list_shapes(self, kind=None):
+    def list_shapes(self, kind: Kind | None = None) -> list[Shape]:
+        """The three shapes in ``SHAPES``."""
         self.credential(Scope.READ)
         return [s for s in SHAPES if kind is None or s.kind is kind]
 
     def list_instances(self) -> list[Instance]:
+        """Rereads ``state_file``, so changes by other processes show up."""
         self.credential(Scope.READ)
         self._load()
         return list(self._instances.values())
 
     def get_instance(self, instance_id: str) -> Instance:
+        """Rereads ``state_file`` first. Raises NotFound for an unknown id."""
         self.credential(Scope.READ)
         self._load()
         try:
@@ -87,12 +95,16 @@ class FakeProvider(Provider):
         except KeyError:
             raise NotFound(f"no instance {instance_id}") from None
 
-    def balance(self):
+    def balance(self) -> Balance:
+        """The ``balance`` setting (default 25), which never goes down."""
         self.credential(Scope.READ)
-        spend = sum((i.cost_per_hr or 0 for i in self._instances.values() if i.status is Status.RUNNING), Decimal(0))
+        spend = sum((i.cost_per_hr or Decimal(0) for i in self._instances.values()
+                     if i.status is Status.RUNNING), Decimal(0))
         return Balance("fake", self._balance, spend_per_hr=spend)
 
     def create_instance(self, spec: InstanceSpec) -> Instance:
+        """RUNNING at once. Raises ProviderError for an unknown shape and for ``gpu-a100``, which is
+        always sold out."""
         self.credential(Scope.WRITE)
         shape = next((s for s in SHAPES if s.id == spec.shape), None)
         if shape is None:
@@ -115,6 +127,7 @@ class FakeProvider(Provider):
         return inst
 
     def set_auto_stop(self, instance_id: str, at: datetime | None) -> Instance:
+        """Only records the time: nothing here ever stops an instance."""
         self.credential(Scope.WRITE)
         with self._changing():
             if instance_id not in self._instances:
@@ -123,6 +136,7 @@ class FakeProvider(Provider):
         return inst
 
     def destroy_instance(self, instance_id: str) -> None:
+        """Raises NotFound for an unknown id."""
         self.credential(Scope.WRITE)
         with self._changing():
             if self._instances.pop(instance_id, None) is None:

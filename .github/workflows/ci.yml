@@ -34,7 +34,7 @@ jobs:
           # Ubuntu 24.04 blocks unprivileged user namespaces, which bwrap needs.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - run: make setup
-      - run: make lint size types
+      - run: make lint size readmes types
       - run: make test
       # These need root and sshd, so the parallel run above skips them.
       - name: SSH workload tests

@@ -11,7 +11,7 @@ from agent_helpers import Agent, call
 from fake_podctl import FakePodctl
 
 from orchestrator import CPUJobSpec, Job, JobStatus
-from orchestrator.executor import PodctlExecutor
+from orchestrator.cpu_jobs.executor import PodctlExecutor
 from orchestrator.server import OrchestratorApp
 
 CPU = {"shape": "cpu3c-2", "image": "i", "command": "c"}

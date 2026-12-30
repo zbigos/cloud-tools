@@ -273,7 +273,7 @@ def test_half_a_download_does_not_look_complete(pod: Pod) -> None:
 def test_with_the_tools_of_alpine(pod: Pod, tmp_path: Path) -> None:
     tools = tmp_path / "bin"
     tools.mkdir()
-    for name in ("sh", "cat", "tail", "tr", "sleep", "mkdir", "mv", "setsid", "tar", "gzip", "seq", "grep"):
+    for name in ("sh", "cat", "dd", "sed", "tr", "sleep", "mkdir", "mv", "setsid", "tar", "gzip", "seq", "grep"):
         (tools / name).symlink_to(str(shutil.which("busybox")))
     with running_sshd(tmp_path, env=f"PATH={tools}") as port:
         pod.relay.upstream = port

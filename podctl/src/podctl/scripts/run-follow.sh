@@ -19,8 +19,17 @@ alive() {
   esac
 }
 
+# Go to the offset by reading. Not with `tail -c +N <&3`: where the file position is after that
+# depends on whose tail it is. dd reads no more than it was told to, and we check that.
+dd bs=65536 count="$(($2 / 65536))" <&3 >/dev/null 2>&1
+dd bs=1 count="$(($2 % 65536))" <&3 >/dev/null 2>&1
+position=$(sed -n 's/^pos:[[:space:]]*//p' "/proc/$$/fdinfo/3")
+if [ "$position" != "$2" ]; then
+  echo "can't skip to byte $2 of the output, got to '$position'" >&2
+  exit 1
+fi
+
 echo "$1"
-tail -c "+$(($2 + 1))" <&3 || exit 1
 while :; do
   over=
   # The order matters: a command that ends between the two checks has written its code.

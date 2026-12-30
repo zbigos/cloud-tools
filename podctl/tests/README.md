@@ -20,6 +20,7 @@ The tests that need a real `sshd` also need root, and the `shellcheck` one needs
 | `test_exec_quoting.py` | how `exec` and `run` pass arguments to the remote shell |
 | `test_config.py` | which config file is read, and that a named one must exist |
 | `test_workload_ssh.py` | `podctl run` against a local `sshd` |
+| `test_run_reconnects.py` | `podctl run` when its connection drops, the pod vanishes, or both |
 | `test_credentials.py` | sources, scopes, no keys in output or config |
 | `test_state.py` | `serve.json` survives parallel writers and damage |
 | `test_runpod.py` | the RunPod client against mocked HTTP |
@@ -38,9 +39,10 @@ The tests that need a real `sshd` also need root, and the `shellcheck` one needs
 | `conftest.py` | the fixtures `cloud` (CLI on the fake provider) and `ssh` (ssh stubbed out) |
 | `fake_cloud.py` | the class behind the `cloud` fixture |
 | `fake_pod.py` | fake `ssh` and `claude` commands and a stub model server |
+| `real_ssh.py` | a real `sshd`, and a relay in front of it that can cut the connection |
 | `fake_upstream.py` | a model server that answers in every supported API, streamed or not |
 
 - A test must not touch `~/.cache/podctl`. If it runs `model up`, point `podctl.state.STATE_FILE`
   at `tmp_path`.
-- Patch a function where it is used: `podctl.workload.ssh_exec` for `run`, `podctl.ssh.ssh_exec`
+- Patch a function where it is used: `podctl.workload.run_detached` for `run`, `podctl.ssh.ssh_exec`
   for `exec`.

@@ -2,60 +2,28 @@
 create -> wait -> ssh -> upload -> exec -> download -> destroy."""
 
 import getpass
-import os
-import shutil
-import socket
-import subprocess
-import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
+from real_ssh import needs_sshd, running_sshd
 
 from podctl import ssh, workload
 from podctl.cli import main
 
-pytestmark = pytest.mark.skipif(not (shutil.which("sshd") or os.path.exists("/usr/sbin/sshd")) or os.geteuid() != 0,
-                                reason="needs sshd and root")
-
-
-def free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
+pytestmark = needs_sshd
 
 
 @pytest.fixture
 def sshd(tmp_path: Path) -> Iterator[int]:
-    port = free_port()
-    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", tmp_path / "hostkey"], check=True)
-    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", tmp_path / "id"], check=True)
-    (tmp_path / "auth").write_text((tmp_path / "id.pub").read_text())
-    os.chmod(tmp_path / "auth", 0o600)
-    cfg = tmp_path / "sshd_config"
-    cfg.write_text(f"Port {port}\nListenAddress 127.0.0.1\nHostKey {tmp_path}/hostkey\n"
-                   f"AuthorizedKeysFile {tmp_path}/auth\nStrictModes no\nPasswordAuthentication no\n"
-                   f"PermitRootLogin prohibit-password\nPidFile {tmp_path}/pid\nUsePAM no\n")
-    os.makedirs("/run/sshd", exist_ok=True)
-    proc = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", str(cfg)], stderr=subprocess.DEVNULL)
-    for _ in range(250):
-        try:
-            socket.create_connection(("127.0.0.1", port), 0.2).close()
-            break
-        except OSError:
-            time.sleep(0.02)
-    yield port
-    proc.terminate()
-    proc.wait()
+    with running_sshd(tmp_path) as port:
+        yield port
 
 
 def test_run_end_to_end(sshd: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     remote = tmp_path / "remote_workspace"
-    for module in (ssh, workload):
-        monkeypatch.setattr(module, "REMOTE_WORKDIR", str(remote))
+    monkeypatch.setattr(workload, "REMOTE_WORKDIR", str(remote))
     monkeypatch.setattr(ssh, "STATE_DIR", tmp_path / "state")
     state = tmp_path / "fake_state.json"
     cfg = tmp_path / "config.toml"
@@ -82,8 +50,7 @@ def test_run_end_to_end(sshd: int, tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
 
 def test_run_destroys_on_failure(sshd: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    for module in (ssh, workload):
-        monkeypatch.setattr(module, "REMOTE_WORKDIR", str(tmp_path / "rw"))
+    monkeypatch.setattr(workload, "REMOTE_WORKDIR", str(tmp_path / "rw"))
     monkeypatch.setattr(ssh, "STATE_DIR", tmp_path / "state")
     state = tmp_path / "s.json"
     cfg = tmp_path / "c.toml"

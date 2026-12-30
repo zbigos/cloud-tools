@@ -45,4 +45,5 @@ jobs:
       - name: SSH workload tests
         run: |
           sudo mkdir -p /run/sshd
-          sudo "$(which python)" -m pytest podctl/tests/test_workload_ssh.py
+          sudo "$(which python)" -m pytest podctl/tests/test_workload_ssh.py \
+            podctl/tests/test_run_reconnects.py -rs

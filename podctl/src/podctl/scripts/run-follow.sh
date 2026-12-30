@@ -1,0 +1,36 @@
+#!/bin/sh
+# Send the output of a command that run-start.sh started, from a byte offset on, until it ends.
+# Arguments: the run's id and the offset.
+#
+# stdout: the id on a line of its own, then the output. Whatever comes before the id was
+# printed by a shell startup file. At the end, stderr gets "<id> exit <code>".
+# Exits with 3 if the command is gone without an exit code, and 4 if the run's folder is gone.
+dir=$HOME/.podctl/$1
+[ -f "$dir/output" ] || exit 4
+exec 3<"$dir/output"
+echo "$$" >"$dir/follower" # a reader whose connection was lost sees this and leaves
+
+alive() {
+  read -r pid <"$dir/pid" || return 1
+  # After a restart the number can belong to another process, so look at its arguments too.
+  case $(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline") in
+    *"$1"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+echo "$1"
+tail -c "+$(($2 + 1))" <&3 || exit 1
+while :; do
+  over=
+  # The order matters: a command that ends between the two checks has written its code.
+  if ! alive "$1" 2>/dev/null; then over=yes; fi
+  if [ -f "$dir/rc" ]; then over=yes; fi
+  cat <&3 || exit 1 # goes on where the last read stopped
+  if [ -n "$over" ]; then break; fi
+  read -r newest <"$dir/follower"
+  [ "$newest" = "$$" ] || exit 1
+  sleep 0.5 2>/dev/null || sleep 1
+done
+[ -f "$dir/rc" ] || exit 3
+echo "$1 exit $(cat "$dir/rc")" >&2

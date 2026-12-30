@@ -2,6 +2,7 @@
 <html lang="en"><head><meta charset="utf-8">
 <title>Job {{id_short}}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="/live.js" defer></script>
 <style>
  body { background:#fff; color:#000; font-family: 'Times New Roman', Times, serif; margin:0; }
  header { background:#000; color:#fff; padding:1.2rem 1.5rem; border-bottom:4px solid #fff; outline:4px solid #000; }
@@ -23,32 +24,33 @@
 <body>
 <header><h1>{{name}}</h1>
 <p><a href="/">Dashboard</a> · <a href="/notifications">Notifications</a> · <a href="/api/job/{{id}}">/api/job</a></p>
-<p>Status: <b>{{status}}</b> · Model: {{model}} · Pod: {{pod_key}} · Instance: {{instance_id}} · Owner: {{owner_id}}<br>
-Created: {{created_at}} · Updated: {{updated_at}} · Progress: {{bar}} {{progress_pct}}%</p></header>
+<p id="status" data-live>Status: <b>{{status}}</b> · Model: {{model}} · Pod: {{pod_key}} · Instance: {{instance_id}} · Owner: {{owner_id}}<br>
+Created: {{created_at}} · Updated: {{updated_at}} · Progress: {{bar}} {{progress_pct}}%</p>
+<p id="offline" hidden>Connection to the daemon lost. Trying again…</p></header>
 <main>
 <h2>Input</h2>
 <p><b>Prompt:</b></p><pre>{{prompt}}</pre>
 <p><b>System prompt:</b></p><pre>{{system_prompt}}</pre>
-<table><tr><th>Max turns</th><th>Budget</th><th>Allowed tools</th><th>Inputs</th><th>Output dir</th><th>Workspace</th></tr>
+<table id="limits" data-live><tr><th>Max turns</th><th>Budget</th><th>Allowed tools</th><th>Inputs</th><th>Output dir</th><th>Workspace</th></tr>
 <tr><td>{{max_turns}}</td><td>{{budget}}</td><td>{{allowed_tools}}</td><td>{{inputs}}</td><td>{{output_dir}}</td><td>{{workspace}}</td></tr></table>
 
 <h2>Trajectory</h2>
-<p class="note">{{turn_count}} messages, context version {{version}}.</p>
-<table><tr><th>#</th><th>Elapsed</th><th>Role</th><th>Message</th></tr>{{message_rows}}</table>
+<p class="note" id="message-count" data-live>{{turn_count}} messages, context version {{version}}.</p>
+<table id="messages" data-live><tr><th>#</th><th>Elapsed</th><th>Role</th><th>Message</th></tr>{{message_rows}}</table>
 
 <details open class="trace-box">
-<summary><b>Reasoning trace</b> — {{trace_count}} turns (click to hide/show)</summary>
+<summary><b>Reasoning trace</b> — <span id="trace-count" data-live>{{trace_count}}</span> turns (click to hide/show)</summary>
 <p class="note">Verbatim model output per turn, as recorded in the database
 (raw reply + any separately reported reasoning). The trajectory above
 keeps only canonical actions; this shows what the model actually
 emitted, including prompt echoes and discarded replies.</p>
-<table><tr><th>Turn</th><th>Action</th><th>Reasoning</th><th>Reply</th></tr>{{trace_rows}}</table>
+<table id="trace" data-live><tr><th>Turn</th><th>Action</th><th>Reasoning</th><th>Reply</th></tr>{{trace_rows}}</table>
 </details>
 
 <h2>Output</h2>
-<p><b>Summary:</b></p><pre>{{summary}}</pre>
+<p><b>Summary:</b></p><pre id="summary" data-live>{{summary}}</pre>
 <h3>Status reports</h3>
-<table><tr><th>When</th><th>Progress</th><th>Report</th></tr>{{report_rows}}</table>
+<table id="reports" data-live><tr><th>When</th><th>Progress</th><th>Report</th></tr>{{report_rows}}</table>
 <h3>Child jobs</h3>
-<table><tr><th>Name</th><th>Kind</th><th>Status</th><th>Progress</th><th>Instance</th><th>Error</th></tr>{{child_rows}}</table>
+<table id="children" data-live><tr><th>Name</th><th>Kind</th><th>Status</th><th>Progress</th><th>Instance</th><th>Error</th></tr>{{child_rows}}</table>
 </main></body></html>

@@ -11,7 +11,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 from .db_schema import init_db
 
@@ -66,3 +66,12 @@ class Database:
             yield conn
         finally:
             conn.close()
+
+    @contextmanager
+    def commit_counter(self) -> Iterator[Callable[[], int]]:
+        """A function whose result changes whenever anyone commits, other processes included.
+
+        Reads no table, so it can be called often. Use it in the thread that opened it.
+        """
+        with self._connect() as conn:
+            yield lambda: int(conn.execute("PRAGMA data_version").fetchone()[0])

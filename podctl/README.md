@@ -8,7 +8,7 @@ run one-shot workloads over SSH. RunPod is implemented against its **v2 REST API
 ## Install
 
 ```bash
-pip install -e '.[keyring]'      # keyring extra = OS keychain support (recommended)
+make -C .. install               # podctl and the orchestrator; or only podctl: pip install -e '.[keyring]'
 ssh-keygen -t ed25519            # if you don't have ~/.ssh/id_ed25519 yet
 ```
 

@@ -15,7 +15,7 @@ This page is for using it. How the code works starts at
 ## Install and start
 
 ```bash
-pip install -e './orchestrator[tools]'     # from the repo root; [tools] is for the cookbook
+make install          # in the repo root, once: podctl, orchestrator and cloudctl
 orchestrator --cpu-executor --agent-http http://127.0.0.1:8088
 ```
 

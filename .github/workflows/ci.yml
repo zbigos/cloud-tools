@@ -36,6 +36,11 @@ jobs:
       - run: make setup
       - run: make lint size readmes types
       - run: make test
+      - name: make install puts working commands on the PATH
+        run: |
+          make install BIN="$RUNNER_TEMP/bin"
+          cd /
+          for c in podctl orchestrator cloudctl; do "$RUNNER_TEMP/bin/$c" --help > /dev/null; done
       # These need root and sshd, so the parallel run above skips them.
       - name: SSH workload tests
         run: |

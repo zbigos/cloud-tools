@@ -15,6 +15,7 @@ import pytest
 from daemon_process import Daemon, wait_until
 
 from orchestrator import JobStatus, MLJobSpec, sandbox_available
+from orchestrator.daemon import InstanceLock
 
 HOLDS = {JobStatus.ALLOCATING: "creating", JobStatus.PROVISIONING: "created", JobStatus.RUNNING: "running",
          JobStatus.COLLECTING: "downloading", JobStatus.DESTROYING: "destroying"}
@@ -96,6 +97,11 @@ def test_sigterm_exits_at_once_and_leaves_the_run(daemon: Daemon) -> None:
     daemon.podctl.release("running")
     wait_until(daemon.settled)
     assert len(daemon.podctl.created) == 1
+
+
+def test_the_first_start_ever_creates_the_data_folder(tmp_path: Path) -> None:
+    with InstanceLock(tmp_path / "share" / "orchestrator" / "jobs.db") as lock:
+        assert lock.path.is_file()
 
 
 def test_a_second_daemon_on_the_same_database_refuses(daemon: Daemon) -> None:

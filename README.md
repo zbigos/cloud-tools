@@ -2,6 +2,14 @@
 
 Tools for renting and driving cloud compute.
 
+## Install
+
+```bash
+make install
+```
+
+This makes a venv in `.venv` and links `podctl`, `orchestrator` and `cloudctl` into `~/.local/bin`. They then work from any folder, with nothing to activate. After a `git pull` there is nothing to do, unless a `pyproject.toml` changed: then run it again.
+
 ## podctl
 
 [`podctl/`](podctl/) is a Python library and CLI for working with cloud GPU/CPU providers. RunPod is implemented, against its v2 API, and other providers plug in behind the same interface.
@@ -13,10 +21,6 @@ Tools for renting and driving cloud compute.
 - Keep read and write API keys separate, loaded from env vars, the OS keyring or a password-manager command.
 
 ```bash
-cd podctl
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e '.[keyring]'
-
 export RUNPOD_READ_KEY=...      # read-only key
 podctl shapes --kind cpu
 podctl balance

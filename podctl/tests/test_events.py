@@ -75,6 +75,8 @@ def test_capacity_rejection_is_marked_retryable(cloud: FakeCloud, ssh: Callable[
     (ProviderError("oops", status=503), "provider"),
     (OutcomeUnknown("timed out"), "provider"),
     (ProviderError("500: no longer any instances available", status=500), "capacity"),
+    (ProviderError('409: {"code": "CPU_CONCURRENCY_EXCEEDED"}', status=409), "limit"),
+    (ProviderError("409: name taken", status=409), "other"),
     (ProviderError("bad shape", status=400), "other"),
     (KeyboardInterrupt(), "other"),
 ])

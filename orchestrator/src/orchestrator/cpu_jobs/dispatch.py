@@ -1,8 +1,9 @@
 """Decides which queued CPU jobs start now, and spaces out launches.
 
 RunPod reacts badly to a burst of create calls, so at most ``launch_batch`` pods start per
-tick and ``max_cpu_pods`` exist at once. When a launch fails for lack of capacity the job
-goes back to the queue and *all* launches pause for a while, longer each time.
+tick and ``max_cpu_pods`` exist at once. A job also waits while it doesn't fit into the
+account's limits (``quota.py``). When a launch fails for lack of capacity the job goes back to
+the queue and *all* launches pause for a while, longer each time.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from .. import settings
 from ..money.budget import Slot
 from ..cpu import CPUJobSpec
+from .discover import ExternalPod
 from .files import discard_files
 from .follow import CpuJobs, Transition
 from ..money.deadlines import Deadlines, slot_for
@@ -23,6 +25,7 @@ from .executor import PodctlExecutor
 from ..money.ledger import CpuRun, Ledger, RunState
 from .podctl_client import PodctlError
 from ..money.pools import budget_holder
+from .quota import LIMITS, Quota
 from .run_dir import RunProgress
 from ..schema import Job, JobKind, JobStatus, LifetimeMode
 from ..store import JobStore
@@ -43,13 +46,15 @@ class Dispatcher:
     The scheduler calls :meth:`follow` on every tick and :meth:`launch` only while it may start pods."""
 
     def __init__(self, store: JobStore, ledger: Ledger, jobs: CpuJobs, deadlines: Deadlines,
-                 executor: PodctlExecutor, *, transition: Transition, clock: Callable[[], datetime],
+                 executor: PodctlExecutor, *, listing: Callable[[], list[ExternalPod]],
+                 transition: Transition, clock: Callable[[], datetime],
                  jitter: Callable[[], float] = lambda: random.uniform(0.8, 1.2)) -> None:
         self._store = store
         self._ledger = ledger
         self._jobs = jobs
         self._deadlines = deadlines
         self._executor = executor
+        self._listing = listing  # all pods of the account, as far as known
         self._transition = transition
         self._clock = clock
         self._jitter = jitter
@@ -84,18 +89,28 @@ class Dispatcher:
         room = int(settings.get(self._store, "max_cpu_pods")) - len(self._ledger.open_runs())
         batch = min(room, int(settings.get(self._store, "launch_batch")))
         waiting = self._queued() if batch > 0 else []
+        if not waiting:
+            return
+        quota = self._quota()
         for job in list(waiting):
             if batch <= 0:
                 break
             try:
-                if self._try(job, now, waiting):
+                if self._try(job, now, waiting, quota):
                     waiting.remove(job)
                     batch -= 1
             except Exception as e:
                 log.exception("launching CPU job %s failed; trying again next tick", job.id)
                 self._ledger.update(job.id, note=f"could not be launched: {e}")
 
-    def _try(self, job: Job, now: datetime, waiting: list[Job]) -> bool:
+    def _quota(self) -> Quota:
+        """What is in use. The list of pods can be a little old, or older if ``podctl ls`` fails.
+        That is good enough: the provider has the last word, and then the job is queued again."""
+        runs = [(run, self._store.get_job(run.job_id).spec) for run in self._ledger.open_runs()]
+        return Quota({what: int(settings.get(self._store, key)) for what, key in LIMITS.items()}, self._listing(),
+                     [(run, spec.shape) for run, spec in runs if isinstance(spec, CPUJobSpec)])
+
+    def _try(self, job: Job, now: datetime, waiting: list[Job], quota: Quota) -> bool:
         holder_id = self._holder_id(job)
         run = self._ledger.ensure(job.id, holder_id)
         if run.is_open or run.not_before is not None and run.not_before > now:
@@ -104,6 +119,18 @@ class Dispatcher:
             run = self._ledger.set_aside(run, now, failures=0, note=None)
         spec = job.spec
         assert isinstance(spec, CPUJobSpec)
+        if reason := quota.never(spec.shape):
+            return self._refuse(job, reason)
+        if reason := quota.wait(spec.shape):
+            quota.promise(spec.shape)
+            return self._wait(run, reason)
+        if self._start(job, spec, run, holder_id, waiting):
+            quota.take(spec.shape)
+            return True
+        return False
+
+    def _start(self, job: Job, spec: CPUJobSpec, run: CpuRun, holder_id: str | None, waiting: list[Job]) -> bool:
+        """Launch a job that fits into the account, if its budget allows."""
         if holder_id is None:
             seconds = spec.lifetime_bound_s or self._executor.default_max_runtime_s
             return self._jobs.launch(job, run, rate=None, seconds=seconds)
@@ -175,7 +202,8 @@ class Dispatcher:
         run, now = self._ledger.get(job_id), self._clock()
         assert run is not None
         lost = failed.error_kind == "lost"  # our fault, not the provider's: no need to back off
-        failures = run.failures + (0 if lost else 1)
+        # At the account's limit a job waits for as long as it takes. It is not a failed attempt.
+        failures = run.failures + (0 if lost or failed.error_kind == "limit" else 1)
         ended = failed.destroyed_at or run.started_at or now
         if failures >= MAX_FAILURES:
             discard_files(self._transition(job_id, JobStatus.FAILED,

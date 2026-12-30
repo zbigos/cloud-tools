@@ -2,7 +2,9 @@
 
 import os
 import signal
+import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 from agent_helpers import Agent, call
@@ -81,8 +83,12 @@ def test_a_pod_whose_id_was_never_reported_is_found_by_name(c: CpuApp) -> None:
 
 
 def test_a_launch_that_never_happened_is_repeated_once(c: CpuApp, monkeypatch: pytest.MonkeyPatch) -> None:
-    def die(*args: object, **kwargs: object) -> None:
-        raise KeyboardInterrupt  # not an Exception, so nothing cleans up, as if killed
+    popen = subprocess.Popen
+
+    def die(argv: list[str], **options: Any) -> Any:
+        if "run" in argv:
+            raise KeyboardInterrupt  # not an Exception, so nothing cleans up, as if killed
+        return popen(argv, **options)
 
     job = c.job()
     with monkeypatch.context() as patch:

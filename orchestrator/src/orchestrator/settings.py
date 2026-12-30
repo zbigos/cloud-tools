@@ -47,6 +47,8 @@ SETTINGS: Mapping[str, Setting] = {
     "max_in_flight_ml": Setting(1, 1, 16, "agents running at once"),
     "launch_batch": Setting(2, 1, 16, "CPU pods started per tick"),
     "max_cpu_pods": Setting(16, 1, 64, "CPU pods alive at once"),
+    "max_vcpus": Setting(64, 2, 100_000, "vCPUs of all CPU pods of the account together"),
+    "max_gpus": Setting(8, 1, 10_000, "GPUs of all pods of the account together"),
     "default_agent_budget_usd": Setting(5.0, 0.01, 10_000, "CPU pod budget of an agent that has none set", False),
     "min_pod_minutes": Setting(10.0, 1, 24 * 60, "don't start a pod that would leave one with less time", False),
 }

@@ -34,7 +34,7 @@ def test_a_job_succeeds_and_its_pod_is_accounted_for(make: Make) -> None:
     run = c.app.ledger.get(job.id)
     assert run and run.instance_id == "pod0" and run.rate_per_hr == 0.06 and run.ended_at
     assert c.podctl.created == [f"orch-{job.id[:12]}-1"] and c.podctl.destroyed == ["pod0"]
-    assert c.podctl.calls("ls") == [] == c.podctl.calls("destroy")  # the events said it all
+    assert len(c.podctl.calls("ls")) == 1 and c.podctl.calls("destroy") == []  # looked once, before the launch
 
 
 def test_statuses_follow_the_phases(make: Make) -> None:
@@ -122,10 +122,10 @@ def test_a_failed_destroy_stays_open_until_a_retry_works(make: Make, monkeypatch
 
 def test_ls_failing_is_not_taken_for_the_pod_being_gone(make: Make, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cleanup, "RETRY_DESTROY", timedelta(0))
-    c = make(destroy_fails=1, ls_fails=5)
+    c = make(destroy_fails=1, ls_fails=6)
     c.job()
     c.tick_until(c.settled)
-    assert len(c.podctl.calls("ls")) == 6 and c.podctl.destroyed == ["pod0"]
+    assert len(c.podctl.calls("ls")) == 7 and c.podctl.destroyed == ["pod0"]
 
 
 def test_an_agent_cannot_have_a_pod_forever_but_an_operator_can(make: Make) -> None:

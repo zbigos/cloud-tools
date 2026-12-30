@@ -134,7 +134,7 @@ prints can get into the file.
 | `exit` | `rc` | of the remote command |
 | `destroying`, `destroyed` | `id` | `destroyed` means the provider confirmed it |
 | `destroy_failed` | `id`, `error` | the pod may still bill; `id` is null if we couldn't even look |
-| `error` | `kind`, `message` | `capacity` and `provider` (429, 5xx, network) are worth retrying, `other` isn't |
+| `error` | `kind`, `message` | worth retrying: `capacity`, `provider` (429, 5xx, network), and `limit` (the account's vCPU or GPU limit) once something else has stopped. `other` isn't |
 | `finished` | `rc` | always the last line; if it's missing, podctl was killed |
 
 `--download REMOTE LOCAL` can be given several times. A `--name` that is already taken is refused.

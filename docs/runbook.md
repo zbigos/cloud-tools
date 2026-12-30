@@ -28,6 +28,8 @@ A stopped pod may still be billed for its disk. Destroy it.
 | none | `cloudctl scheduler start`, and allow automatic pod creation in the UI. The daemon must run with `--cpu-executor` |
 | attempt N failed, next one after ... | no capacity. Wait, or cancel and use another shape (`podctl shapes`) |
 | waiting for a sibling pod to finish | the agent's budget is held by its running pods. Wait, or raise it |
+| waiting for vCPUs, waiting for GPUs | the account's limit is reached. `podctl ls` shows what uses it. If RunPod gave you more: `cloudctl settings max_vcpus N`, or `max_gpus` |
+| ... CONCURRENCY_EXCEEDED | RunPod refused although it looked as if there was room: something that `podctl ls` doesn't show, like serverless workers, or a lower limit than in `cloudctl settings`. The job keeps trying |
 | can't get the price | try `podctl price <shape>`; often a missing read key |
 | could not shorten pod | RunPod refused a deadline change. Nothing starts until it works, so the budget is safe |
 

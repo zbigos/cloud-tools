@@ -21,13 +21,16 @@ from typing import Any
 from .models import to_jsonable
 from .providers.base import OutcomeUnknown, ProviderError
 
+_LIMIT = "_concurrency_exceeded"  # RunPod's 409: CPU_CONCURRENCY_EXCEEDED, GPU_CONCURRENCY_EXCEEDED
 _CAPACITY = ("no longer any instances available", "no capacity", "out of capacity", "not enough capacity")
 
 
 def error_kind(exc: BaseException) -> str:
-    """``capacity`` | ``provider`` (rate limit, 5xx, network) | ``other``."""
+    """``capacity`` | ``limit`` (the account's) | ``provider`` (rate limit, 5xx, network) | ``other``."""
     if not isinstance(exc, ProviderError):
         return "other"
+    if exc.status == 409 and _LIMIT in f"{exc} {exc.body}".lower():
+        return "limit"
     if any(marker in str(exc).lower() for marker in _CAPACITY):
         return "capacity"
     status = exc.status or 0

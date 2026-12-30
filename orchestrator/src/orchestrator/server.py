@@ -86,7 +86,7 @@ class OrchestratorApp(Scheduler):
                                     clock=clock)
             self.dispatcher = Dispatcher(store, self.ledger, self.cpu_jobs,
                                          Deadlines(store, self.ledger, self.podctl, clock), cpu_executor,
-                                         transition=self._transition, clock=clock)
+                                         listing=self.listing.cached, transition=self._transition, clock=clock)
             settle_untracked(store, self.ledger, transition=self._transition, clock=clock)
 
     def running_cpu_jobs(self) -> int:

@@ -54,6 +54,7 @@ def run(args):
         while os.path.exists(at("hold-creating")): time.sleep(0.01)
         with Cloud() as c:
             if c.countdown("no_capacity"): raise RuntimeError("no longer any instances available")
+            if c.countdown("over_limit"): raise RuntimeError("409: CPU_CONCURRENCY_EXCEEDED")
             pod = "pod%d" % len(c.how.setdefault("created", []))
             c.how["created"].append(opt["--name"])
             stop = now() + timedelta(seconds=float(opt["--max-runtime"].rstrip("s")))
@@ -67,7 +68,7 @@ def run(args):
         rc = how.get("rc", 0)
         emit("exit", rc=rc); phase("downloading")
     except BaseException as e:
-        kind = "capacity" if "instances available" in str(e) else "other"
+        kind = "capacity" if "instances available" in str(e) else "limit" if "409" in str(e) else "other"
         failure = dict(kind=kind, message=str(e) or "interrupted"); rc = 1
     else:
         failure = None
@@ -130,6 +131,11 @@ class FakePodctl:
 
     def release(self, phase: str) -> None:
         (self.dir / f"hold-{phase}").unlink(missing_ok=True)
+
+    def add_pod(self, name: str, shape: str, status: str = "running") -> None:
+        """A pod that somebody else started."""
+        pod = {"id": name, "name": name, "status": status, "shape": shape, "provider": "runpod"}
+        (self.dir / "pods.json").write_text(json.dumps({**self.pods(), name: pod}))
 
     def pods(self) -> dict[str, dict[str, object]]:
         return json.loads((self.dir / "pods.json").read_text())

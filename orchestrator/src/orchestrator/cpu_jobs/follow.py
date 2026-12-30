@@ -98,7 +98,7 @@ class CpuJobs:
                 discard_files(job)
                 self._cleanup.confirm_gone(job, self._ledger.update(run.job_id, state=RunState.CLOSING), progress)
         elif progress.finished_rc is not None:
-            if progress.error_kind in ("capacity", "provider") and progress.never_created:
+            if progress.error_kind in ("capacity", "limit", "provider") and progress.never_created:
                 return progress
             self._advance(job, progress)
             self._settle(job, run, progress)

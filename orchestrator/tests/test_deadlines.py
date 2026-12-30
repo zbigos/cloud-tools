@@ -45,7 +45,7 @@ def test_a_batch_finishing_early_needs_no_deadline_updates(tmp_path: Path, monke
         sim.finish(job)
         sim.advance(3 * MINUTE)
     assert all(sim.status(j) is JobStatus.SUCCEEDED for j in jobs)
-    assert (sim.cloud.count("extend"), sim.cloud.count("ls"), sim.cloud.count("destroy")) == (0, 0, 0)
+    assert (sim.cloud.count("extend"), sim.cloud.count("ls"), sim.cloud.count("destroy")) == (0, 1, 0)  # ls: before the launch
     assert sim.cloud.count("price") == 1  # one shape, launched within ten minutes
 
 
@@ -156,7 +156,7 @@ def test_a_failed_extension_is_looked_up_and_tried_again(tmp_path: Path, monkeyp
     sim.tick()
     run = sim.app.ledger.get(b.id)
     assert run and run.stop_known and run.stop_at == sim.pod(b).stop_at  # not what we asked for: what is
-    assert 0 < sim.cloud.count("ls") <= sim.cloud.count("extend") <= 40  # once a minute
+    assert 1 < sim.cloud.count("ls") <= 1 + sim.cloud.count("extend") <= 41  # once at launch, then once a minute
     sim.cloud.failing.clear()
     sim.advance(7 * HOUR)
     assert sim.cloud.committed() == pytest.approx(10, abs=0.05)

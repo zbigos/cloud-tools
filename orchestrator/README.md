@@ -99,6 +99,13 @@ capacity (or RunPod answers 429 or 5xx) the job goes back to the queue and all l
 at first and up to 5 min; after 6 attempts the job fails. Cancelling asks podctl to destroy the
 pod. If that didn't happen within 30 s, the daemon destroys it.
 
+**A job waits while it doesn't fit into your RunPod account.** `max_vcpus` (64) covers all CPU pods
+together, `max_gpus` (8) all GPUs. The vCPUs of GPU pods don't count, as at RunPod. Pods that you or
+another program started do count, unless the daemon runs with `--no-discovery`. Older jobs go first:
+if a big one waits, smaller ones that need the same thing wait behind it. A job that needs more than
+the whole limit fails. After a change of your [usage tier](https://docs.runpod.io/accounts-billing/usage-tiers):
+`cloudctl settings max_vcpus 256`.
+
 While the scheduler is stopped nothing new starts, but running CPU jobs are still followed,
 cancelled and kept inside their budget. A job that prints lines like `PROGRESS 40` gets a progress
 bar. Its log and podctl's are in `runs/<job id>/output.log` next to the database.

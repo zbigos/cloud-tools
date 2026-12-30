@@ -16,6 +16,7 @@ may start. Each job has a directory `runs/<job id>/` next to the database, priva
 | File | What it does |
 |---|---|
 | `dispatch.py` | Which queued jobs start now, and waiting when there is no capacity |
+| `quota.py` | Whether a job fits into the vCPU and GPU limits of the provider account |
 | `follow.py` | One job from launch to result: reads the events and moves the job along |
 | `cleanup.py` | Makes sure the pod is gone, before its ledger entry is closed |
 | `processes.py` | Starts, stops and reaps the podctl processes |
@@ -45,5 +46,5 @@ or can't be placed fails. [docs/security.md](../../../../docs/security.md) expla
   earlier daemon may have started the job.
 
 Tests use a fake `podctl` ([`tests/`](../../../tests/README.md)): `test_cpu_jobs.py`,
-`test_dispatch.py`, `test_reconcile.py`, `test_cpu_files.py`, `test_daemon_kill.py`.
+`test_dispatch.py`, `test_quota.py`, `test_reconcile.py`, `test_cpu_files.py`, `test_daemon_kill.py`.
 `test_real_podctl.py` runs the real command against its offline provider.

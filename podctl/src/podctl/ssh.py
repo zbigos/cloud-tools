@@ -1,4 +1,4 @@
-"""Commands and files over plain OpenSSH. Provider-agnostic: anything that yields
+"""Commands over plain OpenSSH. Provider-agnostic: anything that yields
 an :class:`Instance` with ``ssh`` set works.
 
 Host keys: pods are ephemeral and IP:port pairs get reused, so each instance
@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .models import Instance
-from .pod_scripts import REMOTE_WORKDIR
 from .providers.base import ProviderError
 
 STATE_DIR = Path("~/.cache/podctl").expanduser()
@@ -43,15 +42,16 @@ class SSHTarget:
         p.parent.mkdir(parents=True, exist_ok=True)
         return p
 
-    def base_args(self, *, batch: bool = True) -> list[str]:
-        """The ssh command line up to the host; append the remote command. ``batch`` forbids prompts."""
+    def base_args(self, *, batch: bool = True, alive_s: int = 30) -> list[str]:
+        """The ssh command line up to the host; append the remote command. ``batch`` forbids prompts.
+        ssh gives up on a connection that is silent for three times ``alive_s`` seconds."""
         args = [
             "ssh", "-p", str(self.port), "-i", str(self.key_path),
             "-o", "IdentitiesOnly=yes",
             "-o", f"UserKnownHostsFile={self.known_hosts()}",
             "-o", "StrictHostKeyChecking=accept-new",
             "-o", "ConnectTimeout=10",
-            "-o", "ServerAliveInterval=30",
+            "-o", f"ServerAliveInterval={alive_s}",
         ]
         if batch:
             args += ["-o", "BatchMode=yes"]
@@ -83,36 +83,3 @@ def ssh_exec(t: SSHTarget, command: str, *, cwd: str | None = None, tty: bool = 
 def ssh_interactive(t: SSHTarget) -> int:
     """A login shell on this terminal. Returns its exit code."""
     return subprocess.run(t.base_args(batch=False)).returncode
-
-
-def upload_dir(t: SSHTarget, local: Path, remote: str | None = None) -> None:
-    """tar | ssh: needs only tar on both ends (no rsync/scp/sftp-server)."""
-    remote = remote or REMOTE_WORKDIR
-    local = Path(local).expanduser()
-    if not local.is_dir():
-        raise FileNotFoundError(local)
-    tar = subprocess.Popen(["tar", "czf", "-", "-C", str(local), "."], stdout=subprocess.PIPE)
-    r = subprocess.run(
-        t.base_args() + [f"mkdir -p {shlex.quote(remote)} && tar xzf - -C {shlex.quote(remote)}"],
-        stdin=tar.stdout,
-    )
-    if tar.stdout:
-        tar.stdout.close()
-    if tar.wait() != 0 or r.returncode != 0:
-        raise ProviderError(f"upload of {local} failed")
-
-
-def download_path(t: SSHTarget, remote: str, local: Path) -> None:
-    """Copy a remote file or folder into the folder ``local``, under its own name.
-    Raises ProviderError if it is missing or the transfer fails."""
-    local = Path(local).expanduser()
-    local.mkdir(parents=True, exist_ok=True)
-    rdir, rname = (remote.rsplit("/", 1) + [""])[:2] if "/" in remote else (".", remote)
-    ssh = subprocess.Popen(
-        t.base_args() + [f"tar czf - -C {shlex.quote(rdir or '/')} {shlex.quote(rname)}"], stdout=subprocess.PIPE
-    )
-    r = subprocess.run(["tar", "xzf", "-", "-C", str(local)], stdin=ssh.stdout)
-    if ssh.stdout:
-        ssh.stdout.close()
-    if ssh.wait() != 0 or r.returncode != 0:
-        raise ProviderError(f"download of {remote} failed")

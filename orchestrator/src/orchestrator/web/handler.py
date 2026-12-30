@@ -14,7 +14,8 @@ from .pages import render_archive, render_dashboard, render_ml_job, render_notif
 from ..money.pools import cost_info
 from ..schema import JobKind, LifetimeMode
 from ..store import JobError
-from .render import render
+from .live import change_events
+from .render import load, render
 from .guard import GuardedHandler, subscriber_fields
 
 if TYPE_CHECKING:
@@ -63,11 +64,29 @@ def make_handler(app: App) -> type[GuardedHandler]:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             self.wfile.write(body)
 
+        def _stream_events(self) -> None:
+            """Runs until the browser leaves or the daemon stops. It has this thread to itself."""
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            assert isinstance(self.server, WebServer)
+            try:
+                for event in change_events(app.store, self.server.stop_ticking):
+                    self.wfile.write(event)
+            except ConnectionError:
+                pass  # the page was closed
+
         def do_GET(self) -> None:
-            if urlparse(self.path).path == "/api/state":
+            if urlparse(self.path).path == "/api/events":
+                self._stream_events()
+            elif urlparse(self.path).path == "/live.js":
+                self._send(load("live.js").encode(), "text/javascript; charset=utf-8")
+            elif urlparse(self.path).path == "/api/state":
                 self._send(json.dumps(app.state(), indent=2).encode(), "application/json")
             elif urlparse(self.path).path == "/api/notifications":
                 query = parse_qs(urlparse(self.path).query)

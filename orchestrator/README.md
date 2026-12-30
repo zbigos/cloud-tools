@@ -44,6 +44,7 @@ Agents need `bwrap` (bubblewrap) and `prlimit` (util-linux) on the PATH.
   conversation, its reasoning, its child jobs and its budget. Jobs that finished more than 24 hours
   ago are on `/archive`.
 - **Forms**: queue a job, cancel one, kick off a serving pod, terminate a pod.
+- The pages update by themselves when something changes, without reloading.
 - `/notifications`: what was sent to whom, and who gets what (see [below](#notifications)).
 - `/api/state`, `/api/job/<id>` and `/api/notifications` return the same as JSON.
 

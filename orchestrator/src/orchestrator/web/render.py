@@ -16,10 +16,11 @@ _PLACEHOLDER = re.compile(r"\{\{\s*(\w+)\s*\}\}")
 
 
 @lru_cache(maxsize=None)
-def _load(name: str) -> str:
+def load(name: str) -> str:
+    """A file from ``templates/``, as it is."""
     return resources.files("orchestrator.web").joinpath("templates", name).read_text(encoding="utf-8")
 
 
 def render(name: str, context: Mapping[str, object]) -> str:
     """Render ``templates/<name>`` with ``context`` substituted in."""
-    return _PLACEHOLDER.sub(lambda m: str(context.get(m.group(1), "")), _load(name))
+    return _PLACEHOLDER.sub(lambda m: str(context.get(m.group(1), "")), load(name))

@@ -27,9 +27,8 @@ def ssh(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
     """Replace ssh. ``ssh(command=fn)`` sets what running the command does."""
     def install(command: Callable[[], int] = lambda: 0) -> None:
         monkeypatch.setattr(workload, "wait_for_ssh", lambda t, timeout=0: None)
-        monkeypatch.setattr(workload, "download_path", lambda t, remote, local: None)
-        monkeypatch.setattr(workload, "upload_dir", lambda t, local: None)
-        monkeypatch.setattr(workload, "ssh_exec",
-                            lambda t, cmd, cwd=None: command() if cwd else 0)
+        monkeypatch.setattr(workload, "download_path", lambda link, remote, local: None)
+        monkeypatch.setattr(workload, "upload_dir", lambda link, local, remote: None)
+        monkeypatch.setattr(workload, "run_detached", lambda link, line, cwd: command())
     install()
     return install

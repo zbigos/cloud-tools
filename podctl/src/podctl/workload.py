@@ -11,11 +11,14 @@ from types import FrameType
 from typing import Any
 
 from .credentials import CredentialError
+from .detached import CommandGone, run_detached
 from .events import EventLog
+from .link import Link
 from .models import Instance, InstanceSpec
 from .pod_scripts import REMOTE_WORKDIR
 from .providers.base import NotFound, OutcomeUnknown, Provider, ProviderError, unique_name
-from .ssh import SSHTarget, download_path, ssh_exec, upload_dir, wait_for_ssh
+from .ssh import SSHTarget, wait_for_ssh
+from .transfer import download_path, upload_dir
 
 
 class _InterruptOnce:
@@ -128,7 +131,8 @@ def _use(provider: Provider, inst: Instance, command: str, key_path: str | Path,
          downloads: Sequence[tuple[str, Path]], boot_timeout: float, say: Callable[[str], None],
          events: EventLog) -> int:
     """Everything between create and destroy: wait, upload, run the command, download.
-    Returns its exit code. Raises ProviderError if it succeeded but a download failed."""
+    Returns its exit code. Raises ProviderError if it succeeded but a download failed, or if it
+    is gone without an exit code. A dropped connection is made again and is no failure."""
     last: list[str | None] = [None]
 
     def poll(i: Instance) -> None:
@@ -140,28 +144,35 @@ def _use(provider: Provider, inst: Instance, command: str, key_path: str | Path,
     t = SSHTarget.from_instance(inst, key_path)
     say(f"  waiting for ssh {t.user}@{t.host}:{t.port}")
     wait_for_ssh(t, timeout=boot_timeout)
+    link = Link(provider, inst, key_path, say)
     if upload:
         events.emit("uploading")
         say(f"  uploading {upload} -> {REMOTE_WORKDIR}")
-        upload_dir(t, upload)
-    else:
-        ssh_exec(t, f"mkdir -p {REMOTE_WORKDIR}")
+        upload_dir(link, upload, REMOTE_WORKDIR)
     events.emit("running")
     say(f"  $ {command}")
     t0 = time.monotonic()
-    rc = ssh_exec(t, command, cwd=REMOTE_WORKDIR)
-    events.emit("exit", rc=rc)
-    say(f"  exit {rc} after {time.monotonic() - t0:.1f}s")
+    gone: CommandGone | None = None
+    rc = 1
+    try:
+        rc = run_detached(link, command, REMOTE_WORKDIR)
+        events.emit("exit", rc=rc)
+        say(f"  exit {rc} after {time.monotonic() - t0:.1f}s")
+    except CommandGone as e:  # the pod is still there, and so may be some results
+        say(f"  {e}")
+        gone = e
     if downloads:
         events.emit("downloading")
     failed: list[str] = []
     for remote, local in downloads:  # one missing file must not cost the others
         say(f"  downloading {remote} -> {local}")
         try:
-            download_path(t, remote if remote.startswith("/") else f"{REMOTE_WORKDIR}/{remote}", local)
+            download_path(link, remote if remote.startswith("/") else f"{REMOTE_WORKDIR}/{remote}", local)
         except (ProviderError, OSError) as e:
             say(f"  {e}")
             failed.append(remote)
+    if gone:
+        raise gone
     if failed and rc == 0:
         raise ProviderError(f"download of {', '.join(failed)} failed")
     return rc

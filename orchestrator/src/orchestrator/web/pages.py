@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 def _job_row(job: dict[str, Any], *, with_cancel: bool) -> str:
     spec = job.get("spec", {})
     return render("job_row.html", {
+        "key": _esc(job["id"]),
         "name": _esc(job.get("name")), "kind": _esc(job["kind"]),
         "detail": _esc(spec.get("model") or spec.get("shape") or ""),
         "status": _esc(job["status"]),
@@ -53,7 +54,7 @@ def render_dashboard(app: App) -> str:
     rows = []
     for p in state["pods"]:
         rows.append(render("pod_row.html", {
-            "pod_key": _esc(p["pod_key"]), "model": _esc(p["model"]),
+            "key": _esc(p["pod_key"]), "pod_key": _esc(p["pod_key"]), "model": _esc(p["model"]),
             "shape": _esc(p["shape"]), "status": _esc(p["status"]),
             "lifetime": _esc(p["lifetime"]), "jobs": f"{p['jobs_live']}/{p['jobs_total']}",
             "instance_id": _esc(p.get("instance_id") or "—"), "age": _age(p.get("created_at")),
@@ -63,6 +64,7 @@ def render_dashboard(app: App) -> str:
         }))
     for p in state["external_pods"]:
         rows.append(render("external_pod_row.html", {
+            "key": _esc(p["instance_id"]),
             "instance_id": _esc(p["instance_id"]), "model": _esc(p.get("model") or "—"),
             "shape": _esc(p["shape"]), "status": _esc(p["status"]),
             "age": _age(p.get("created_at")), "rate": _rate(p.get("cost_per_hr")),
@@ -71,6 +73,7 @@ def render_dashboard(app: App) -> str:
     pending = "".join(_job_row(j, with_cancel=True) for j in state["pending"]) or _empty(8, "Nothing pending.")
     active = "".join(_job_row(j, with_cancel=True) for j in state["active"]) or _empty(8, "Nothing active.")
     agent_rows = "".join(render("agent_row.html", {
+        "key": _esc(j["id"]),
         "name_link": f'<a href="/job/{_esc(j["id"])}">{_esc(j.get("name"))}</a>',
         "model": _esc(j.get("spec", {}).get("model") or "—"),
         "status": _esc(j["status"]), "turns": _esc(j.get("turns", 0)),
@@ -80,6 +83,7 @@ def render_dashboard(app: App) -> str:
         "updated_at": _age(j.get("updated_at")),
     }) for j in state["agents"]) or _empty(7, "No ML jobs.")
     finished = "".join(render("finished_row.html", {
+        "key": _esc(j["id"]),
         "name": _esc(j.get("name")), "kind": _esc(j["kind"]), "status": _esc(j["status"]),
         "finished_at": _fmt_dt(j.get("finished_at")), "error": _esc(j.get("error") or ""),
     }) for j in state["finished"]) or _empty(5, "Nothing finished yet.")
@@ -121,6 +125,7 @@ def render_archive(app: App) -> str:
     """Terminal jobs older than the archive threshold (default 24 h)."""
     state = app.state()
     agent_rows = "".join(render("agent_row.html", {
+        "key": _esc(j["id"]),
         "name_link": f'<a href="/job/{_esc(j["id"])}">{_esc(j.get("name"))}</a>',
         "model": _esc(j.get("spec", {}).get("model") or "—"),
         "status": _esc(j["status"]), "turns": _esc(j.get("turns", 0)),
@@ -130,6 +135,7 @@ def render_archive(app: App) -> str:
         "updated_at": _age(j.get("updated_at")),
     }) for j in state["archived_agents"]) or _empty(7, "No archived agents.")
     finished = "".join(render("finished_row.html", {
+        "key": _esc(j["id"]),
         "name": _esc(j.get("name")), "kind": _esc(j["kind"]), "status": _esc(j["status"]),
         "finished_at": _fmt_dt(j.get("finished_at")), "error": _esc(j.get("error") or ""),
     }) for j in state["archived"]) or _empty(5, "Nothing archived yet.")
@@ -169,6 +175,7 @@ def render_ml_job(app: App, job_id: str) -> str:
     }) for e in ctx.state.get("trace", [])) or _empty(4, "No trace recorded yet.")
     children = [j for j in app.store.list_jobs() if j.parent_job_id == job_id]
     child_rows = "".join(render("child_row.html", {
+        "key": _esc(j.id),
         "name": _esc(j.name), "kind": _esc(j.kind.value), "status": _esc(j.status.value),
         "progress_pct": _esc(j.progress_pct), "instance_id": _esc(j.instance_id or "—"),
         "error": _esc(j.error or ""),
@@ -212,7 +219,7 @@ def render_notifications(app: App) -> str:
     all_notifications = app.store.list_notifications(limit=50)
     pending, sent = [], []
     for n in all_notifications:
-        row = {"created_at": _fmt_dt(n.created_at), "event": _esc(n.event.value),
+        row = {"key": _esc(n.id), "created_at": _fmt_dt(n.created_at), "event": _esc(n.event.value),
                "message": _esc(n.message), "job_id": _esc(n.job_id or "—")}
         if n.status == "sent":
             sent.append(render("notification_row.html",
@@ -224,6 +231,7 @@ def render_notifications(app: App) -> str:
     subs = []
     for s in app.router.subscribers():
         subs.append(render("subscriber_row.html", {
+            "key": _esc(s.id),
             "name": _esc(s.name), "channel": _esc(s.channel.value), "target": _esc(s.target or "—"),
             "events": _esc(", ".join(s.events) or "all"), "kinds": _esc(", ".join(s.kinds) or "both"),
             "min_progress_pct": s.min_progress_pct, "enabled": "yes" if s.enabled else "no",

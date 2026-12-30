@@ -2,6 +2,7 @@
 <html lang="en"><head><meta charset="utf-8">
 <title>Orchestrator — Notifications</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="/live.js" defer></script>
 <style>
  body { background:#fff; color:#000; font-family: 'Times New Roman', Times, serif; margin:0; }
  header { background:#000; color:#fff; padding:1.2rem 1.5rem; border-bottom:4px solid #fff; outline:4px solid #000; }
@@ -14,6 +15,7 @@
  th { background:#fff; }
  code { font-family:'Courier New', Courier, monospace; }
  a { color:#000; }
+ header a { color:#fff; }
  button { font:inherit; padding:.3rem .9rem; cursor:pointer; background:#fff; color:#000; border:2px solid #000; }
  .note { font-style:italic; }
  label { display:block; margin:.4rem 0; }
@@ -21,21 +23,22 @@
 </style></head>
 <body>
 <header><h1>Notifications</h1>
-<p><a href="/">Back to Orchestrator</a> · JSON: <a href="/api/notifications">/api/notifications</a></p></header>
+<p><a href="/">Back to Orchestrator</a> · JSON: <a href="/api/notifications">/api/notifications</a></p>
+<p id="offline" hidden>Connection to the daemon lost. Trying again…</p></header>
 <main>
 <h2>Pending</h2>
 <p class="note">Recorded but not fully delivered (a subscriber failed, or delivery is still
 outstanding). Retry re-attempts delivery to matching subscribers.</p>
-<table><tr><th>When</th><th>Event</th><th>Message</th><th>Job</th><th>Deliveries</th><th></th></tr>{{pending_rows}}</table>
+<table id="pending" data-live><tr><th>When</th><th>Event</th><th>Message</th><th>Job</th><th>Deliveries</th><th></th></tr>{{pending_rows}}</table>
 
 <h2>Sent</h2>
 <p class="note">Delivered to every matching subscriber (or no subscribers matched).</p>
-<table><tr><th>When</th><th>Event</th><th>Message</th><th>Job</th><th>Status</th></tr>{{sent_rows}}</table>
+<table id="sent" data-live><tr><th>When</th><th>Event</th><th>Message</th><th>Job</th><th>Status</th></tr>{{sent_rows}}</table>
 
 <h2>Notification settings</h2>
 <p class="note">Who gets told about job and pod events. Progress events fire only when a
 job's progress crosses a subscriber's step.</p>
-<table><tr><th>Name</th><th>Channel</th><th>Target</th><th>Events</th><th>Kinds</th>
+<table id="subscribers" data-live><tr><th>Name</th><th>Channel</th><th>Target</th><th>Events</th><th>Kinds</th>
 <th>Progress step</th><th>Enabled</th><th></th></tr>{{subscriber_rows}}</table>
 <form method="post" action="/action/add-subscriber">
 <label>Name <input type="text" name="name" required></label>

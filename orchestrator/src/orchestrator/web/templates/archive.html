@@ -2,6 +2,7 @@
 <html lang="en"><head><meta charset="utf-8">
 <title>Archive — Orchestrator</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="/live.js" defer></script>
 <style>
  body { background:#fff; color:#000; font-family: 'Times New Roman', Times, serif; margin:0; }
  header { background:#000; color:#fff; padding:1.2rem 1.5rem; border-bottom:4px solid #fff; outline:4px solid #000; }
@@ -22,14 +23,15 @@
 <p><a href="/">Dashboard</a> · <a href="/notifications">Notifications</a></p>
 <p>Manually archived jobs (via <code>cloudctl archive</code>), plus terminal jobs
 finished more than {{threshold_h}} h ago. Nothing is deleted: use
-<code>cloudctl unarchive</code> to bring a job back.</p></header>
+<code>cloudctl unarchive</code> to bring a job back.</p>
+<p id="offline" hidden>Connection to the daemon lost. Trying again…</p></header>
 <main>
 <h2>Agents</h2>
 <p class="note">ML jobs finished more than {{threshold_h}} h ago. Full reports also land on
 the <a href="/notifications">notifications</a> page.</p>
-<table><tr><th>Name</th><th>Model</th><th>Status</th><th>Turns</th><th>Context</th>
+<table id="agents" data-live><tr><th>Name</th><th>Model</th><th>Status</th><th>Turns</th><th>Context</th>
 <th>Last status report</th><th>Updated</th></tr>{{agent_rows}}</table>
 
 <h2>Finished</h2>
-<table><tr><th>Name</th><th>Kind</th><th>Status</th><th>Finished</th><th>Error</th></tr>{{finished_rows}}</table>
+<table id="finished" data-live><tr><th>Name</th><th>Kind</th><th>Status</th><th>Finished</th><th>Error</th></tr>{{finished_rows}}</table>
 </main></body></html>

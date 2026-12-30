@@ -7,11 +7,12 @@ row template once per row and putting the result into the page.
 
 | Pages | |
 |---|---|
-| `dashboard.html` | `/`. Reloads itself every second, unless you are typing in a form |
+| `dashboard.html` | `/` |
 | `archive.html` | `/archive` |
 | `ml_job.html` | `/job/<id>`, for an agent job |
 | `notifications.html` | `/notifications` |
 | `error.html` | Any error in a form or a wrong job id |
+| `live.js` | Not a page: the script that keeps the others up to date. See [`../README.md`](../README.md) |
 
 | Parts | |
 |---|---|

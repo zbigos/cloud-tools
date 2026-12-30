@@ -82,6 +82,7 @@ Safety rails:
 - `run` destroys its pod whatever happens: errors, Ctrl-C, SIGTERM, a closed terminal, or
   a create call that timed out but went through (every pod gets a unique name before the
   call, so it can be looked up). If the destroy itself fails you get the exact command.
+- A dropped SSH connection doesn't end a `run`: see [below](#when-the-connection-drops).
 - `create` and `model up` leave the pod running when something fails after the create, and
   end by telling you its id and how to destroy it.
 
@@ -97,6 +98,26 @@ podctl extend <id> 2h       # push the auto-stop back 2h; prints +cost and total
 podctl extend <id> --never  # remove it
 podctl extend <id> --until 2027-01-31T18:00:00Z -y   # exactly then, earlier or later
 ```
+
+### When the connection drops
+
+`podctl run` starts your command detached on the pod, and follows its output over SSH. If the
+connection breaks, it connects again and goes on at the byte where it stopped. It says so on
+stderr. A transfer that breaks starts over. It gives up, and destroys the pod as after any other
+error, when the pod is gone or was restarted, or when its auto-stop has passed. If the provider
+doesn't answer either, it waits 10 minutes longer, and without an auto-stop 30 minutes in all.
+
+- **`--max-runtime` still counts, and `run` uses 2h if you don't set it.** For a long job, set it
+  well above what the job needs. `podctl extend` works while the job runs.
+- podctl itself must stay up. If your machine dies, nobody follows the job, and the pod runs until
+  its auto-stop.
+- The command's stdin is empty, and its stderr arrives on stdout, in the order it was written.
+- The output is also kept on the pod, in `~/.podctl/run-<id>/output`, so it needs disk space there.
+- The run is over when the command ends, even if it left something running in the background.
+- A download that couldn't be completed is in a folder called `<name>.partial-…`, never under its
+  own name.
+
+`podctl exec` and `podctl ssh` end with their connection.
 
 ### Driving `podctl run` from a program
 
